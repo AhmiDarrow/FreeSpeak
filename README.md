@@ -8,11 +8,11 @@
 
 [![Powered by RemedyUI](https://img.shields.io/badge/Powered%20by-RemedyUI-22c7b8?style=for-the-badge)](https://github.com/AhmiDarrow/RemedyUI) [![License](https://img.shields.io/badge/License-AGPL--3.0--or--later-fdb85b?style=for-the-badge)](LICENSE) [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-f06a52?style=for-the-badge&logo=rust)](Cargo.toml)
 
-[Get started](#get-started) · [See the themes](#make-the-hub-yours) · [Build from source](#build-from-source) · [Read the docs](#documentation)
+[**Download 0.4.0**](https://github.com/AhmiDarrow/FreeSpeak/releases/tag/v0.4.0) · [Theme gallery](docs/theme-gallery.md) · [Get started](#get-started) · [Documentation](#documentation)
 
 </div>
 
-![A FreeSpeak hub with rooms, a voice ring, chat, and reactions](docs/screenshots/space.png)
+![FreeSpeak 0.4.0 in the Metro theme with voice rooms and chat](docs/screenshots/0.4.0/themes/metro.webp)
 
 ## Run a hub on your own machine
 
@@ -26,15 +26,23 @@ Create a hub, invite your group, and start talking. FreeSpeak makes device keys 
 
 **Thirteen built-in themes** change the whole layout of a hub, including how you navigate rooms, see who is talking, and reach controls. Start with Traditional or try Metro, Notebook, Arcade, and others. [Explore the theme system](docs/themes.md).
 
-![Four FreeSpeak themes shown in populated demo hubs](docs/screenshots/theme-gallery.webp)
+[![Traditional, Metro, Tabletop, and Constellation in populated demo hubs](docs/screenshots/0.4.0/theme-preview.webp)](docs/theme-gallery.md)
+
+[See all thirteen themes](docs/theme-gallery.md).
 
 **Home widgets** give a hub a shared landing page. Browse 30 bundled RemedyLua starters for community hubs, streaming, roleplay, and utilities. Each widget has its own settings. [Read the widget guide](docs/widgets.md).
+
+| Widget library | Hub Home |
+| --- | --- |
+| ![The RemedyLua library with previews and filters](docs/screenshots/0.4.0/widget-library.webp) | ![A populated Home board with configurable RemedyLua widgets](docs/screenshots/0.4.0/widget-board.webp) |
+
+[See the widget configuration panel](docs/screenshots/0.4.0/widget-configuration.webp).
 
 **Bots** join your hub as members with the scopes you grant them. Build welcome bots, polls, moderation tools, and more with Rust, Python, or JavaScript. [Read the bot API](docs/bot-api.md).
 
 | Screen sharing | Chat and original emoji |
 | --- | --- |
-| ![Watching a shared display in FreeSpeak](docs/screenshots/screen-share.png) | ![The FreeSpeak emoji and sticker picker](docs/screenshots/emoji-picker.png) |
+| ![Watching a shared display in FreeSpeak](docs/screenshots/screen-share.png) | ![The emoji picker beside a chat in FreeSpeak](docs/screenshots/0.4.0/chat-and-emoji.webp) |
 
 ## Privacy and security
 
@@ -44,14 +52,14 @@ FreeSpeak has had an internal review and still awaits an independent audit.
 
 ## Get started
 
-Open [Releases](https://github.com/AhmiDarrow/FreeSpeak/releases) for published packages. You can also build from source below.
+Get a signed installer from [FreeSpeak 0.4.0](https://github.com/AhmiDarrow/FreeSpeak/releases/tag/v0.4.0). You can also build from source below.
 
 | Platform | Package format |
 | --- | --- |
 | Windows | `FreeSpeakSetup.exe` |
 | Linux | AppImage and `.deb` |
 | Android | APK · [Android guide](docs/android.md) |
-| macOS | Universal `.dmg` · [Signing and notarization](docs/macos-signing.md) |
+| macOS | [Build from source](#build-from-source) · [macOS packaging guide](docs/macos-signing.md) |
 
 1. Open FreeSpeak and complete setup.
 2. Choose **Host a hub** to create a space, or **Join with an invite** to connect to one.

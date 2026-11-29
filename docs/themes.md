@@ -2,11 +2,13 @@
 
 A FreeSpeak **theme** is a whole way of presenting a hub: where the nodes are, how people
 and talk are shown, and how you reach the controls. FreeSpeak ships thirteen (Traditional
-and twelve more); anyone can make their own from **markup** (`.rui`), **Lua 5.4** and **art**,
+and twelve more); anyone can make their own from **markup** (`.rui`), **RemedyLua** and **art**,
 and a hub's host can send theirs to everyone who joins.
 
 A theme changes how FreeSpeak looks and is reached, never what a person can do or what
 FreeSpeak's own safety parts say. Those rules are at the end, under [Safety](#safety).
+
+[Preview the thirteen built-in themes](theme-gallery.md).
 
 ## The quick start
 
