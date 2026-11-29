@@ -1,4 +1,4 @@
-//! Home on screen (`docs/design/home.md`): the space's front page, the first thing a space
+//! Home on screen (`docs/widgets.md`): the space's front page, the first thing a space
 //! shows. Each section of the page on screen is a RemedyUI board ([`remedy_ui::board`]):
 //! every block is an area of its own on the section's grid holding that block's widget,
 //! drawn by FreeSpeak's widget kinds with the block's live data (posts, reactions, comments,
@@ -24,7 +24,7 @@ use freespeak_core::widget::{self, Action as WAction, Colour, Element, Gap, Size
 use freespeak_core::widgets::{Request, ScriptWidget, WidgetContext, WidgetLimits};
 use remedy_ui::a11y::{Action, Role, Semantics};
 use remedy_ui::board::{self, Area, Board, BoardLabels, BoardOptions, BoardState, Context, Panel, Placed, Reaction, Registry, SettingKind, SettingSpec, WidgetKind};
-use remedy_ui::core::Insets;
+use remedy_ui::core::{Color, Insets};
 use remedy_ui::layout::{Align, Length};
 use remedy_ui::reactive::{untrack, Effect, Memo, Signal};
 use remedy_ui::style::{States, StylePatch};
@@ -39,6 +39,8 @@ use crate::markdown::{self, Block as MdBlock};
 use crate::model::{dirty, Model, Screen, SessionState};
 use crate::tf;
 use crate::views::rich::{self, Target};
+
+mod library;
 
 /// Windows narrower than this stack Home's blocks.
 const NARROW: f32 = 720.0;
@@ -159,13 +161,7 @@ fn welcome(ui: &Ui, fs: &Fs) -> El {
 
 /// The "Home" entry over the rooms: shows Home; it is selected while Home is on screen.
 pub fn entry(ui: &Ui, fs: &Fs) -> El {
-    let (rooms, chat) = (fs.revs.rooms, fs.revs.chat);
-    let f1 = fs.clone();
-    let on = Memo::new(move || {
-        rooms.get();
-        chat.get();
-        f1.with(home::shown)
-    });
+    let on = showing_home(fs);
     let f2 = fs.clone();
     let b = w::button(ui, t("Home"), move || f2.act(|m| on_session(m, |s| home::set_shown(s, true)))).variant("quiet").fill_width();
     let b2 = b.clone();
@@ -190,16 +186,51 @@ pub fn with_entry(ui: &Ui, fs: &Fs, side: El) -> El {
         .child(side.grow(1.0))
 }
 
+fn showing_home(fs: &Fs) -> Memo<bool> {
+    let (rooms, chat, f) = (fs.revs.rooms, fs.revs.chat, fs.clone());
+    Memo::new(move || {
+        rooms.get();
+        chat.get();
+        f.with(home::shown)
+    })
+}
+
+/// Give a themed hub the shared Home board and a route back to its room layout.
+pub fn with_themed_stage(ui: &Ui, fs: &Fs, stage: impl Fn() -> El + 'static) -> El {
+    if fs.with(|m| crate::views::session::with_session(m, |s| s.is_dm)) {
+        return stage();
+    }
+    let on = showing_home(fs);
+    let f = fs.clone();
+    let switch = w::button(ui, move || if on.get() { t("Chat") } else { t("Home") }, move || {
+        f.act(|m| {
+            let to_home = !home::shown(m);
+            on_session(m, |s| home::set_shown(s, to_home));
+        });
+    })
+    .variant("quiet");
+    let unit = ui.theme().spacing.unit;
+    let (u, f) = (ui.clone(), fs.clone());
+    let body = w::column(ui).grow(1.0).fill_width().layout(|l| l.min_height = Length::Px(0.0));
+    let holder = body.clone();
+    let body = body.bind(move || {
+        let show_home = on.get();
+        untrack(|| {
+            holder.clear();
+            let view = if show_home { view(&u, &f) } else { stage() };
+            let _ = holder.clone().child(view.grow(1.0));
+        });
+    });
+    w::column(ui).fill_width()
+        .layout(|l| l.min_height = Length::Px(0.0))
+        .child(w::row(ui).fill_width().padding(Insets::symmetric(unit, unit * 3.0)).child(switch))
+        .child(body.grow(1.0))
+}
+
 /// Home in place of `chat` while it is on screen (a space opens on it); the room's chat
 /// when a room is opened.
 pub fn home_or_chat(ui: &Ui, fs: &Fs, chat: El) -> El {
-    let (rooms, chat_rev) = (fs.revs.rooms, fs.revs.chat);
-    let f1 = fs.clone();
-    let on = Memo::new(move || {
-        rooms.get();
-        chat_rev.get();
-        f1.with(home::shown)
-    });
+    let on = showing_home(fs);
     let homev = view(ui, fs);
     let (h2, c2) = (homev.clone(), chat.clone());
     let homev = homev.bind(move || {
@@ -262,6 +293,7 @@ struct Shape {
     narrow: bool,
     scripts: Vec<String>,
     may_edit: bool,
+    may_add_scripts: bool,
 }
 
 /// The page on screen as it may change while shown: Home's revision and our edits' answers.
@@ -279,6 +311,7 @@ pub fn view(ui: &Ui, fs: &Fs) -> El {
     let clock = Signal::new(0u64);
     start_clock(fs, clock);
     let editing = Signal::new(false);
+    let added = Signal::new(None::<library::Added>);
     let f1 = fs.clone();
     let shape = Memo::new(move || {
         rooms.get();
@@ -294,6 +327,7 @@ pub fn view(ui: &Ui, fs: &Fs) -> El {
                     narrow,
                     scripts: home.scripts.iter().map(|sc| format!("{}\n{}", sc.id, sc.source)).collect(),
                     may_edit: home::may_edit(s),
+                    may_add_scripts: s.is_host || s.role_state.has(&s.own_fp, None, freespeak_core::roles::PERM_ADD_WIDGETS),
                 })
             })
             .flatten()
@@ -368,7 +402,7 @@ pub fn view(ui: &Ui, fs: &Fs) -> El {
         untrack(|| {
             b2.clear();
             match sh {
-                Some(sh) => build_page(&u2, &f6, &b2, &sh, editing, pulse, clock),
+                Some(sh) => build_page(&u2, &f6, &b2, &sh, editing, added, pulse, clock),
                 None => {
                     let waiting = f6.with(|m| home::read(m, |_, h| h.home.is_none()).unwrap_or(true));
                     let _ = b2.clone().child(if waiting { w::spinner(&u2, t("Loading Home…")) } else { w::text(&u2, t("Nothing on Home for you yet.")).variant("muted") });
@@ -402,7 +436,7 @@ struct SectionBoard {
 }
 
 /// The page `sh` describes, into `holder`.
-fn build_page(ui: &Ui, fs: &Fs, holder: &El, sh: &Shape, editing: Signal<bool>, pulse: Memo<Pulse>, clock: Signal<u64>) {
+fn build_page(ui: &Ui, fs: &Fs, holder: &El, sh: &Shape, editing: Signal<bool>, added: Signal<Option<library::Added>>, pulse: Memo<Pulse>, clock: Signal<u64>) {
     let unit = ui.theme().spacing.unit;
     let registry = Rc::new(registry(fs, clock));
     let mut cx = Context::local({
@@ -414,6 +448,9 @@ fn build_page(ui: &Ui, fs: &Fs, holder: &El, sh: &Shape, editing: Signal<bool>, 
     // Pictures in settings show as Home shows them.
     let fp = fs.clone();
     cx.picture = Some(Rc::new(move |ui: &Ui, src: &str| picture(ui, &fp, src, t("Picture"))));
+    let _ = holder.clone().child(library::view(ui, fs, &sh.sections, sh.narrow, registry.clone(), editing, added));
+    let panel = w::column(ui).fill_width();
+    let _ = holder.clone().child(panel.clone());
     let mut boards: Vec<SectionBoard> = Vec::new();
     for (id, title) in &sh.sections {
         // The section's row height is for its grid on a wide window. Narrow windows stack the
@@ -470,9 +507,8 @@ fn build_page(ui: &Ui, fs: &Fs, holder: &El, sh: &Shape, editing: Signal<bool>, 
             }
         });
     }
-    let panel = w::column(ui).fill_width();
     let (p2, u2, a0, r0, c0) = (panel.clone(), ui.clone(), all.clone(), registry.clone(), cx.clone());
-    let panel = panel.bind(move || {
+    let _ = panel.bind(move || {
         let on = editing.get();
         let which = active.get();
         untrack(|| {
@@ -485,7 +521,6 @@ fn build_page(ui: &Ui, fs: &Fs, holder: &El, sh: &Shape, editing: Signal<bool>, 
             }
         });
     });
-    let _ = holder.clone().child(panel);
     // Every board follows the switch, and Home as the host answers it.
     let a1 = all.clone();
     let _ = Effect::new(move || {
@@ -496,10 +531,20 @@ fn build_page(ui: &Ui, fs: &Fs, holder: &El, sh: &Shape, editing: Signal<bool>, 
     });
     let (a2, f2) = (all.clone(), fs.clone());
     let _ = Effect::new(move || {
-        let _ = pulse.get();
+        let progress = pulse.get();
+        let pending = added.get();
         untrack(|| {
             for sb in a2.iter() {
                 follow(&f2, sb);
+            }
+            if let Some(next) = pending {
+                let id = widget_id(next.block);
+                if let Some(board) = a2.iter().find(|sb| sb.section == next.section && sb.state.current().widget(&id).is_some()) {
+                    board.state.selected.set(Some(board::Selection::Widget(id)));
+                    added.set(None);
+                } else if progress.answered > next.answered {
+                    added.set(None);
+                }
             }
         });
     });
@@ -997,7 +1042,9 @@ fn registry(fs: &Fs, clock: Signal<u64>) -> Registry {
     let (rooms, roles, may_add_scripts) = fs.with(|m| {
         let mut out = (Vec::new(), Vec::new(), false);
         on_session(m, |s| {
-            out.0 = s.rooms.rooms.iter().map(|r| (r.id.to_string(), r.name.clone())).collect();
+            out.0 = s.rooms.rooms.iter()
+                .filter(|r| s.is_host || s.role_state.has(&s.own_fp, Some(r.id), PERM_VIEW))
+                .map(|r| (r.id.to_string(), r.name.clone())).collect();
             out.1 = s.role_state.roles.iter().map(|r| (r.id.to_string(), r.name.clone())).collect();
             out.2 = s.is_host || s.role_state.has(&s.own_fp, None, freespeak_core::roles::PERM_ADD_WIDGETS);
         });
@@ -1030,6 +1077,10 @@ fn registry(fs: &Fs, clock: Signal<u64>) -> Registry {
                             "switch" => SettingKind::Bool,
                             "choice" => SettingKind::Choice(f.choices.clone()),
                             "colour" => SettingKind::Color,
+                            "room" => SettingKind::LabeledChoice(std::iter::once((String::new(), t("None").to_owned())).chain(rooms.iter().cloned()).collect()),
+                            "role" => SettingKind::LabeledChoice(roles.clone()),
+                            "time" => SettingKind::Time,
+                            "long-text" => SettingKind::LongText,
                             _ => SettingKind::Text,
                         };
                         let default = match kind {
@@ -1890,6 +1941,16 @@ fn gap_px(ui: &Ui, g: Gap) -> f32 {
     }
 }
 
+fn readable_widget_ink(ink: Color, text: Color, panel: Color, bg: Color) -> Color {
+    for weight in [0.0, 0.25, 0.5, 0.75] {
+        let candidate = ink.mix_oklab(text, weight);
+        if candidate.contrast(panel).min(candidate.contrast(bg)) >= 4.5 {
+            return candidate;
+        }
+    }
+    text
+}
+
 /// A custom widget's element tree. Buttons call `on` with their id and action.
 pub(crate) fn element_el(ui: &Ui, e: &Element, on: &OnPress) -> El {
     let unit = ui.theme().spacing.unit;
@@ -1899,8 +1960,8 @@ pub(crate) fn element_el(ui: &Ui, e: &Element, on: &OnPress) -> El {
         Element::Grid { children, .. } => children.iter().fold(w::wrap(ui).fill_width().gap(unit * 2.0), |c, x| c.child(element_el(ui, x, on))),
         Element::Text { text, size, colour, bold } => {
             let el = match size {
-                Size::Title => return w::heading(ui, 2, text.clone()),
-                Size::Large => return w::heading(ui, 3, text.clone()),
+                Size::Title => w::heading(ui, 2, text.clone()),
+                Size::Large => w::heading(ui, 3, text.clone()),
                 Size::Small => w::text(ui, text.clone()).variant("small"),
                 Size::Normal if *bold => w::text(ui, text.clone()).variant("strong"),
                 Size::Normal => w::text(ui, text.clone()),
@@ -1909,8 +1970,8 @@ pub(crate) fn element_el(ui: &Ui, e: &Element, on: &OnPress) -> El {
             match colour {
                 Colour::Text => el,
                 Colour::Muted => el.variant("muted"),
-                Colour::Accent => el.style(StylePatch::default().foreground(c.accent)),
-                Colour::Good => el.style(StylePatch::default().foreground(c.ok)),
+                Colour::Accent => el.style(StylePatch::default().foreground(readable_widget_ink(c.accent, c.text, c.panel, c.bg))),
+                Colour::Good => el.style(StylePatch::default().foreground(readable_widget_ink(c.ok, c.text, c.panel, c.bg))),
                 Colour::Warn => el.variant("warn"),
                 Colour::Bad => el.variant("error"),
             }
@@ -1942,8 +2003,19 @@ pub(crate) fn element_el(ui: &Ui, e: &Element, on: &OnPress) -> El {
         }
         Element::Progress { value } => w::progress(ui, t("Progress"), Signal::new(Some(value.clamp(0.0, 1.0)))).fill_width(),
         Element::Badge { text, colour } => {
-            let el = w::badge(ui, text.clone());
-            if *colour == Colour::Bad { el.variant("danger") } else { el }
+            let el = w::badge(ui, text.clone()).layout(|l| l.align_self = Some(Align::Start));
+            let colours = ui.theme().colors;
+            let hue = match colour {
+                Colour::Accent => colours.accent,
+                Colour::Good => colours.ok,
+                Colour::Warn => colours.warn,
+                Colour::Bad => colours.danger,
+                Colour::Muted => colours.muted,
+                Colour::Text => return el,
+            };
+            let fill = colours.panel.mix_oklab(hue, 0.24);
+            let ink = readable_widget_ink(hue, colours.text, fill, colours.bg);
+            el.style(StylePatch::default().background(fill).foreground(ink))
         }
         Element::Divider => w::divider(ui, false),
         Element::Spacer => w::spacer(ui).height(unit * 2.0),
@@ -2048,7 +2120,8 @@ fn script(ui: &Ui, fs: &Fs, b: &Block, l: &Live, tick: u64, redraw: Signal<u64>)
                 }
                 other => carry_out(&f, block, other),
             });
-            element_el(ui, &e, &on)
+            let content = element_el(ui, &e, &on);
+            library::starter_frame(ui, source, &e, content, tick)
         }
         Err(e) => stopped(ui, crate::lang::error(&e)),
     }

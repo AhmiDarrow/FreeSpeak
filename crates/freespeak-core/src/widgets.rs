@@ -1,4 +1,4 @@
-//! Lua custom widgets (`docs/design/home.md`, "Lua, when it needs logic"),
+//! RemedyLua custom widgets (see `docs/widgets.md`),
 //! run on each member's device while Home is on screen, in the same
 //! sandbox as host bots ([`freespeak_lua`]): no files, no network, no other
 //! widget's state; limits on time, memory and the size of what it shows.

@@ -446,8 +446,10 @@ fn ring_view(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, room: Option<u32>, lea
         .fill_width()
         .layout(|l| l.min_height = Length::Px(0.0))
         .on_resize(move |z| {
-            size.set_if_changed(z);
-            fit.set_if_changed(bubble_fit(z, ring));
+            if size.is_alive() && fit.is_alive() {
+                size.set_if_changed(z);
+                fit.set_if_changed(bubble_fit(z, ring));
+            }
         })
 }
 

@@ -512,7 +512,11 @@ fn track(ui: &Ui, kind: Line, stations: Vec<El>, per_row: usize, first: bool, la
         layout = layout.child_at(position, station);
     }
     let el: El = layout.into();
-    let el = el.fill_width().height(TRACK_H).on_resize(move |size| track_width.set_if_changed(size.width));
+    let el = el.fill_width().height(TRACK_H).on_resize(move |size| {
+        if track_width.is_alive() {
+            track_width.set_if_changed(size.width);
+        }
+    });
     w::column(ui).fill_width().height(TRACK_H).padding(ins(0.0, TRACK_INSET, 0.0, TRACK_INSET)).child(el).paint(painter)
 }
 

@@ -1321,11 +1321,10 @@ pub fn composer(ui: &Ui, fs: &Fs) -> El {
     });
     let row = w::wrap(ui)
         .fill_width()
-        .gap(unit * 2.0)
         .align(Align::End)
         .on_resize(move |s| {
             let n = s.width < 520.0;
-            if narrow.get_untracked().ok() != Some(n) {
+            if narrow.get_untracked().is_ok_and(|current| current != n) {
                 narrow.set(n);
             }
         })
@@ -1334,6 +1333,10 @@ pub fn composer(ui: &Ui, fs: &Fs) -> El {
         .child(attach)
         .child(gifs.clone())
         .child(send_b);
+    let row_el = row.clone();
+    let row = row.bind(move || {
+        let _ = row_el.clone().gap(if narrow.get() { unit } else { unit * 2.0 });
+    });
     let u1 = ui.clone();
     let f9 = fs.clone();
     let banner_el = show(ui, move || banner.with(Option::is_some), move || {

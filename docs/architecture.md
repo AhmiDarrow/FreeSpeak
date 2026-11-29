@@ -3,12 +3,10 @@
 These decisions are locked and should not be quietly reversed later.
 Security choices that are costly to retrofit are called out as such.
 
-Changed on purpose, not quietly: [design/large-spaces.md](design/large-spaces.md)
-(November 2026) moves hub text nodes from the hub-wide MLS group to the
-encrypted host connection from protocol 2, keeps MLS for voice nodes, screen
-shares, DMs and new sealed nodes, and replaces the flat chat log with a
-per-node store. [design/home.md](design/home.md) adds the hub Home and
-Lua custom widgets.
+Protocol 2 moves admission and membership to the encrypted host connection.
+Protocol 3 adds sealed chat and files, with reader access governed by the hub’s
+policy. See the [wire-format overview](wire-format.md) and [security review](security-review.md).
+The hub’s Home supports [built-in and RemedyLua widgets](widgets.md).
 
 ## Product contract
 

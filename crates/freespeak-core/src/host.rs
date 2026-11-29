@@ -613,6 +613,9 @@ enum Event {
     Snapshot {
         reply: Sender<Result<HostSnapshot>>,
     },
+    RoomSnapshot {
+        reply: Sender<RoomState>,
+    },
     UdpFrame {
         src: SocketAddr,
         frame: WireFrame,
@@ -1797,6 +1800,15 @@ impl HostHandle {
             .map_err(|_| Error::Closed)?;
         rx.recv_timeout(Duration::from_secs(10))
             .map_err(|_| Error::Timeout)?
+    }
+
+    /// The current rooms and seats for a host UI returning to a running hub.
+    pub fn room_snapshot(&self) -> Result<RoomState> {
+        let (tx, rx) = unbounded();
+        self.ev_tx
+            .send(Event::RoomSnapshot { reply: tx })
+            .map_err(|_| Error::Closed)?;
+        rx.recv_timeout(Duration::from_secs(10)).map_err(|_| Error::Timeout)
     }
 
     /// Close every client TCP socket without shutting the host down.
@@ -6436,6 +6448,9 @@ fn run_core(
                     })
                 })();
                 let _ = reply.send(res);
+            }
+            Event::RoomSnapshot { reply } => {
+                let _ = reply.send(core.current_room_state());
             }
             Event::OfferTransfer {
                 path,

@@ -229,7 +229,7 @@ impl Source {
 }
 
 #[cfg(windows)]
-fn open_source(opts: &ShareOptions) -> Result<Source> {
+fn open_source(opts: &ShareOptions, _stop: &AtomicBool) -> Result<Source> {
     match opts.window {
         Some(id) => crate::WindowCapture::open(id, opts.max_height).map(Source::Window),
         None => crate::Capture::open(None, opts.display.as_deref()).map(Source::Display),
@@ -249,8 +249,8 @@ fn open_encoder(opts: &ShareOptions, cap: &Source, w: u32, h: u32, fps: u32, rat
 use crate::lin::Source;
 
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
-fn open_source(opts: &ShareOptions) -> Result<Source> {
-    Source::open(opts)
+fn open_source(opts: &ShareOptions, stop: &AtomicBool) -> Result<Source> {
+    Source::open(opts, stop)
 }
 
 #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))]
@@ -275,8 +275,9 @@ fn run(
 
     let fps = opts.fps.clamp(1, 240);
     let interval = Duration::from_micros(1_000_000 / fps as u64);
-    let mut cap = match open_source(&opts) {
+    let mut cap = match open_source(&opts, stop) {
         Ok(c) => c,
+        Err(_) if stop.load(Ordering::Relaxed) => return,
         Err(e) => {
             sink(ShareEvent::Failed(e.0));
             return;
@@ -284,7 +285,7 @@ fn run(
     };
     let mut was_paused = false;
     let open = |cap: &Source, w: u32, h: u32, rate: u32| open_encoder(&opts, cap, w, h, fps, rate);
-    loop {
+    while !stop.load(Ordering::Relaxed) {
         let (sw, sh) = (cap.width(), cap.height());
         let (w, h) = fit(sw, sh, opts.max_height);
         let mut rate = kbps.load(Ordering::Relaxed);
@@ -295,6 +296,9 @@ fn run(
                 return;
             }
         };
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
         let started = ShareEvent::Started {
             width: w,
             height: h,

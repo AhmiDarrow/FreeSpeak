@@ -1778,6 +1778,7 @@ dependencies = [
  "windows-core",
  "x11rb",
  "zbus 6.3.0",
+ "zruntime",
 ]
 
 [[package]]

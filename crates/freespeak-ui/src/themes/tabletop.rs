@@ -330,7 +330,11 @@ fn decks(ui: &Ui, fs: &Fs, phone: bool) -> El {
     if phone {
         w::scroll(ui).fill_width().scroll_x().child(list).semantics(group).layout(|l| l.shrink = 0.0)
     } else {
-        w::scroll(ui).width(196.0).layout(|l| l.shrink = 0.0).child(list).semantics(group).on_resize(move |s| tall.set(s.height))
+        w::scroll(ui).width(196.0).layout(|l| l.shrink = 0.0).child(list).semantics(group).on_resize(move |s| {
+            if tall.is_alive() {
+                tall.set(s.height);
+            }
+        })
     }
 }
 
@@ -565,7 +569,11 @@ fn table(ui: &Ui, fs: &Fs, phone: bool) -> El {
     })
     .fill_width()
     .grow(1.0)
-    .on_resize(move |s| size.set(s))
+    .on_resize(move |s| {
+        if size.is_alive() {
+            size.set(s);
+        }
+    })
     .semantics(Semantics::new(Role::Image).label(t("The table").to_owned()));
     let key = Memo::new(move || {
         let room = now.with(|n| n.as_ref().and_then(|n| n.voice_room));

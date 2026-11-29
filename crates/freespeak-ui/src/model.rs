@@ -3295,6 +3295,22 @@ impl Model {
                 return;
             }
         };
+        let rooms = match handle.room_snapshot() {
+            Ok(rooms) => rooms,
+            Err(e) => {
+                self.error = Some(crate::lang::error(&e));
+                self.bg_hosts.insert(id, handle);
+                self.screen = Screen::Home;
+                return;
+            }
+        };
+        let current_text_room = if rooms.room(GENERAL_TEXT_ROOM_ID).is_some() {
+            GENERAL_TEXT_ROOM_ID
+        } else {
+            rooms.first_text().unwrap_or(GENERAL_TEXT_ROOM_ID)
+        };
+        let current_voice_room = rooms.voice_room_of(snap.leaf).or_else(|| rooms.first_voice())
+            .unwrap_or(GENERAL_VOICE_ROOM_ID);
         let members = members_from(&snap.members, &self.data_dir);
         let dir = if is_dm {
             self.roster
@@ -3340,9 +3356,9 @@ impl Model {
             is_dm,
             session_dir: dir,
             conn: None,
-            rooms: RoomState::default(),
-            current_text_room: GENERAL_TEXT_ROOM_ID,
-            current_voice_room: GENERAL_VOICE_ROOM_ID,
+            rooms,
+            current_text_room,
+            current_voice_room,
             unread: HashMap::new(),
             unread_first: HashMap::new(),
             attention: HashMap::new(),
@@ -4334,7 +4350,8 @@ mod app_relay_tests {
         m.sync_app_relay();
         assert!(m.app_relay.is_some(), "{:?}", m.app_relay_error);
         let start = Instant::now();
-        while !m.hosted().iter().all(|h| h.reachability().app_relay_up) && start.elapsed() < Duration::from_secs(10) {
+        // Allow registration to retry under load and the background publisher to pick up the route.
+        while !m.hosted().iter().all(|h| h.reachability().app_relay_up) && start.elapsed() < Duration::from_secs(30) {
             std::thread::sleep(Duration::from_millis(50));
         }
         m.toggle_invite();

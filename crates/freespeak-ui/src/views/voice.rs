@@ -290,13 +290,19 @@ pub fn ring_area(ui: &Ui, fs: &Fs) -> El {
         members.get();
         settings.get();
         share.get();
-        // The invite or the safety numbers open in a short room (a phone): the ring steps
-        // aside until they close, so they, the chat and the voice bar all fit.
-        let crowded = panels.get() > 0.0 && room.get() - panels.get() - 110.0 < 300.0;
+        // Leave room for the chat composer when the phone's keyboard reduces the viewport.
+        // The ring also steps aside while the invite or safety numbers need the same space.
+        let height = room.get();
+        let crowded = short_room(height)
+            || (panels.get() > 0.0 && height - panels.get() - 110.0 < 300.0);
         !crowded && f1.with(|m| !m.settings.ring_hidden && m.in_voice() && !with_session(m, |s| s.share.wants_side()))
     });
     let (u, f) = (ui.clone(), fs.clone());
     show(ui, move || shown.get(), move || ring(&u, &f, false)).el()
+}
+
+fn short_room(height: f32) -> bool {
+    height > 0.0 && height < 440.0
 }
 
 /// The ring's sizes from the skin: its height, a seat's side and a seat's rounding.
@@ -372,7 +378,11 @@ pub fn ring(ui: &Ui, fs: &Fs, compact: bool) -> El {
     })
     .fill_width()
     .grow(1.0)
-    .on_resize(move |s| size.set(s));
+    .on_resize(move |s| {
+        if size.is_alive() {
+            size.set_if_changed(s);
+        }
+    });
     // The seats are placed again only when who sits on the ring or its size changes; what
     // changes while people talk (speaking, volume, muted) follows on each seat, so a seat
     // being dragged stays the same element under the pointer.
@@ -414,8 +424,15 @@ pub fn ring(ui: &Ui, fs: &Fs, compact: bool) -> El {
         .semantics(Semantics::new(Role::Group).label(t("The ring").to_owned()))
         .child(head)
         .child(ui.el("ring_body").fill_width().grow(1.0).child(face).child(seats));
-    let (room, panels) = (fs.room_height, fs.strip_panels);
-    let height = Memo::new(move || if compact { 196.0 } else { ring_height(sizes.get().0, room.get() - panels.get()) });
+    let (room, panels, width) = (fs.room_height, fs.strip_panels, fs.width);
+    let height = Memo::new(move || {
+        if compact {
+            return 196.0;
+        }
+        // The trust strip and chat controls wrap at phone widths.
+        let wrapped_controls = if width.get() < 400.0 { 80.0 } else { 0.0 };
+        ring_height(sizes.get().0, room.get() - panels.get() - wrapped_controls)
+    });
     let a2 = area.clone();
     area = area.bind(move || {
         let h = height.get();
@@ -849,6 +866,12 @@ pub fn poor_suggestion(ui: &Ui, fs: &Fs) -> El {
 pub fn bar(ui: &Ui, fs: &Fs) -> El {
     let unit = ui.theme().spacing.unit;
     let state = bar_state(fs);
+    let mode_switch = mode(ui, fs, state);
+    let (mode_el, width, room) = (mode_switch.clone(), fs.width, fs.room_height);
+    let mode_switch = mode_switch.bind(move || {
+        // Keep mute and deafen available without covering the send row above them.
+        let _ = mode_el.clone().hidden(width.get() < 400.0 && short_room(room.get()));
+    });
     let bar = w::wrap(ui)
         .fill_width()
         .gap(unit * 2.0)
@@ -856,7 +879,7 @@ pub fn bar(ui: &Ui, fs: &Fs) -> El {
         .padding(Insets::symmetric(unit * 3.0, unit * 4.0))
         .child(mic(ui, fs, state))
         .child(deafen(ui, fs, state))
-        .child(mode(ui, fs, state))
+        .child(mode_switch)
         .child(hold(ui, fs, state))
         .child(crate::views::share::bar_controls(ui, fs));
     w::column(ui).fill_width().child(w::divider(ui, false)).child(poor_suggestion(ui, fs)).child(bar)

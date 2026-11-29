@@ -676,7 +676,11 @@ fn circle(ui: &Ui, fs: &Fs, phone: bool) -> El {
     })
     .fill_width()
     .grow(1.0)
-    .on_resize(move |s| size.set(s))
+    .on_resize(move |s| {
+        if size.is_alive() {
+            size.set_if_changed(s);
+        }
+    })
     .semantics(Semantics::new(Role::Image).label(t("The voice circle").to_owned()));
     let key = Memo::new(move || {
         let room = now.with(|n| n.as_ref().and_then(|n| n.voice_room));

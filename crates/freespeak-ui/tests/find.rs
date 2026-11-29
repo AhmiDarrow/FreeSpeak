@@ -19,6 +19,22 @@ fn found(run: &Run) -> Vec<String> {
 }
 
 #[test]
+fn reopening_a_running_hub_restores_its_nodes_and_local_draft() {
+    let run = start("traditional", "1280x800");
+    let general = run.room_id("General").expect("General");
+    let hub = run.session(|s| s.roster_id).expect("the locally hosted hub");
+    assert!(run.session(|s| s.can_open_text(general)));
+    run.edit(move |s| {
+        s.switch_text_room(general);
+        s.draft = "Keep this unfinished message".into();
+    });
+    run.fs.act(freespeak_ui::model::Model::leave_session);
+    run.fs.act(move |m| m.start_host_id(Some(hub)));
+    assert!(run.session(|s| s.can_open_text(general)));
+    assert_eq!(run.session(|s| s.draft.clone()), "Keep this unfinished message");
+}
+
+#[test]
 fn ctrl_f_finds_messages_here_and_in_the_kept_history() {
     let mut run = start("traditional", "1280x800");
     let general = run.room_id("General").expect("General");

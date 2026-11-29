@@ -28,7 +28,7 @@ Create a hub, invite your group, and start talking. FreeSpeak makes device keys 
 
 ![Four FreeSpeak themes shown in populated demo hubs](docs/screenshots/theme-gallery.webp)
 
-**Home widgets** give a hub a shared landing page. Arrange polls, announcements, room directories, and other blocks. Build a custom widget or extend it with Lua. [See how hub Home works](docs/design/home.md).
+**Home widgets** give a hub a shared landing page. Browse 30 bundled RemedyLua starters for community hubs, streaming, roleplay, and utilities. Each widget has its own settings. [Read the widget guide](docs/widgets.md).
 
 **Bots** join your hub as members with the scopes you grant them. Build welcome bots, polls, moderation tools, and more with Rust, Python, or JavaScript. [Read the bot API](docs/bot-api.md).
 
@@ -38,7 +38,7 @@ Create a hub, invite your group, and start talking. FreeSpeak makes device keys 
 
 ## Privacy and security
 
-Voice and screen shares use end-to-end encryption. Hub text visibility follows the hub’s reader and bot policy. The app shows when the host can read a node. Check fingerprints over a channel you already trust, and review the [protocol design](docs/design/protocol-3.md) and [security review](docs/security-review.md) before relying on FreeSpeak for sensitive communications.
+Voice and screen shares use end-to-end encryption. Hub text visibility follows the hub’s reader and bot policy. The app shows when the host can read a node. Check fingerprints over a channel you already trust, and read the [security review](docs/security-review.md) before relying on FreeSpeak for sensitive communications.
 
 FreeSpeak has had an internal review and still awaits an independent audit.
 
@@ -75,7 +75,7 @@ The binary is `target/release/freespeak` or `target/release/freespeak.exe` on Wi
 
 - [User guide](docs/wiki/README.md) · [Keyboard shortcuts](docs/wiki/keyboard-shortcuts.md) · [Changelog](CHANGELOG.md)
 - [Themes](docs/themes.md) · [Skins](docs/skins.md) · [Languages](docs/languages.md) · [Emoji and stickers](docs/emoji.md)
-- [Home widgets](docs/design/home.md) · [Bot API](docs/bot-api.md) · [Bot permissions and security](docs/bot-threat-model.md)
+- [Home widgets](docs/widgets.md) · [Bot API](docs/bot-api.md) · [Bot permissions and security](docs/bot-threat-model.md)
 - [Architecture](docs/architecture.md) · [Wire format](docs/wire-format.md) · [Contributing](CONTRIBUTING.md)
 
 ## License

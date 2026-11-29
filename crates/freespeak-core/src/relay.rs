@@ -102,15 +102,20 @@ const _: () = assert!(MAX_CONNECTIONS_PER_ADDRESS < MAX_CONNECTIONS);
 /// Hosts registered from one address, so one machine with many throwaway
 /// keys cannot take every host place.
 const MAX_HOSTS_PER_ADDRESS: usize = 8;
-/// Stack for the relay's threads. They only read lines and copy into heap buffers, so the
-/// platform's default (several megabytes each) would only reserve address space: with
-/// thousands of connections that is gigabytes.
+/// The relay's I/O workers copy into heap buffers and can use a smaller stack.
 const THREAD_STACK: usize = 256 * 1024;
+/// Incoming connections can verify an Ed25519 host proof. The verification path needs a
+/// larger stack, particularly without optimization.
+const CONNECTION_STACK: usize = 1024 * 1024;
 
 /// Starts a relay thread, or says it could not (out of threads or memory) instead of
 /// panicking the thread that asked.
 fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> bool {
-    std::thread::Builder::new().name(name.into()).stack_size(THREAD_STACK).spawn(f).is_ok()
+    spawn_with_stack(name, THREAD_STACK, f)
+}
+
+fn spawn_with_stack(name: &str, stack: usize, f: impl FnOnce() + Send + 'static) -> bool {
+    std::thread::Builder::new().name(name.into()).stack_size(stack).spawn(f).is_ok()
 }
 
 /// Counts one joined member at a host for as long as it lives, however the join ends.
@@ -563,7 +568,7 @@ fn serve_counted(listener: TcpListener, access: Arc<Access>, stop: Arc<AtomicBoo
                 let _ = stream.set_nodelay(true);
                 let (hosts, access, stop) = (hosts.clone(), access.clone(), stop.clone());
                 // Out of threads: the connection (and its slot) is let go with the closure.
-                let _ = spawn("relay-conn", move || {
+                let _ = spawn_with_stack("relay-conn", CONNECTION_STACK, move || {
                     let _ = handle(stream, hosts, &access, slot, &stop);
                 });
             }

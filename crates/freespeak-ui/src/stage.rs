@@ -624,7 +624,7 @@ pub fn composer(ui: &Ui, fs: &Fs) -> El {
 
 /// The whole chat of the open room, with the message box.
 pub fn chat(ui: &Ui, fs: &Fs) -> El {
-    crate::views::home_board::home_or_chat(ui, fs, crate::views::chat::chat(ui, fs))
+    crate::views::chat::chat(ui, fs)
 }
 
 /// The voice bar: microphone, deafen, how it turns on, hold to talk, sharing.

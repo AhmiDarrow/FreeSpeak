@@ -1,10 +1,9 @@
 # FreeSpeak wire format (version 1)
 
-> **Protocol 2** changes joining, signing in, membership, application frames,
-> voice key messages and transfer manifests: see
-> [design/protocol-2.md](design/protocol-2.md), which is the contract until this
-> page is rewritten from it. Framing, the channel, invites and SFrame framing
-> are unchanged; SFrame keys are random per speaker (see Voice payload).
+> This overview starts with the version 1 framing. Protocol 2 changes joining,
+> membership, application frames, voice key messages and transfer manifests.
+> Protocol 3 seals chat and files. See the [protocol implementation](../crates/freespeak-proto/src/protocol.rs)
+> and [security review](security-review.md) for current behavior.
 
 All multi-byte integers are unsigned big-endian.
 
@@ -108,9 +107,9 @@ Auth signatures are Ed25519 over:
 ```
 
 Protocol 2 signs in with Auth2 over `"freespeak-auth-v2" || nonce ||
-host_public_key || space_id` instead (see design/protocol-2.md).
+host_public_key || space_id` instead.
 
-Protocol 3 (design/protocol-3.md): the Hello's trailing protocol byte is 3, and
+In protocol 3, the Hello's trailing protocol byte is 3, and
 JoinRequest2 (type 10) and Auth2 (type 12) end with a trailing protocol byte
 of their own (missing means 2; not signed, since the channel is already open).
 A protocol-3 host refuses anything below 3 with "This hub needs a newer
@@ -290,7 +289,7 @@ sframe           kid u32 BE || ctr u64 BE || AES-128-GCM(opus packet)+tag
 
 SFrame keys are 16 random bytes made by each speaker, sealed with HPKE
 (X25519, HKDF-SHA256, ChaCha20-Poly1305) to each person in its voice node
-and sent in signed voice-key messages (`voice_keys.rs`, design/protocol-2.md).
+and sent in [signed voice-key messages](../crates/freespeak-proto/src/voice_keys.rs).
 A speaker makes a new key whenever someone leaves the node, so the one who
 left cannot open later voice frames. The host holds a key only if it sits in
 the node. Devices check voice-key signatures against the device key they

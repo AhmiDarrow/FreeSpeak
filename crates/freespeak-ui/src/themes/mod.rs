@@ -297,11 +297,18 @@ pub fn session_screen(ui: &Ui, fs: &Fs, win: &Window) -> El {
             holder.clear();
             let el = if blocked {
                 common::blocked(&u, &f2)
-            } else if let Some(e) = f2.with(|m| m.custom_themes.find(id).cloned()) {
-                custom::build::stage(&u, &f2, &w, e, narrow)
+            } else if id == TRADITIONAL {
+                traditional_stage(&u, &f2, &w)
             } else {
-                let info = find(id).unwrap_or(&all()[0]);
-                (info.stage)(&u, &f2, &w)
+                let (stage_ui, stage_fs, stage_window) = (u.clone(), f2.clone(), w.clone());
+                crate::views::home_board::with_themed_stage(&u, &f2, move || {
+                    if let Some(e) = stage_fs.with(|m| m.custom_themes.find(id).cloned()) {
+                        custom::build::stage(&stage_ui, &stage_fs, &stage_window, e, narrow)
+                    } else {
+                        let info = find(id).unwrap_or(&all()[0]);
+                        (info.stage)(&stage_ui, &stage_fs, &stage_window)
+                    }
+                })
             };
             if asking {
                 let _ = holder.clone().child(common::theme_ask(&u, &f2));

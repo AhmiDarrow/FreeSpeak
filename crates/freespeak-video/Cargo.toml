@@ -51,6 +51,7 @@ freespeak-opus = { workspace = true }
 x11rb = { version = "=0.13.2", features = ["shm", "composite", "xfixes", "randr"] }
 zbus = { version = "=6.3.0", default-features = false, features = ["default-rt", "proxy"] }
 futures-core = "=0.3.34"
+zruntime = { version = "=0.2.3", default-features = false, features = ["runtime"] }
 serde = "=1.0.229"
 memmap2 = "=0.9.12"
 remedy-ui-media-playback = { path = "../../../RemedyUI/crates/remedy-ui-media-playback", version = "1.0.0-rc.1" }

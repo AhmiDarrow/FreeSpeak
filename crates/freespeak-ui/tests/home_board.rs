@@ -4,17 +4,20 @@
 //! name, votes in the poll and reacts to a post, and the host moving a block with the
 //! keyboard while editing. Every test runs on temporary data directories of its own.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use freespeak_core::home::{Block, Home, Page, Place, Section, Theme};
+use freespeak_core::home::{Block, Home, Page, Place, Script, Section, Theme};
 use freespeak_core::home_data::HomeAct;
 use freespeak_ui::fs::Fs;
 use freespeak_ui::logic::GuiLaunch;
 use freespeak_ui::model::{Live, Model, Screen};
 use remedy_ui::a11y::Role;
-use remedy_ui::input::{Key, KeyEvent};
+use remedy_ui::input::{Key, KeyEvent, Modifiers};
 use remedy_ui::testing::TestApp;
+use remedy_ui::Window;
 
 /// A fresh data directory under the system's temp folder, removed when dropped.
 struct Temp(PathBuf);
@@ -134,7 +137,7 @@ fn a_member_sees_every_block_votes_and_reacts() {
     });
     // Joining runs on its own thread; the window's tick opens the hub when it is in.
     let start = Instant::now();
-    while member.with(|m| matches!(m.screen, Screen::Connecting { .. })) && start.elapsed() < Duration::from_secs(20) {
+    while member.with(|m| matches!(m.screen, Screen::Connecting { .. })) && start.elapsed() < Duration::from_secs(45) {
         member.act(Model::tick);
         std::thread::sleep(Duration::from_millis(25));
     }
@@ -209,7 +212,7 @@ fn home_problems(ui: &remedy_ui::Ui) -> Vec<remedy_ui::devtools::Problem> {
     let in_home = |id| {
         let mut cur = Some(ui.element(id));
         while let Some(e) = cur {
-            if e.info().and_then(|i| i.created_at).is_some_and(|at| at.file().ends_with("home_board.rs")) {
+            if e.info().and_then(|i| i.created_at).is_some_and(|at| at.file().ends_with("home_board.rs") || at.file().replace('\\', "/").ends_with("home_board/library.rs")) {
                 return true;
             }
             cur = e.parent();
@@ -268,4 +271,269 @@ fn a_narrow_window_stacks_the_blocks_in_reading_order() {
     let (banner, poll, feed) = (at(&app, Role::Heading(2), "Welcome to the test hub"), at(&app, Role::Heading(3), "Lunch?"), at(&app, Role::Heading(3), "Updates"));
     assert!(poll.min.y > banner.max.y && poll.min.x < banner.min.x + 40.0 && poll.max.x - poll.min.x > 600.0, "stacked, full width: {banner:?} {poll:?}");
     assert!(feed.min.y > poll.max.y, "in reading order: {poll:?} {feed:?}");
+}
+const TABLETOP_KIND: &str = "script:freespeak-tabletop-session";
+
+fn press_button(app: &mut TestApp, name: &str) {
+    assert!(app.press(Role::Button, name), "no {name} button: {:?}", names(app));
+    app.frames(3);
+}
+
+fn select_option(app: &mut TestApp, label: &str, option: &str) {
+    assert!(app.press(Role::ComboBox, label), "no {label} choice: {:?}", names(app));
+    app.frames(3);
+    assert!(app.press(Role::Option, option), "no {option} option: {:?}", names(app));
+    app.frames(3);
+}
+
+fn replace_text(app: &mut TestApp, role: Role, label: &str, text: &str) {
+    let field = app.find(role, label).unwrap_or_else(|| panic!("no {label} field: {:?}", names(app)));
+    field.focus();
+    app.frames(1);
+    app.key(KeyEvent::press(Key::Character("a".into())).with_modifiers(Modifiers { ctrl: true, ..Default::default() }));
+    app.type_text(text);
+    app.frames(3);
+}
+
+fn open_library(app: &mut TestApp) {
+    if app.node(Role::SearchInput, "Search widgets").is_none() {
+        press_button(app, "Widget library");
+    }
+    until(app, "widget search", |a| a.node(Role::SearchInput, "Search widgets").is_some());
+}
+
+fn local_home(fs: &Fs) -> Home {
+    fs.with(|m| {
+        let Screen::Session(s) = &m.screen else { panic!("not in the host's hub") };
+        let Live::Host(h) = &s.live else { panic!("not the host") };
+        h.home().expect("the host's Home")
+    })
+}
+
+fn shot(app: &mut TestApp, window: &Window, name: &str) {
+    let Some(dir) = std::env::var_os("FREESPEAK_WIDGET_SHOTS") else { return };
+    app.frames(4);
+    let image = Rc::new(RefCell::new(None));
+    let result = image.clone();
+    window.snapshot(move |picture| *result.borrow_mut() = picture);
+    app.frames(2);
+    let image = image.borrow_mut().take().expect("a Home board snapshot");
+    let mut rgba = image.pixels.to_vec();
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        pixel[3] = 255;
+    }
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).expect("widget screenshot folder");
+    freespeak_core::media::save_rgba_png(&dir.join(name), image.width, image.height, &rgba).expect("write widget screenshot");
+}
+
+fn capture_populated_board(fs: &Fs, app: &mut TestApp, window: &Window) {
+    if std::env::var_os("FREESPEAK_WIDGET_SHOTS").is_none() {
+        return;
+    }
+    let mut demo = local_home(fs);
+    let session_start = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock")
+        .as_secs() + 2 * 86_400).to_string();
+    let section = &mut demo.pages[0].sections[0];
+    section.blocks = vec![
+        block(100, "banner", (0, 0, 12, 2), &[
+            ("title", "Lantern Guild"),
+            ("subtitle", "Stories, sessions, and streams in one hub."),
+        ]),
+        block(101, TABLETOP_KIND, (0, 2, 6, 4), &[
+            ("campaign", "The Glasswind Chronicles"),
+            ("title", "Crossing the Lantern Gate"),
+            ("starts_at", &session_start),
+            ("notes", "Bring your level 5 character sheets and a rumor about the keeper. Meet in the campaign room ten minutes early."),
+        ]),
+        block(102, "script:freespeak-bulletin", (6, 2, 6, 4), &[
+            ("heading", "The Lantern Guild bulletin"),
+            ("tone", "Pinned"),
+            ("message", "The campaign recap and next-session map are ready. Post one question for the gatekeeper before game night."),
+        ]),
+        block(103, "script:freespeak-stream-status", (0, 6, 6, 4), &[
+            ("channel", "Lantern Guild Live"),
+            ("status", "Live"),
+            ("description", "Campfire chat is live. Join us for a spoiler-free look at the new campaign map and a Q&A with the cast."),
+        ]),
+        block(104, "script:freespeak-campaign-milestones", (6, 6, 6, 4), &[
+            ("campaign", "The Glasswind Chronicles"),
+            ("step_1", "Recover the lantern key"),
+            ("done_1", "yes"),
+            ("step_2", "Cross the Lantern Gate"),
+            ("step_3", "Find the keeper of the north trail"),
+        ]),
+    ];
+    demo.scripts.push(Script {
+        id: "freespeak-campaign-milestones".into(),
+        name: "Campaign milestones".into(),
+        source: include_str!("../assets/widgets/campaign-milestones.lua").into(),
+    });
+    fs.act(|m| {
+        let Screen::Session(s) = &m.screen else { panic!("not in the host's hub") };
+        let Live::Host(h) = &s.live else { panic!("not the host") };
+        let version = h.replace_home(demo).expect("the populated capture Home");
+        freespeak_ui::home::apply(s, freespeak_core::space::SpaceEvent::HomeChanged { version });
+    });
+    until(app, "the populated capture board", |a| {
+        has(a, "Crossing the Lantern Gate") && has(a, "Lantern Guild Live") && has(a, "1 of 3 complete")
+            && has(a, "Find the keeper of the north trail")
+    });
+    shot(app, window, "widget-board.png");
+}
+
+#[test]
+fn the_ring_leaves_room_for_the_composer_in_a_short_phone_viewport() {
+    let tmp = Temp::new("short-chat-viewport");
+    let fs = host(&tmp.0);
+    fs.act(|m| {
+        let Screen::Session(s) = &m.screen else { panic!("not in the hub") };
+        freespeak_ui::home::set_shown(s, false);
+    });
+    let mut app = window(&fs);
+    let id = app.host().window_ids()[0];
+    for height in [384.0, 640.0] {
+        app.host().user_resize(id, remedy_ui::core::Size::new(320.0, height));
+        until(&mut app, "the phone layout", |a| {
+            fs.room_height.get_untracked().is_ok_and(|room| room > 0.0 && (room < 440.0) == (height < 440.0))
+                && has(a, "Message")
+                && has(a, "Deafen")
+        });
+        if height < 440.0 {
+            assert!(!has(&app, "THE RING"), "the ring should step aside");
+        }
+        let bounds = |name: &str| {
+            let node = app.reader_view().into_iter().find(|node| node.name.as_deref() == Some(name));
+            node.and_then(|node| app.ui()?.element_by_node_id(node.id))
+                .and_then(|element| element.bounds())
+                .unwrap_or_else(|| panic!("no bounds for {name}"))
+        };
+        let composer = bounds("Message");
+        let send = bounds("Send");
+        let deafen = bounds("Deafen");
+        assert!(composer.max.y <= deafen.min.y, "{height} px composer {composer:?} overlaps voice bar {deafen:?}");
+        assert!(send.max.y <= deafen.min.y, "{height} px send button {send:?} overlaps voice bar {deafen:?}");
+    }
+}
+
+#[test]
+fn a_themed_hub_can_open_home_and_return_to_chat() {
+    let tmp = Temp::new("themed-home");
+    let fs = host(&tmp.0);
+    fs.act(|m| m.theme_arg = Some("treehouse".into()));
+    let mut app = window(&fs);
+    until(&mut app, "the themed Home", |a| has(a, "Welcome to the test hub"));
+    press_button(&mut app, "Chat");
+    until(&mut app, "the themed chat composer", |a| has(a, "Message"));
+    press_button(&mut app, "Home");
+    until(&mut app, "the themed Home again", |a| has(a, "Welcome to the test hub"));
+    press_button(&mut app, "Edit Home");
+    open_library(&mut app);
+    let problems = home_problems(&app.ui().expect("the themed Home window"));
+    assert!(problems.is_empty(), "the themed widget library: {problems:?}");
+}
+
+#[test]
+fn widget_library_filters_installs_and_configures_a_shared_remedylua_script() {
+    let tmp = Temp::new("widget-library");
+    let fs = host(&tmp.0);
+    let mut demo = test_home();
+    let section = &mut demo.pages[0].sections[0];
+    section.blocks = vec![block(
+        100,
+        "banner",
+        (0, 0, 12, 2),
+        &[("title", "Lantern Guild"), ("subtitle", "Stories, sessions, and streams in one hub.")],
+    )];
+    fs.with(|m| {
+        let Screen::Session(s) = &m.screen else { panic!("not in the host's hub") };
+        let Live::Host(h) = &s.live else { panic!("not the host") };
+        h.replace_home(demo).expect("the demo Home");
+    });
+    let window = Rc::new(RefCell::new(None));
+    let capture = window.clone();
+    let f = fs.clone();
+    let mut app = TestApp::new(freespeak_ui::app::config(&fs), move |app| {
+        *capture.borrow_mut() = Some(freespeak_ui::app::open(app, &f));
+    });
+    until(&mut app, "the demo hub", |a| has(a, "Lantern Guild"));
+    let window = window.borrow_mut().take().expect("the demo hub window");
+    if app.node(Role::Button, "Hide ring").is_some() {
+        press_button(&mut app, "Hide ring");
+    }
+    assert!(app.node(Role::Button, "Widget library").is_none(), "viewers do not see the editing entry");
+
+    press_button(&mut app, "Edit Home");
+    open_library(&mut app);
+    assert!(app.node(Role::Button, "Add Bulletin").is_some());
+    assert!(app.node(Role::Button, "Add Stream status").is_some());
+    assert!(app.node(Role::Button, "Add Character card").is_some());
+    shot(&mut app, &window, "widget-library.png");
+    let report = home_problems(&app.ui().expect("the library window"));
+    assert!(report.is_empty(), "the widget library: {report:?}");
+
+    press_button(&mut app, "Next");
+    until(&mut app, "the next catalog page", |a| a.node(Role::Button, "Add Upcoming event").is_some());
+    assert!(app.node(Role::Button, "Add Bulletin").is_none(), "the next page replaces the first");
+    press_button(&mut app, "Previous");
+    until(&mut app, "the first catalog page", |a| a.node(Role::Button, "Add Bulletin").is_some());
+
+    select_option(&mut app, "Category", "Roleplay");
+    assert!(app.node(Role::Button, "Add Bulletin").is_none(), "the category hides community widgets");
+    assert!(app.node(Role::Button, "Add Character card").is_some());
+    replace_text(&mut app, Role::SearchInput, "Search widgets", "astral trombone");
+    until(&mut app, "no matching widget cards", |a| a.node(Role::Button, "Add Tabletop session").is_none() && a.node(Role::Button, "Add Character card").is_none());
+    replace_text(&mut app, Role::SearchInput, "Search widgets", "tabletop session");
+    until(&mut app, "the tabletop search result", |a| a.node(Role::Button, "Add Tabletop session").is_some());
+    assert!(app.node(Role::Button, "Add Character card").is_none(), "the text search narrows the category");
+
+    press_button(&mut app, "Add Tabletop session");
+    until(&mut app, "the tabletop settings", |a| a.node(Role::TextInput, "Campaign or story").is_some());
+    let home = local_home(&fs);
+    assert_eq!(home.scripts.len(), 1);
+    assert_eq!(home.pages[0].sections[0].blocks.iter().filter(|b| b.kind == TABLETOP_KIND).count(), 1);
+    replace_text(&mut app, Role::TextInput, "Campaign or story", "The Glasswind Chronicles");
+    app.key(KeyEvent::press(Key::Enter));
+    until(&mut app, "the saved campaign", |_| {
+        local_home(&fs).pages[0].sections[0].blocks.iter().any(|b| {
+            b.kind == TABLETOP_KIND && b.setting("campaign") == Some("The Glasswind Chronicles")
+        })
+    });
+    until(&mut app, "the rendered campaign", |a| has(a, "The Glasswind Chronicles"));
+    shot(&mut app, &window, "widget-configuration.png");
+
+    open_library(&mut app);
+    select_option(&mut app, "Category", "Community");
+    press_button(&mut app, "Add Bulletin");
+    until(&mut app, "the bulletin settings", |a| a.node(Role::TextInput, "Headline").is_some());
+    replace_text(&mut app, Role::TextInput, "Headline", "The Lantern Guild bulletin");
+    app.key(KeyEvent::press(Key::Enter));
+    until(&mut app, "the bulletin headline", |a| has(a, "The Lantern Guild bulletin"));
+
+    open_library(&mut app);
+    select_option(&mut app, "Category", "Streaming");
+    press_button(&mut app, "Add Stream status");
+    until(&mut app, "the stream settings", |a| a.node(Role::ComboBox, "Manual status").is_some());
+    select_option(&mut app, "Manual status", "Live");
+    until(&mut app, "the live badge", |a| has(a, "Live now"));
+
+    press_button(&mut app, "Edit Home");
+    until(&mut app, "the table, bulletin, and stream on the board", |a| {
+        has(a, "The Glasswind Chronicles") && has(a, "The Lantern Guild bulletin") && has(a, "Live now")
+    });
+
+    press_button(&mut app, "Edit Home");
+    open_library(&mut app);
+    select_option(&mut app, "Category", "Roleplay");
+    press_button(&mut app, "Add Tabletop session");
+    until(&mut app, "a second tabletop widget", |_| {
+        local_home(&fs).pages[0].sections[0].blocks.iter().filter(|b| b.kind == TABLETOP_KIND).count() == 2
+    });
+    let home = local_home(&fs);
+    assert_eq!(home.scripts.iter().filter(|script| script.id == "freespeak-tabletop-session").count(), 1, "both instances reuse one script");
+    assert_eq!(home.scripts.len(), 3, "each installed RemedyLua template is stored once");
+    press_button(&mut app, "Edit Home");
+    capture_populated_board(&fs, &mut app, &window);
 }

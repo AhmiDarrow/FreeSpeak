@@ -94,8 +94,8 @@ screen reader, and lays out for narrow windows and right-to-left languages.
   it never sees direct messages.
 - A plugin may also carry a host part, a script someone who manages a hub's bots can add
   there as an ordinary host bot.
-- An example plugin, Dice and watchwords, is in `docs/plugins/`, and
-  `docs/design/plugins.md` describes the format.
+- [Dice and watchwords](docs/plugins/dice-and-watchwords.lua) is an example
+  of the plugin format.
 
 ### People's themes (a custom theme from a host needs the host and its members on this version)
 
@@ -143,8 +143,7 @@ API's binding list, limits and safety rules: [docs/themes.md](docs/themes.md); a
 
 ### Large spaces (needs the host and every member on this version)
 
-One host can now serve a space with tens of thousands of members. Design:
-[docs/design/large-spaces.md](docs/design/large-spaces.md).
+One host can now serve a space with tens of thousands of members.
 
 - **Protocol 2.** Membership is the host's list of members, not a group
   every device has to update: when someone joins or leaves, nobody else does
@@ -154,7 +153,7 @@ One host can now serve a space with tens of thousands of members. Design:
   members allowed to see its room. Nothing about who can read what changes:
   the host could always read every room, and still can; voice and screen
   shares stay end-to-end encrypted, and every voice key is now signed by the
-  person it belongs to. Spec: [docs/design/protocol-2.md](docs/design/protocol-2.md).
+  person it belongs to. See the [protocol implementation](crates/freespeak-proto/src/protocol.rs).
   **Not compatible with 0.3**: a 0.3 app that reaches an updated host is
   told "This space needs a newer FreeSpeak", and an updated app tells you
   when a host needs updating. Existing spaces, members and sign-ins carry

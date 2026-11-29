@@ -5,6 +5,7 @@
 //! picks the screen or window, and its own controls can end the share. On X11, FreeSpeak
 //! lists the displays and windows itself and reads them directly.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -39,7 +40,7 @@ fn session() -> Session {
 /// What the portal offers, asked once (a D-Bus round trip).
 fn portal_offers() -> (bool, bool) {
     static OFFERS: OnceLock<(bool, bool)> = OnceLock::new();
-    *OFFERS.get_or_init(|| (lin_portal::available(Pick::Screen), lin_portal::available(Pick::Window)))
+    *OFFERS.get_or_init(lin_portal::offered_sources)
 }
 
 /// True where the desktop's own dialog picks what is shared (Wayland): FreeSpeak then lists
@@ -85,9 +86,9 @@ fn host() -> Result<std::sync::Arc<dyn MediaHost>> {
 /// The portal's stream, fitted into the picture size it started with (a window the person
 /// resizes, or a screen whose resolution changes, keeps its place in the share).
 pub struct PortalCapture {
-    /// Keeps the portal session (and the desktop's sharing indicator) open.
-    _session: lin_portal::Session,
     stream: Box<dyn ScreenStream>,
+    /// Closes the portal after the PipeWire stream has been dropped.
+    _session: lin_portal::Session,
     picture: (u32, u32),
     scratch: Vec<u8>,
     next: Vec<u8>,
@@ -98,8 +99,8 @@ pub struct PortalCapture {
 const FIRST_PICTURE: Duration = Duration::from_secs(10);
 
 impl PortalCapture {
-    fn open(pick: Pick, max_height: u32) -> Result<Self> {
-        let session = lin_portal::open(pick)?;
+    fn open(pick: Pick, max_height: u32, stop: &AtomicBool) -> Result<Self> {
+        let session = lin_portal::open(pick, stop)?;
         let fd = session.fd.try_clone().map_err(|e| VideoError(format!("the portal's connection: {e}")))?;
         let mut stream = host()?
             .screen_stream(ScreenSource::PipeWire { fd, node: session.node })
@@ -108,6 +109,9 @@ impl PortalCapture {
         // only a hint, and some desktops leave it out).
         let until = Instant::now() + FIRST_PICTURE;
         let first = loop {
+            if stop.load(Ordering::Relaxed) {
+                return Err(VideoError(crate::STOPPED_FROM_DESKTOP.into()));
+            }
             match stream.next(Duration::from_millis(200)).map_err(|e| VideoError(e.to_string()))? {
                 Some(f) => break f,
                 None if Instant::now() < until => continue,
@@ -144,7 +148,7 @@ pub enum Source {
 impl Source {
     /// The display or window `opts` names (X11), or what the person picks in the desktop's
     /// dialog (Wayland: a window when `opts.window` is set, else a screen or a window).
-    pub fn open(opts: &ShareOptions) -> Result<Self> {
+    pub fn open(opts: &ShareOptions, stop: &AtomicBool) -> Result<Self> {
         match session() {
             Session::X11 => match opts.window {
                 Some(id) => WindowCapture::open(id, opts.max_height).map(Source::Window),
@@ -152,7 +156,7 @@ impl Source {
             },
             Session::Portal => {
                 let pick = if opts.window.is_some() { Pick::Window } else { Pick::Either };
-                PortalCapture::open(pick, opts.max_height).map(Source::Portal)
+                PortalCapture::open(pick, opts.max_height, stop).map(Source::Portal)
             }
             Session::None => Err(VideoError("there is no screen to share here".into())),
         }
