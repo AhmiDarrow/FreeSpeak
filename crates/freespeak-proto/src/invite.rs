@@ -187,6 +187,10 @@ impl Invite {
         })
     }
 
+    pub fn is_permanent_member(&self) -> bool {
+        self.kind == InviteKind::Member && self.expires_at == u64::MAX && self.max_uses == u32::MAX
+    }
+
     pub fn to_string_token(&self) -> String {
         let prefix = if self.kind == InviteKind::Bot {
             BOT_INVITE_PREFIX
@@ -330,7 +334,7 @@ impl InviteStore {
         if now >= rec.invite.expires_at {
             return Err(Error::invite("invite has expired"));
         }
-        if rec.uses >= rec.invite.max_uses {
+        if !rec.invite.is_permanent_member() && rec.uses >= rec.invite.max_uses {
             return Err(Error::invite("invite has no remaining uses"));
         }
         Ok(())

@@ -11,9 +11,21 @@ To join someone's hub, you need an **invite** from its host. An invite is a long
 
 FreeSpeak connects to the host and opens the hub. It also appears under **Hubs you've joined** on Home.
 
-> The Join button stays grey until the text starts with `freespeak-invite:`. If it does not light up, check that you copied the whole invite.
+> The Join button stays grey until FreeSpeak recognizes the invite. An invite token starts with `freespeak-invite:`. If it does not light up, check that you copied the whole invite.
 
 Links that start with `freespeak://join/` or `freespeak:` work too. FreeSpeak turns them into a normal invite for you.
+
+## Share a permanent invite link
+
+Available in source builds after 0.4.0.
+
+Open a hub you host, choose **Invite**, then **Copy permanent invite link**. Paste the link
+where you want to share it. Recipients can paste it into **Join with invite**. On Android,
+opening a supported link also fills the invite in FreeSpeak for them to review.
+
+The link has no expiry or use limit. **Revoke all invites** in the hub's Invite panel also
+revokes this link. If your hub's network address or relay changes, copy the link again to
+include the current address.
 
 ## Check the fingerprint
 

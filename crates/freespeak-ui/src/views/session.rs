@@ -281,6 +281,17 @@ pub fn strip_with(ui: &Ui, fs: &Fs, show_safety: Signal<bool>, chips: bool, draw
         let tok = token.clone();
         let send = crate::views::home::share_invite_button(&u2, &f7, &token, false);
         let share = crate::views::pair::share(&u2, &f7, &token);
+        let permanent = show(&u2, {
+            let f = f7.clone();
+            move || f.with(|m| with_session(m, |session| matches!(&session.live, Live::Host(_))))
+        }, {
+            let (u, f) = (u2.clone(), f7.clone());
+            move || {
+                let f = f.clone();
+                w::button(&u, t("Copy permanent invite link"), move || f.act(Model::copy_permanent_invite_link)).variant("quiet")
+            }
+        })
+        .el();
         // Read-only and selectable, wrapped over as many lines as it needs.
         let text = w::text(&u2, token).variant("code").selectable(true).fill_width();
         w::card(&u2)
@@ -301,6 +312,7 @@ pub fn strip_with(ui: &Ui, fs: &Fs, show_safety: Signal<bool>, chips: bool, draw
                 .variant("primary"),
             )
             .child(send)
+            .child(permanent)
             // Kills a leaked invite: every one this hub issued stops working.
             .child(w::button(&u2, t("Revoke all invites"), {
                 let f = f7.clone();

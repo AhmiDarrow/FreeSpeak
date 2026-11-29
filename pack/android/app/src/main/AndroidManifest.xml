@@ -47,6 +47,12 @@
                 <data android:scheme="freespeak-invite" />
                 <data android:scheme="freespeak-friend" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="freespeak" android:host="join" />
+            </intent-filter>
         </activity>
         <!-- Pressing one of FreeSpeak's notifications opens it through this alias: not
              exported, so only the app's own notifications can say they were pressed. -->

@@ -1459,6 +1459,11 @@ impl HostHandle {
             .map_err(|_| Error::Timeout)?
     }
 
+    /// Get the hub's reusable member invite for its current advertised routes.
+    pub fn permanent_invite(&self) -> Result<Invite> {
+        self.issue_invite(u64::MAX, u32::MAX)
+    }
+
     pub fn revoke(&self, id: [u8; 16]) -> Result<()> {
         let (tx, rx) = unbounded();
         self.ev_tx
@@ -6299,6 +6304,18 @@ fn run_core(
                 reply,
             } => {
                 let res = (|| {
+                    let permanent = ttl_secs == u64::MAX && max_uses == u32::MAX;
+                    if permanent {
+                        let active = core.invites.list().into_iter().find(|record| {
+                            !record.revoked
+                                && record.invite.is_permanent_member()
+                                && record.invite.advertise == core.advertise
+                        });
+                        if let Some(record) = active {
+                            return Ok(record.invite.clone());
+                        }
+                    }
+
                     let inv = Invite::issue(
                         &core.identity,
                         core.advertise.clone(),
@@ -6307,8 +6324,15 @@ fn run_core(
                         now_unix(),
                     )?;
                     core.invites.insert(inv.clone());
-                    core.invites.save(&core.dir.invites())?;
-                    inv.write_file(&core.dir.invite_file())?;
+                    if let Err(error) = core.invites.save(&core.dir.invites()) {
+                        if permanent {
+                            let _ = core.invites.revoke(&inv.invite_id);
+                        }
+                        return Err(error);
+                    }
+                    if !permanent {
+                        inv.write_file(&core.dir.invite_file())?;
+                    }
                     Ok(inv)
                 })();
                 let _ = reply.send(res);

@@ -806,6 +806,19 @@ impl Model {
         }
     }
 
+    pub fn copy_permanent_invite_link(&mut self) {
+        let Screen::Session(session) = &self.screen else { return };
+        let Live::Host(host) = &session.live else { return };
+        match host.permanent_invite() {
+            Ok(invite) => {
+                let token = invite.to_string_token().replace('+', "%2B").replace('/', "%2F").replace('=', "%3D");
+                self.copy_text = Some(format!("freespeak://join/{token}"));
+                self.status = Some(t("Permanent invite link copied. Anyone with the link can use it until you revoke it.").into());
+            }
+            Err(error) => self.error = Some(crate::lang::error(&error)),
+        }
+    }
+
     /// Revoke every invite of the open hub, a leaked one too: nobody new
     /// joins until Invite makes another. Members stay.
     pub fn revoke_invites(&mut self) {
@@ -4408,10 +4421,26 @@ mod app_relay_tests {
         assert_eq!(inv.expires_at - inv.issued_at, 2 * 3600);
         m.toggle_invite();
 
+        m.copy_permanent_invite_link();
+        let link = m.copy_text.take().expect("a copied permanent invite link");
+        assert!(link.starts_with("freespeak://join/"));
+        let permanent_token = crate::logic::normalize_invite(&link);
+        let permanent = freespeak_core::Invite::parse(&permanent_token).unwrap();
+        assert!(permanent.is_permanent_member());
+        assert_ne!(permanent.invite_id, inv.invite_id);
+
+        m.copy_permanent_invite_link();
+        assert_eq!(m.copy_text.take().as_deref(), Some(link.as_str()));
+
         m.revoke_invites();
         assert!(session_invite(&m).is_none(), "a revoked invite is still shown");
         let err = freespeak_core::client::join(dir.join("late"), &token, Some("late".into())).expect_err("a revoked invite let someone in");
         assert!(err.to_string().contains("revoked"), "{err}");
+        let err = freespeak_core::client::join(dir.join("permanent"), &permanent_token, Some("late".into()))
+            .expect_err("a revoked permanent invite let someone in");
+        assert!(err.to_string().contains("revoked"), "{err}");
+        m.copy_permanent_invite_link();
+        assert_ne!(m.copy_text.take().as_deref(), Some(link.as_str()));
         for h in m.hosted() {
             h.shutdown();
         }
