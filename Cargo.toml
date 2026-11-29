@@ -18,7 +18,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 rust-version = "1.96"
 license = "AGPL-3.0-or-later"
@@ -28,17 +28,17 @@ authors = ["Ahmi Darrow"]
 [workspace.dependencies]
 # The workspace's own crates. The version keeps cargo deny from counting
 # them as wildcard dependencies.
-freespeak-proto = { path = "crates/freespeak-proto", version = "0.4.0" }
-freespeak-audio = { path = "crates/freespeak-audio", version = "0.4.0", default-features = false }
-freespeak-core = { path = "crates/freespeak-core", version = "0.4.0", default-features = false }
-freespeak-server = { path = "crates/freespeak-server", version = "0.4.0" }
-freespeak-bot = { path = "crates/freespeak-bot", version = "0.4.0" }
-freespeak-opus = { path = "crates/freespeak-opus", version = "0.4.0" }
-freespeak-lua = { path = "crates/freespeak-lua", version = "0.4.0" }
-freespeak-hostbots = { path = "crates/freespeak-hostbots", version = "0.4.0" }
-freespeak-store = { path = "crates/freespeak-store", version = "0.4.0" }
-freespeak-art = { path = "crates/freespeak-art", version = "0.4.0" }
-freespeak-video = { path = "crates/freespeak-video", version = "0.4.0" }
+freespeak-proto = { path = "crates/freespeak-proto", version = "0.4.1" }
+freespeak-audio = { path = "crates/freespeak-audio", version = "0.4.1", default-features = false }
+freespeak-core = { path = "crates/freespeak-core", version = "0.4.1", default-features = false }
+freespeak-server = { path = "crates/freespeak-server", version = "0.4.1" }
+freespeak-bot = { path = "crates/freespeak-bot", version = "0.4.1" }
+freespeak-opus = { path = "crates/freespeak-opus", version = "0.4.1" }
+freespeak-lua = { path = "crates/freespeak-lua", version = "0.4.1" }
+freespeak-hostbots = { path = "crates/freespeak-hostbots", version = "0.4.1" }
+freespeak-store = { path = "crates/freespeak-store", version = "0.4.1" }
+freespeak-art = { path = "crates/freespeak-art", version = "0.4.1" }
+freespeak-video = { path = "crates/freespeak-video", version = "0.4.1" }
 openmls = { version = "=0.9.2", default-features = false, features = ["openmls_rust_crypto"] }
 openmls_rust_crypto = "=0.6.0"
 openmls_basic_credential = "=0.6.0"

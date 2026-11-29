@@ -5,7 +5,7 @@ plugins {
 // The version code follows the version: 0.2.0 is 200, 1.4.12 is 10412, so
 // every release is higher than the one before and Android installs it as
 // an update. (A fixed code would make Android refuse every later release.)
-def appVersion = System.getenv("FREESPEAK_VERSION") ?: "0.3.0"
+def appVersion = System.getenv("FREESPEAK_VERSION") ?: "0.4.1"
 def versionParts = appVersion.tokenize("-")[0].tokenize(".").collect { it.isInteger() ? it.toInteger() : 0 }
 while (versionParts.size() < 3) { versionParts << 0 }
 def appVersionCode = versionParts[0] * 10000 + versionParts[1] * 100 + versionParts[2]

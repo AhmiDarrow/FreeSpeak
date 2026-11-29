@@ -8,11 +8,11 @@
 
 [![Powered by RemedyUI](https://img.shields.io/badge/Powered%20by-RemedyUI-22c7b8?style=for-the-badge)](https://github.com/AhmiDarrow/RemedyUI) [![License](https://img.shields.io/badge/License-AGPL--3.0--or--later-fdb85b?style=for-the-badge)](LICENSE) [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-f06a52?style=for-the-badge&logo=rust)](Cargo.toml)
 
-[**Download 0.4.0**](https://github.com/AhmiDarrow/FreeSpeak/releases/tag/v0.4.0) · [Theme gallery](docs/theme-gallery.md) · [Get started](#get-started) · [Documentation](#documentation)
+[**Download 0.4.1**](https://github.com/AhmiDarrow/FreeSpeak/releases/tag/v0.4.1) · [Theme gallery](docs/theme-gallery.md) · [Get started](#get-started) · [Documentation](#documentation)
 
 </div>
 
-![FreeSpeak 0.4.0 in the Metro theme with voice rooms and chat](docs/screenshots/0.4.0/themes/metro.webp)
+![FreeSpeak in the Traditional theme with voice rooms and chat](docs/screenshots/0.4.0/themes/traditional.webp)
 
 ## Run a hub on your own machine
 
@@ -26,7 +26,13 @@ Create a hub, invite your group, and start talking. FreeSpeak makes device keys 
 
 **Thirteen built-in themes** change the whole layout of a hub, including how you navigate rooms, see who is talking, and reach controls. Start with Traditional or try Metro, Notebook, Arcade, and others. [Explore the theme system](docs/themes.md).
 
-[![Traditional, Metro, Tabletop, and Constellation in populated demo hubs](docs/screenshots/0.4.0/theme-preview.webp)](docs/theme-gallery.md)
+| Treehouse | Tabletop |
+| --- | --- |
+| [![Treehouse theme](docs/screenshots/0.4.0/themes/treehouse.webp)](docs/screenshots/0.4.0/themes/treehouse.webp) | [![Tabletop theme](docs/screenshots/0.4.0/themes/tabletop.webp)](docs/screenshots/0.4.0/themes/tabletop.webp) |
+
+| Terrarium | Constellation |
+| --- | --- |
+| [![Terrarium theme](docs/screenshots/0.4.0/themes/terrarium.webp)](docs/screenshots/0.4.0/themes/terrarium.webp) | [![Constellation theme](docs/screenshots/0.4.0/themes/constellation.webp)](docs/screenshots/0.4.0/themes/constellation.webp) |
 
 [See all thirteen themes](docs/theme-gallery.md).
 
@@ -52,7 +58,7 @@ FreeSpeak has had an internal review and still awaits an independent audit.
 
 ## Get started
 
-Get a signed installer from [FreeSpeak 0.4.0](https://github.com/AhmiDarrow/FreeSpeak/releases/tag/v0.4.0). You can also build from source below.
+Get a signed installer from [FreeSpeak 0.4.1](https://github.com/AhmiDarrow/FreeSpeak/releases/tag/v0.4.1). You can also build from source below.
 
 | Platform | Package format |
 | --- | --- |

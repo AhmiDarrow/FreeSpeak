@@ -6,6 +6,13 @@ says so.
 
 ## Unreleased
 
+## 0.4.1
+
+- Hub hosts can copy a permanent invite link from the Invite panel. The link can be
+  reused without an expiry or use limit and can be revoked from the same panel.
+- Invite links can be pasted into Join with invite. On Android, opening the link
+  can also fill the invite without joining automatically.
+
 ## 0.4.0
 
 ### Hub Home and platform fixes

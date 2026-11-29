@@ -17,7 +17,7 @@ Links that start with `freespeak://join/` or `freespeak:` work too. FreeSpeak tu
 
 ## Share a permanent invite link
 
-Available in source builds after 0.4.0.
+Available in FreeSpeak 0.4.1 and later.
 
 Open a hub you host, choose **Invite**, then **Copy permanent invite link**. Paste the link
 where you want to share it. Recipients can paste it into **Join with invite**. On Android,
