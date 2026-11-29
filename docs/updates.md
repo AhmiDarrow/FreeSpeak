@@ -1,12 +1,12 @@
 # FreeSpeak updates
 
-FreeSpeak ships a signed Windows installer and can check for a newer one.
-There is no update server we run, no account, and no forced upgrade. You
-can always install `FreeSpeakSetup.exe` yourself.
+FreeSpeak checks for updates on the public GitHub Releases page. Public releases require no
+GitHub account or token. You choose when to install an update, and you can also download and
+install the package yourself. Linux AppImage updates require curl on the host.
 
 ## What is accepted
 
-A download is installed only when every check below passes:
+A Windows installer is accepted only when these checks pass:
 
 1. The release tag is a newer `major.minor.patch` than the running app.
 2. `SHA256SUMS.txt` is present on the release and lists `FreeSpeakSetup.exe`.
@@ -29,43 +29,16 @@ Rust FFI (`extern "system"`), so pointers are the width of the process.
 
 ## How to use it
 
-- In the app: Settings → About → **Check for updates**, then **Install
-  update** if a newer signed build is offered. The installer runs
-  silently and may close the running app to replace it. If the app
-  cannot see private Releases, it says so clearly and offers **Open
-  releases page**. Settings → About → **Advanced** can store an update
-  URL or a GitHub token on this device, encrypted with the local
-  identity. Nothing is compiled into the binary.
-- From a console: `FreeSpeak.exe --check-update` and
-  `FreeSpeak.exe --apply-update`.
-- To inspect a file: `FreeSpeak.exe --verify-authenticode PATH`.
+- In the app, open Settings → About → **Check for updates**. Choose **Install update**
+  to verify and apply a newer package. On Android, confirm the update in the system
+  installer. Android may ask you to allow installs from FreeSpeak first.
+- From a desktop terminal, run `freespeak --check-update` or `freespeak --apply-update`
+  (`FreeSpeak.exe` on Windows).
+- To inspect a Windows installer, run `FreeSpeak.exe --verify-authenticode PATH`.
+- For a private or custom feed, open Settings → About → **Advanced** to configure its
+  URL and an optional GitHub token. Settings are encrypted on this device.
 
-Checks are skipped when `FREESPEAK_NO_UPDATE` is set to `1`, `true`,
-`yes`, or `on`.
-
-## Private repository
-
-The GitHub repository is private. Unauthenticated calls to
-`https://api.github.com/repos/AhmiDarrow/FreeSpeak/releases` return
-404, so a default install cannot see release assets on its own.
-
-Ways to check and apply updates while the repo stays private:
-
-1. **In the app, without env vars:** Settings → About → **Open releases
-   page**, then install `FreeSpeakSetup.exe` yourself while signed in to
-   GitHub. Or open Settings → About → **Advanced** and paste a GitHub
-   token (classic `repo` scope, or a fine-grained token with Contents:
-   Read) or a releases URL you host. That value is stored only on this
-   device, encrypted from the local identity file. It is never compiled
-   into the binary and never published.
-2. **CI and this project's own test gate** never talk to GitHub for the
-   apply step. The Windows installer job downloads the published v0.1.4
-   installer as the baseline, serves the newly built installer over
-   loopback (`FREESPEAK_RELEASES_URL`), and runs `--apply-update` from a
-   copy of the v0.1.4 binary, then relaunches at the new version.
-3. **Environment variables** still work and override the local store:
-   `FREESPEAK_RELEASES_URL` or `FREESPEAK_GITHUB_TOKEN`. Useful for CI
-   and scripts. They are not required for everyday use.
+Checks are skipped when `FREESPEAK_NO_UPDATE` is set to `1`, `true`, `yes`, or `on`.
 
 ## Environment
 
@@ -130,7 +103,7 @@ Or set `FREESPEAK_UPDATE_SK` in GitHub Actions to the hex secret material
 and run `pack/sign-update-manifest.sh`, which passes it with
 `--key-env FREESPEAK_UPDATE_SK` so the key never appears on a command line.
 
-## Unattended in-app updates (v0.2)
+## In-app updates on Windows
 
 Clicking **Install update** never opens an installer window:
 

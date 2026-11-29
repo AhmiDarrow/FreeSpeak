@@ -440,7 +440,7 @@ pub fn apply_manifest_update(get: HttpGet, rel: &Release) -> Result<ManifestAsse
         .find(|a| a.name.eq_ignore_ascii_case(&want.name))
         .map(|a| a.url.clone())
         .ok_or_else(|| Error::protocol(format!("release is missing asset {}", want.name)))?;
-    let bytes = get(&url)?;
+    let bytes = crate::update::download_with_progress(get, &url)?;
     if want.size > 0 && bytes.len() as u64 != want.size {
         return Err(Error::crypto(format!(
             "{} size mismatch: expected {}, got {}",

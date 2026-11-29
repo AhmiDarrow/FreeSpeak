@@ -4,10 +4,10 @@
 //! notifications and keeping voice running out of sight are RemedyUI's too, used by
 //! `freespeak_ui::background` (see `docs/android.md`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use android_activity::AndroidApp;
-use jni::objects::{JObject, JString, JValue};
+use jni::objects::{JByteArray, JObject, JString, JValue};
 use jni::sys::jobject;
 use jni::{jni_sig, jni_str, Env, JavaVM};
 
@@ -19,12 +19,17 @@ fn android_main(app: AndroidApp) {
     // RemedyUI draws the window on this activity.
     freespeak_ui::android_attach(app.clone());
     let _ = APP.set(app.clone());
+    freespeak_core::update::set_android_https(update_https);
     // In-app updates land in the app's own files/updates folder (the FileProvider's only
     // path), which the package installer reads through a content URI. Never the external
     // folder: on Android 8 and 9 any app with storage access may write there, and could
     // swap the APK between the check and the install.
     if let Some(dir) = app.internal_data_path() {
         std::env::set_var("FREESPEAK_UPDATE_ANDROID_OUT", dir.join("updates").join("update.apk"));
+        // Rust otherwise stages under /data/local/tmp, which apps cannot write.
+        let tmp = dir.join("tmp");
+        let _ = std::fs::create_dir_all(&tmp);
+        std::env::set_var("TMPDIR", tmp);
     }
     freespeak_ui::background::set_update_installer(|apk| match APP.get() {
         Some(app) => install_apk(app, &apk.to_path_buf()),
@@ -322,6 +327,63 @@ fn intent_extra(app: &AndroidApp, name: &str) -> Option<String> {
 
 /// The activity, for the update installer the window calls later.
 static APP: std::sync::OnceLock<AndroidApp> = std::sync::OnceLock::new();
+
+fn update_https(
+    method: &str,
+    url: &str,
+    headers: &[String],
+    cap: u64,
+    dest: Option<&Path>,
+    timeout: u32,
+) -> freespeak_core::error::Result<Vec<u8>> {
+    use freespeak_core::error::Error;
+    let app = APP.get().ok_or_else(|| Error::storage("the Android activity is not running"))?;
+    let mut failure = None;
+    let result = with_jni(app, |env, activity| {
+        let call = |env: &mut Env| -> jni::errors::Result<Vec<u8>> {
+            let helper = jni::refs::LoaderContext::FromObject(&activity).load_class(
+                env,
+                jni_str!("app.freespeak.FreeSpeak.UpdateInstaller"),
+                false,
+            )?;
+            let method = env.new_string(method)?;
+            let url = env.new_string(url)?;
+            let agent = env.new_string(freespeak_core::update::USER_AGENT)?;
+            let args = env.new_object_array(headers.len() as i32, jni_str!("java/lang/String"), JObject::null())?;
+            for (i, header) in headers.iter().enumerate() {
+                let header = env.new_string(header)?;
+                env.set_object_array_element(&args, i, &header)?;
+            }
+            let path = match dest {
+                Some(path) => env.new_string(path.to_string_lossy())?.into(),
+                None => JObject::null(),
+            };
+            let bytes = env.call_static_method(
+                &helper,
+                jni_str!("fetch"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;JLjava/lang/String;I)[B"),
+                &[
+                    JValue::Object(&method), JValue::Object(&url), JValue::Object(&agent),
+                    JValue::Object(&args), JValue::Long(cap as i64), JValue::Object(&path),
+                    JValue::Int(timeout as i32),
+                ],
+            )?.l()?;
+            let bytes = env.cast_local::<JByteArray>(bytes)?;
+            env.convert_byte_array(&bytes)
+        };
+        match call(env) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) => {
+                failure = pending_exception(env).or_else(|| Some(error.to_string()));
+                Ok(None)
+            }
+        }
+    });
+    result.flatten().ok_or_else(|| Error::storage(format!(
+        "Android update request failed: {}",
+        failure.as_deref().unwrap_or("no Java VM"),
+    )))
+}
 
 pub fn install_apk(app: &AndroidApp, apk: &PathBuf) -> Result<(), String> {
     // The same APK the signed manifest named, checked again right before it is handed over.

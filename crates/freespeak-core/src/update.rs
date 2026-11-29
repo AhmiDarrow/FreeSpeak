@@ -48,18 +48,8 @@ fn update_too_large(n: u64) -> Result<()> {
         Ok(())
     }
 }
-/// Public (but still private-repo) releases page a person can open in a browser.
+/// Public release downloads.
 pub const RELEASES_PAGE: &str = "https://github.com/AhmiDarrow/FreeSpeak/releases";
-/// What to do when the releases cannot be read: the file to install is this platform's.
-#[cfg(target_os = "android")]
-pub const PRIVATE_RELEASES_HINT: &str =
-    "This repository is private. Add a token or an update URL in Settings > About (Advanced), or open the releases page and install the FreeSpeak APK yourself.";
-#[cfg(all(unix, not(target_os = "android")))]
-pub const PRIVATE_RELEASES_HINT: &str =
-    "This repository is private. Add a token or an update URL in Settings > About (Advanced), or open the releases page and install the AppImage or the .deb yourself.";
-#[cfg(not(unix))]
-pub const PRIVATE_RELEASES_HINT: &str =
-    "This repository is private. Add a token or an update URL in Settings > About (Advanced), or open the releases page and install FreeSpeakSetup.exe yourself.";
 
 pub fn app_version() -> &'static str {
     option_env!("FREESPEAK_VERSION_OVERRIDE").unwrap_or(env!("CARGO_PKG_VERSION"))
@@ -109,11 +99,6 @@ impl UpdateSource {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string())
-    }
-
-    /// Default GitHub Releases API with no token cannot see a private repo.
-    pub fn needs_private_access(&self) -> bool {
-        is_github_url(&self.releases_url()) && self.github_token().is_none()
     }
 
     pub fn has_token(&self) -> bool {
@@ -277,17 +262,11 @@ pub fn open_url(url: &str) -> Result<()> {
 /// Check GitHub (or the configured URL) using env and the encrypted local store.
 pub fn check_for_update(data_dir: &Path, current: &str) -> Result<Option<Release>> {
     let src = UpdateSource::resolve(Some(data_dir));
-    if src.needs_private_access() {
-        return Err(Error::storage(PRIVATE_RELEASES_HINT));
-    }
     with_source(&src, || check_for_update_with(default_http_get, current))
 }
 
 pub fn apply_update(data_dir: &Path, current: &str) -> Result<Release> {
     let src = UpdateSource::resolve(Some(data_dir));
-    if src.needs_private_access() {
-        return Err(Error::storage(PRIVATE_RELEASES_HINT));
-    }
     with_source(&src, || apply_update_with(default_http_get, current))
 }
 
@@ -648,7 +627,7 @@ pub fn check_for_update_with(get: HttpGet, current: &str) -> Result<Option<Relea
 
 /// Download for the progress bar: over https, curl writes to a temp file
 /// whose size we watch (the total comes from a HEAD request).
-fn download_with_progress(get: HttpGet, url: &str) -> Result<Vec<u8>> {
+pub(crate) fn download_with_progress(get: HttpGet, url: &str) -> Result<Vec<u8>> {
     set_progress("downloading", 0, 0);
     if !url.starts_with("https://") || !std::ptr::fn_addr_eq(get, default_http_get as HttpGet) {
         let b = get(url)?;
@@ -687,6 +666,13 @@ fn download_with_progress(get: HttpGet, url: &str) -> Result<Vec<u8>> {
     Ok(b)
 }
 
+#[cfg(target_os = "android")]
+fn content_length(url: &str) -> Option<u64> {
+    let body = android_https("HEAD", url, 8, None, 30).ok()?;
+    std::str::from_utf8(&body).ok()?.parse().ok()
+}
+
+#[cfg(not(target_os = "android"))]
 fn content_length(url: &str) -> Option<u64> {
     let out = run_curl(url, &["-sIL", "--max-time", "30"], Sink::Memory(1024 * 1024)).ok()?;
     String::from_utf8_lossy(&out)
@@ -717,7 +703,26 @@ fn auth_headers(url: &str) -> Vec<String> {
     v
 }
 
+/// Android's activity provides HTTPS through the platform trust store.
+#[cfg(target_os = "android")]
+type AndroidHttps = fn(&str, &str, &[String], u64, Option<&Path>, u32) -> Result<Vec<u8>>;
+
+#[cfg(target_os = "android")]
+static ANDROID_HTTPS: std::sync::OnceLock<AndroidHttps> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "android")]
+pub fn set_android_https(transport: AndroidHttps) {
+    let _ = ANDROID_HTTPS.set(transport);
+}
+
+#[cfg(target_os = "android")]
+fn android_https(method: &str, url: &str, cap: u64, dest: Option<&Path>, timeout: u32) -> Result<Vec<u8>> {
+    let transport = ANDROID_HTTPS.get().ok_or_else(|| Error::storage("Android update transport is unavailable"))?;
+    transport(method, url, &auth_headers(url), cap, dest, timeout)
+}
+
 /// Where curl's download goes, and the most that may arrive.
+#[cfg(any(not(target_os = "android"), test))]
 enum Sink<'a> {
     Memory(u64),
     File(&'a Path, u64),
@@ -734,6 +739,7 @@ fn curl_config(headers: &[String]) -> String {
     cfg
 }
 
+#[cfg(any(not(target_os = "android"), test))]
 fn curl_args(extra: &[&str], max_file: u64, sink: &Sink) -> Vec<String> {
     let mut args: Vec<String> = extra.iter().map(|a| a.to_string()).collect();
     args.extend(["--max-filesize".into(), max_file.to_string(), "-A".into(), USER_AGENT.into(), "-K".into(), "-".into()]);
@@ -747,6 +753,7 @@ fn curl_args(extra: &[&str], max_file: u64, sink: &Sink) -> Vec<String> {
 /// Run curl and stop it as soon as more than the cap has arrived. An older
 /// curl only enforces `--max-filesize` when the server states a length, so
 /// the cap is also kept here, while the bytes come in, not after.
+#[cfg(any(not(target_os = "android"), test))]
 fn run_curl(url: &str, extra: &[&str], sink: Sink) -> Result<Vec<u8>> {
     use std::io::{Read, Write};
     let cap = match sink {
@@ -821,9 +828,9 @@ fn run_curl(url: &str, extra: &[&str], sink: Sink) -> Result<Vec<u8>> {
     if !status.success() {
         let hint = if is_github_url(url)
             && github_token().is_none()
-            && (err.contains("401") || err.contains("404") || err.contains("403"))
+            && matches!(http_status_in(&err), Some(401 | 403 | 404))
         {
-            " This repository is private. Add a token or update URL under Settings > About (Advanced), or open the releases page. See docs/updates.md."
+            " Open the releases page, or configure a token or custom update URL under Settings > About (Advanced) if this feed requires authentication."
         } else {
             ""
         };
@@ -995,7 +1002,11 @@ pub fn https_get_private(
 }
 
 fn curl_get_to(url: &str, dest: &Path) -> Result<()> {
-    run_curl(url, &["-fsSL", "--max-time", "600"], Sink::File(dest, MAX_UPDATE_BYTES)).map(|_| ())
+    #[cfg(target_os = "android")]
+    let result = android_https("GET", url, MAX_UPDATE_BYTES, Some(dest), 600);
+    #[cfg(not(target_os = "android"))]
+    let result = run_curl(url, &["-fsSL", "--max-time", "600"], Sink::File(dest, MAX_UPDATE_BYTES));
+    result.map(|_| ())
 }
 
 pub fn default_http_get(url: &str) -> Result<Vec<u8>> {
@@ -1125,6 +1136,9 @@ fn is_github_url(url: &str) -> bool {
 }
 
 fn curl_get(url: &str) -> Result<Vec<u8>> {
+    #[cfg(target_os = "android")]
+    return android_https("GET", url, 8 * 1024 * 1024, None, 120);
+    #[cfg(not(target_os = "android"))]
     run_curl(url, &["-fsSL", "--max-time", "120"], Sink::Memory(MAX_UPDATE_BYTES))
 }
 
@@ -2350,39 +2364,6 @@ mod tests {
         let resolved = UpdateSource::resolve(Some(&root));
         assert_eq!(resolved.releases_url.as_deref(), Some("http://127.0.0.1:8/env"));
         assert_eq!(resolved.github_token.as_deref(), Some("envtok"));
-        match prev_url {
-            Some(v) => std::env::set_var("FREESPEAK_RELEASES_URL", v),
-            None => std::env::remove_var("FREESPEAK_RELEASES_URL"),
-        }
-        match prev_tok {
-            Some(v) => std::env::set_var("FREESPEAK_GITHUB_TOKEN", v),
-            None => std::env::remove_var("FREESPEAK_GITHUB_TOKEN"),
-        }
-        assert!(UpdateSource::default().needs_private_access());
-        let custom = UpdateSource {
-            releases_url: Some("http://127.0.0.1:7/releases".into()),
-            github_token: None,
-        };
-        assert!(!custom.needs_private_access());
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn check_for_update_without_token_is_a_clear_error() {
-        let root = std::env::temp_dir().join(format!(
-            "freespeak-update-hint-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::create_dir_all(&root);
-        let prev_url = std::env::var("FREESPEAK_RELEASES_URL").ok();
-        let prev_tok = std::env::var("FREESPEAK_GITHUB_TOKEN").ok();
-        std::env::remove_var("FREESPEAK_RELEASES_URL");
-        std::env::remove_var("FREESPEAK_GITHUB_TOKEN");
-        let err = check_for_update(&root, "0.1.0").unwrap_err().to_string();
-        assert!(
-            err.contains("private") && err.contains("Advanced"),
-            "unexpected hint: {err}"
-        );
         match prev_url {
             Some(v) => std::env::set_var("FREESPEAK_RELEASES_URL", v),
             None => std::env::remove_var("FREESPEAK_RELEASES_URL"),

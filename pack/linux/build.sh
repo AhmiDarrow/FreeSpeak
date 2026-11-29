@@ -54,7 +54,7 @@ Priority: optional
 Architecture: $DEB_ARCH
 Maintainer: Ahmi Darrow <6326713+AhmiDarrow@users.noreply.github.com>
 Installed-Size: $SIZE_KB
-Depends: libasound2
+Depends: libasound2, curl
 Homepage: https://github.com/AhmiDarrow/FreeSpeak
 Description: Private chat and voice on a machine you control
  FreeSpeak is a local-first, end-to-end encrypted chat and voice app.

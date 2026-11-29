@@ -4,7 +4,7 @@
 use freespeak_core::update;
 use remedy_ui::layout::Align;
 use remedy_ui::reactive::{untrack, Effect, Memo, Signal};
-use remedy_ui::style::{ensure_contrast, StylePatch, CONTRAST_AA};
+use remedy_ui::style::StylePatch;
 use remedy_ui::widgets as w;
 use remedy_ui::{El, Ui};
 
@@ -184,27 +184,6 @@ pub fn tab(ui: &Ui, fs: &Fs, keep: Keep) -> El {
     let rule = ui.el("sign_off_rule").width(3.0).height(22.0).layout(|l| l.shrink = 0.0).style(StylePatch::default().background(ui.theme().colors.accent));
     let sign_off = w::row(ui).gap(unit * 2.0).align(Align::Center).child(rule).child(w::heading(ui, 3, ABOUT_SIGN_OFF));
 
-    // A private releases feed needs a token: say so in place of the usual line.
-    let (rev, f0) = (fs.revs.settings, fs.clone());
-    let needs = Memo::new(move || {
-        rev.get();
-        f0.with(|m| update::UpdateSource::resolve(Some(&m.data_dir)).needs_private_access())
-    });
-    let hint = s::when(ui, move || needs.get(), {
-        let u = ui.clone();
-        move || {
-            // The skin's warning colour, made readable (4.5:1) on the page and on a card: a
-            // light skin's yellow is too pale to read as text as it is.
-            let c = u.theme().colors.clone();
-            let on_page = ensure_contrast(c.warn, c.bg, CONTRAST_AA);
-            let warn = if on_page.contrast(c.card) >= CONTRAST_AA { on_page } else { ensure_contrast(on_page, c.card, CONTRAST_AA) };
-            w::text(&u, private_releases_hint()).variant("small").style(StylePatch::default().foreground(warn))
-        }
-    });
-    let plain = s::when(ui, move || !needs.get(), {
-        let u = ui.clone();
-        move || s::help(&u, t("Only a build signed with the pinned FreeSpeak certificate is installed."))
-    });
     let (f1, f2) = (fs.clone(), fs.clone());
     let check = w::button(ui, t("Check for updates"), move || check_for_updates(&f1)).variant("primary");
     let releases = w::button(ui, t("Open releases page"), move || {
@@ -216,8 +195,7 @@ pub fn tab(ui: &Ui, fs: &Fs, keep: Keep) -> El {
     })
     .variant("quiet");
     let updates = s::section(ui, t("Updates")).opened()
-        .child(hint)
-        .child(plain)
+        .child(s::help(ui, t("Only signed FreeSpeak updates are installed.")))
         .child(w::wrap(ui).gap(unit * 2.0).align(Align::Center).child(check).child(install(ui, fs)).child(releases));
 
     let toggle = w::button(ui, move || if adv.get() { t("Hide Advanced").to_owned() } else { t("Advanced").to_owned() }, move || adv.update(|a| *a = !*a)).variant("quiet");
@@ -235,16 +213,4 @@ pub fn tab(ui: &Ui, fs: &Fs, keep: Keep) -> El {
         .child(updates)
         .child(w::row(ui).child(toggle))
         .child(advanced)
-}
-
-/// The core's hint for an unreadable private repository, in the app's language: what to
-/// install is this platform's file.
-fn private_releases_hint() -> &'static str {
-    #[cfg(target_os = "android")]
-    let hint = t("This repository is private. Add a token or an update URL in Settings > About (Advanced), or open the releases page and install the FreeSpeak APK yourself.");
-    #[cfg(all(unix, not(target_os = "android")))]
-    let hint = t("This repository is private. Add a token or an update URL in Settings > About (Advanced), or open the releases page and install the AppImage or the .deb yourself.");
-    #[cfg(not(unix))]
-    let hint = t("This repository is private. Add a token or an update URL in Settings > About (Advanced), or open the releases page and install FreeSpeakSetup.exe yourself.");
-    hint
 }
