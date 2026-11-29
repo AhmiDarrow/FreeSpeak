@@ -6,6 +6,18 @@ says so.
 
 ## Unreleased
 
+## 0.4.0
+
+### Hub Home and platform fixes
+
+- Browse 30 configurable RemedyLua widgets for community hubs, streaming, roleplay,
+  and utilities. The Home board and widget library are available across all 13
+  built-in themes.
+- Reopening a running hub restores its rooms and local draft. On small screens,
+  the composer and Send button keep clear of the voice controls.
+- Wayland screen sharing can cancel an open picker and releases its portal session
+  when sharing stops or fails. Relay connections have enough stack for host verification.
+
 ### RemedyUI 1.3.1
 
 - Update the UI engine to RemedyUI 1.3.1, including more efficient CPU rendering
