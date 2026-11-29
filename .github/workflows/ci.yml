@@ -1,0 +1,138 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer commit on the same branch or pull request makes an older run
+# pointless: it is cancelled, so the one runner works on what is current.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# Linux and Windows run on self-hosted machines (a Linux box and a Windows PC).
+# Live macOS testing needs a Mac; macos-latest is not used because
+# GitHub-hosted runners are blocked on this account.
+env:
+  # Real PC runner: FreeSpeak windows open off-screen, unfocused, no tray.
+  FREESPEAK_CI_QUIET: "1"
+
+jobs:
+  ci:
+    # The existing machines serve private jobs. Public CI needs isolated runners.
+    if: github.event.repository.private && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runs_on }}
+    # A Windows job waits forever if no Windows runner is registered, so it
+    # is only added once the repo variable FREESPEAK_WINDOWS_RUNNER=true
+    # (pack/install-windows-runner.ps1 sets it).
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(vars.FREESPEAK_WINDOWS_RUNNER == 'true' && '[{"name":"linux","runs_on":["self-hosted","linux"]},{"name":"windows","runs_on":["self-hosted","windows"]}]' || '[{"name":"linux","runs_on":["self-hosted","linux"]}]') }}
+    steps:
+      - name: Force LF checkouts
+        # Job-scoped git config via env (not --global): self-hosted runners
+        # are real machines and their user git config must stay untouched.
+        shell: bash
+        run: |
+          {
+            echo "GIT_CONFIG_COUNT=2"
+            echo "GIT_CONFIG_KEY_0=core.autocrlf"
+            echo "GIT_CONFIG_VALUE_0=false"
+            echo "GIT_CONFIG_KEY_1=core.eol"
+            echo "GIT_CONFIG_VALUE_1=lf"
+          } >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+
+      - name: RemedyUI beside FreeSpeak
+        uses: ./.github/actions/remedyui
+
+      - name: Restore vendor from git blobs
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          rm -rf vendor
+          git -c core.autocrlf=false archive HEAD vendor | tar -x
+          python - << 'PY'
+          import os, sys
+          from collections import defaultdict
+          collisions = []
+          for dirpath, dirnames, filenames in os.walk("vendor"):
+              seen = defaultdict(list)
+              for n in list(dirnames) + list(filenames):
+                  seen[n.lower()].append(n)
+              for names in seen.values():
+                  if len(set(names)) > 1:
+                      collisions.append((dirpath, sorted(set(names))))
+          if collisions:
+              print("case-insensitive collisions in vendor:")
+              for path, names in collisions:
+                  print(f"  {path}: {names}")
+              sys.exit(1)
+          print("vendor case check ok")
+          PY
+
+      - name: Install ALSA headers
+        if: runner.os == 'Linux'
+        run: |
+          if dpkg -s libasound2-dev >/dev/null 2>&1 && (dpkg -s pkg-config >/dev/null 2>&1 || dpkg -s pkgconf >/dev/null 2>&1); then
+            echo "using preinstalled ALSA headers and pkg-config"
+          elif sudo -n apt-get update && sudo -n apt-get install -y libasound2-dev pkg-config; then
+            echo "apt install ok"
+          else
+            echo "ALSA headers are not installed and apt-get failed" >&2
+            exit 1
+          fi
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
+        with:
+          toolchain: stable
+          components: clippy
+
+      - name: Build (offline, vendored)
+        env:
+          FREESPEAK_AUDIO: "null"
+        run: cargo build --locked --offline --workspace --all-targets
+
+      - name: Test (offline, vendored)
+        shell: bash
+        env:
+          FREESPEAK_AUDIO: "null"
+        run: |
+          # macOS runners share a small core count across every test
+          # binary. Parallel AEC/audio suites starve pair-smoke of
+          # synthetic voice frames (5-10/20). Serialize there.
+          jobs_flag=()
+          if [[ "${{ runner.os }}" == "macOS" ]]; then
+            jobs_flag=(--jobs 1)
+          fi
+          cargo test --locked --offline --workspace --all-targets --no-fail-fast "${jobs_flag[@]}" -- --nocapture
+
+      - name: Clippy (offline, vendored)
+        run: cargo clippy --locked --offline --workspace --all-targets -- -D warnings
+
+      - name: Headless server links no window or sound library
+        shell: bash
+        run: |
+          # freespeak-server is for machines with no screen or sound card.
+          cargo clippy --locked --offline -p freespeak-server -p freespeak-core --no-default-features --all-targets -- -D warnings
+          if cargo tree --locked --offline -p freespeak-server -e normal --prefix none | grep -iE '^(cpal|alsa|winit|wgpu) '; then
+            echo "freespeak-server pulls in a window or sound library" >&2
+            exit 1
+          fi
+
+      - name: License check (OSI allowlist)
+        run: cargo run --locked --offline -p license-check

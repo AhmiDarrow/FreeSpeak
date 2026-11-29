@@ -1,0 +1,63 @@
+-- A paper lantern: dark while its room is empty, glowing while people are in it, bright and
+-- flickering where you are, with a blinking tassel when a text room has news.
+palette
+. clear
+k #2B2140
+o #F2A541
+y #FFE08A
+r #C8553D
+d #6B3A2E
+state empty 0
+...kk...
+..kddk..
+.kddddk.
+.kddddk.
+.kddddk.
+..kddk..
+...kk...
+...d....
+state occupied 0
+...kk...
+..koor..
+.kooyok.
+.koyyok.
+.kooyok.
+..koor..
+...kk...
+...r....
+state here 3
+...kk...
+..kooy..
+.koyyyk.
+.kyyyyk.
+.koyyyk.
+..kooy..
+...kk...
+...r....
+frame
+...kk...
+..kyoo..
+.kyyyok.
+.kyyyyk.
+.kyyyok.
+..kyoo..
+...kk...
+....r...
+state unread 2
+...kk...
+..koor..
+.kooyok.
+.koyyok.
+.kooyok.
+..koor..
+...kk...
+...y....
+frame
+...kk...
+..koor..
+.kooyok.
+.koyyok.
+.kooyok.
+..koor..
+...kk...
+........

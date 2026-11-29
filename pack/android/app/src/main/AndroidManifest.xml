@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FreeSpeak runs in RemedyUI's activity, with RemedyUI's notifications and foreground
+     service; their classes are the RemedyUI Android bridge's dex, which pack/android/build.sh
+     adds to the APK. The activity, the alias and the service match what `cargo remedy package`
+     declares (docs/android.md). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <application
+        android:label="FreeSpeak"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:hasCode="true"
+        android:extractNativeLibs="true"
+        android:usesCleartextTraffic="false"
+        android:supportsRtl="true">
+        <activity
+            android:name="dev.remedyui.android.RemedyActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|fontScale|locale|layoutDirection|density"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:hardwareAccelerated="true">
+            <meta-data android:name="android.app.lib_name" android:value="freespeak" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- An invite link (a QR code the camera scanned) opens FreeSpeak with the invite
+                 in its Join or Add friend dialog; nothing joins until the person presses it. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="freespeak-invite" />
+                <data android:scheme="freespeak-friend" />
+            </intent-filter>
+        </activity>
+        <!-- Pressing one of FreeSpeak's notifications opens it through this alias: not
+             exported, so only the app's own notifications can say they were pressed. -->
+        <activity-alias
+            android:name="dev.remedyui.android.NotificationOpen"
+            android:targetActivity="dev.remedyui.android.RemedyActivity"
+            android:exported="false" />
+        <!-- A call keeps voice running out of sight (App::start_foreground). -->
+        <service
+            android:name="dev.remedyui.android.Foreground"
+            android:exported="false"
+            android:foregroundServiceType="microphone|mediaPlayback" />
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="app.freespeak.FreeSpeak.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+    </application>
+</manifest>

@@ -1,0 +1,17 @@
+[package]
+name = "freespeak-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+description = "Host a FreeSpeak hub, or run a relay, on a machine with no screen."
+
+[[bin]]
+name = "freespeak-server"
+path = "src/main.rs"
+
+[dependencies]
+freespeak-core = { workspace = true }

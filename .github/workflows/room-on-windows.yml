@@ -1,0 +1,284 @@
+name: Room on the Windows runner
+
+# Three-platform room on one machine (the self-hosted Windows runner):
+# a Windows host + Windows client, a Linux client inside WSL2
+# (Ubuntu-24.04), and an Android emulator (WHPX). The box cannot reach
+# outside tunnels, so everything meets on the PC itself. macOS still needs
+# a Mac.
+#
+# This changes the PC: it installs build packages inside the WSL distro (as
+# root via wsl -u root), Android SDK emulator packages and an AVD under
+# ANDROID_HOME, and a temporary firewall rule for the room port on the WSL
+# adapter (removed at the end). It installs no Windows features and never
+# reboots. It runs only when the repo variable FREESPEAK_ROOM_ON_WINDOWS is
+# true.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: room-on-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Real PC runner: FreeSpeak windows open off-screen, unfocused, no tray.
+  FREESPEAK_CI_QUIET: "1"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  FREESPEAK_AUDIO: "null"
+
+jobs:
+  apk:
+    if: github.event.repository.private && (vars.FREESPEAK_ROOM_ON_WINDOWS == 'true')
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: RemedyUI beside FreeSpeak
+        uses: ./.github/actions/remedyui
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
+        with:
+          toolchain: stable
+          targets: x86_64-linux-android
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - run: pack/ci-setup-android-sdk.sh
+      - run: cargo install cargo-ndk --locked
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          gradle-version: "8.10.2"
+      - name: Build x86_64 APK
+        env:
+          FREESPEAK_VERSION_OVERRIDE: "0.3.0"
+          FREESPEAK_VERSION: "0.3.0"
+          FREESPEAK_ANDROID_ABIS: "x86_64"
+          # This APK is only for the room test, which drives it with intent extras.
+          FREESPEAK_CARGO_FEATURES: "ci-hooks"
+        run: |
+          mkdir -p dist/new
+          pack/android/build.sh dist/new
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          retention-days: 7
+          name: room-apk
+          path: dist/new/FreeSpeak-*.apk
+          if-no-files-found: error
+
+  room:
+    if: github.event.repository.private && (vars.FREESPEAK_ROOM_ON_WINDOWS == 'true')
+    needs: apk
+    runs-on: [self-hosted, windows]
+    timeout-minutes: 90
+    env:
+      WSL_DISTRO: Ubuntu-24.04
+      ROOM_PORT: "7420"
+      AVD_NAME: freespeak-room
+      ANDROID_SERIAL: emulator-5580
+    steps:
+      - name: Job-scoped LF checkouts
+        shell: bash
+        run: |
+          {
+            echo "GIT_CONFIG_COUNT=2"
+            echo "GIT_CONFIG_KEY_0=core.autocrlf"
+            echo "GIT_CONFIG_VALUE_0=false"
+            echo "GIT_CONFIG_KEY_1=core.eol"
+            echo "GIT_CONFIG_VALUE_1=lf"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: RemedyUI beside FreeSpeak
+        uses: ./.github/actions/remedyui
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
+        with:
+          toolchain: stable
+
+      - name: Build Windows binary
+        run: cargo build --release --locked --offline -p freespeak-cli --bin freespeak
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: room-apk
+          path: dist/new
+
+      - name: Prepare WSL Linux client (build inside the distro)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $win = (Get-Location).Path
+          $mnt = '/mnt/' + $win.Substring(0, 1).ToLower() + ($win.Substring(2) -replace '\\', '/')
+          $script = @'
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          need=()
+          for p in build-essential pkg-config libasound2-dev curl xvfb ffmpeg; do
+            dpkg -s "$p" >/dev/null 2>&1 || need+=("$p")
+          done
+          if (( ${#need[@]} )); then apt-get update && apt-get install -y "${need[@]}"; fi
+          export RUSTUP_HOME=/opt/freespeak-ci/rustup CARGO_HOME=/opt/freespeak-ci/cargo
+          if [[ ! -x $CARGO_HOME/bin/cargo ]]; then
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable
+          fi
+          export PATH=$CARGO_HOME/bin:$PATH
+          mkdir -p /opt/freespeak-ci/src
+          # Build from a Linux-side copy; /mnt/c builds are slow and hit CRLF/permission quirks.
+          rm -rf /opt/freespeak-ci/src/repo
+          cp -r "__MNT__" /opt/freespeak-ci/src/repo
+          rm -rf /opt/freespeak-ci/src/repo/target
+          cd /opt/freespeak-ci/src/repo
+          CARGO_TARGET_DIR=/opt/freespeak-ci/target cargo build --release --locked --offline -p freespeak-cli --bin freespeak
+          install -m 0755 /opt/freespeak-ci/target/release/freespeak /opt/freespeak-ci/freespeak
+          /opt/freespeak-ci/freespeak --version
+          '@
+          $script = $script.Replace('__MNT__', $mnt)
+          $tmp = Join-Path $env:RUNNER_TEMP 'wsl-prep.sh'
+          [IO.File]::WriteAllText($tmp, ($script -replace "`r`n", "`n"))
+          $tmpMnt = '/mnt/' + $tmp.Substring(0, 1).ToLower() + ($tmp.Substring(2) -replace '\\', '/')
+          wsl.exe -d $env:WSL_DISTRO -u root -- bash $tmpMnt
+          if ($LASTEXITCODE -ne 0) { throw 'WSL preparation failed' }
+
+      - name: Prepare Android emulator (WHPX)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdk = $env:ANDROID_HOME
+          if (-not $sdk) {
+            $sdk = Join-Path $env:USERPROFILE 'scoop\apps\android-clt\current'
+          }
+          if (-not (Test-Path (Join-Path $sdk 'emulator\emulator.exe'))) {
+            throw 'ANDROID_HOME is not set and the scoop Android SDK is missing'
+          }
+          $env:ANDROID_HOME = $sdk
+          ('ANDROID_HOME=' + $sdk) | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $sdkm = Get-ChildItem -Path $sdk -Recurse -Filter 'sdkmanager.bat' | Select-Object -First 1
+          if (-not $sdkm) { throw 'sdkmanager.bat not found under ANDROID_HOME' }
+          $pkgs = @('platform-tools', 'emulator', 'platforms;android-30', 'system-images;android-30;google_apis;x86_64')
+          $yes = ('y' + [Environment]::NewLine) * 20
+          $yes | & $sdkm.FullName --sdk_root=$sdk --licenses | Out-Null
+          & $sdkm.FullName --sdk_root=$sdk @pkgs
+          if ($LASTEXITCODE -ne 0) { throw 'sdkmanager install failed' }
+          $avdm = Get-ChildItem -Path $sdk -Recurse -Filter 'avdmanager.bat' | Select-Object -First 1
+          $avds = & (Join-Path $sdk 'emulator\emulator.exe') -list-avds
+          if ($avds -notcontains $env:AVD_NAME) {
+            'no' | & $avdm.FullName create avd -n $env:AVD_NAME -k 'system-images;android-30;google_apis;x86_64' -d pixel_5
+          }
+          & (Join-Path $sdk 'emulator\emulator.exe') -accel-check
+          ('ANDROID_SDK_ROOT=' + $sdk) | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          ((Join-Path $sdk 'emulator') + [IO.Path]::PathSeparator + (Join-Path $sdk 'platform-tools')) | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Find the WSL adapter address and open the room port on it
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          wsl.exe -d $env:WSL_DISTRO -- true
+          $if = Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -like 'vEthernet (WSL*' } | Select-Object -First 1
+          if (-not $if) {
+            Write-Host 'No vEthernet (WSL) adapter; advertising 127.0.0.1'
+            'ADVERTISE_HOST=127.0.0.1' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            exit 0
+          }
+          Write-Host ('WSL adapter ' + $if.InterfaceAlias + ' ' + $if.IPAddress)
+          ('ADVERTISE_HOST=' + $if.IPAddress) | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          # This runner is not elevated. New-NetFirewallRule returns
+          # "Access is denied" and must not fail the job. WSL can already
+          # reach a listener on this adapter address without a new rule.
+          # Still try the rule when the runner is an admin and the firewall
+          # would otherwise drop the room port.
+          $ErrorActionPreference = 'Continue'
+          foreach ($proto in @('TCP', 'UDP')) {
+            try {
+              New-NetFirewallRule -DisplayName 'FreeSpeak CI room (temporary)' -Direction Inbound -Action Allow -Protocol $proto -LocalPort $env:ROOM_PORT -InterfaceAlias $if.InterfaceAlias -ErrorAction Stop | Out-Null
+              Write-Host ("firewall " + $proto + " ok")
+            } catch {
+              Write-Host ("firewall " + $proto + " skipped: " + $_.Exception.Message)
+            }
+          }
+          exit 0
+
+      - name: Start the emulator
+        shell: pwsh
+        run: |
+          $emu = Join-Path $env:ANDROID_HOME 'emulator\emulator.exe'
+          $p = Start-Process -FilePath $emu -ArgumentList @('-avd', $env:AVD_NAME, '-port', '5580', '-no-window', '-no-audio', '-no-boot-anim', '-gpu', 'swiftshader_indirect', '-no-snapshot') -WindowStyle Hidden -PassThru
+          $p.Id | Set-Content (Join-Path $env:RUNNER_TEMP 'emulator.pid')
+          adb wait-for-device
+          $deadline = (Get-Date).AddMinutes(8)
+          while ((Get-Date) -lt $deadline) {
+            $b = (adb shell getprop sys.boot_completed 2>$null)
+            if ($b -and $b.Trim() -eq '1') { Write-Host 'emulator booted'; exit 0 }
+            Start-Sleep -Seconds 5
+          }
+          throw 'emulator did not boot in 8 minutes'
+
+      - name: Run the room (host, Windows, WSL Linux, Android)
+        shell: bash
+        env:
+          FREESPEAK_BIN: target/release/freespeak
+          TUNNEL: local
+          EXPECT_DONE: "3"
+          EXPECT_PEERS: "2"
+          TIMEOUT_SECS: "900"
+          RENDEZVOUS_WAIT_SECS: "600"
+        run: |
+          set -euo pipefail
+          export RENDEZVOUS_FILE="$PWD/room-rendezvous.txt"
+          rm -f "$RENDEZVOUS_FILE" "$RENDEZVOUS_FILE.done"
+          mkdir -p dist/screenshots
+          to_mnt() { local p; p="$(cygpath -m "$1")"; echo "/mnt/$(echo "${p:0:1}" | tr 'A-Z' 'a-z')${p:2}"; }
+          FREESPEAK_HOST_PORT="$ROOM_PORT" pack/ci-four-platform-host.sh > dist/host.log 2>&1 &
+          host_pid=$!
+          FREESPEAK_PLATFORM=windows FREESPEAK_NAME=Windows pack/ci-four-platform-client.sh > dist/windows.log 2>&1 &
+          win_pid=$!
+          # Git bash rewrites a leading /mnt or /opt argument into
+          # "C:/Program Files/Git/..." before wsl.exe sees it. These paths
+          # are already WSL paths from to_mnt.
+          MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' \
+          wsl.exe -d "$WSL_DISTRO" -u root -- env \
+            FREESPEAK_BIN=/opt/freespeak-ci/freespeak FREESPEAK_PLATFORM=linux FREESPEAK_NAME=Linux \
+            FREESPEAK_AUDIO=null EXPECT_PEERS="$EXPECT_PEERS" TIMEOUT_SECS="$TIMEOUT_SECS" \
+            RENDEZVOUS_WAIT_SECS="$RENDEZVOUS_WAIT_SECS" RENDEZVOUS_FILE="$(to_mnt "$RENDEZVOUS_FILE")" \
+            GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            FREESPEAK_DATA_DIR=/opt/freespeak-ci/room-linux SCREENSHOT_DIR="$(to_mnt "$PWD/dist/screenshots")" \
+            bash "$(to_mnt "$PWD/pack/ci-four-platform-client.sh")" > dist/linux.log 2>&1 &
+          linux_pid=$!
+          pack/ci-four-platform-android.sh > dist/android.log 2>&1 &
+          android_pid=$!
+          rc=0
+          for p in $win_pid $linux_pid $android_pid $host_pid; do wait "$p" || rc=1; done
+          for f in host windows linux android; do echo "===== $f"; cat "dist/$f.log" || true; done
+          exit $rc
+
+      - name: Clean up (emulator, firewall rule)
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          adb -s $env:ANDROID_SERIAL emu kill 2>$null
+          $pidFile = Join-Path $env:RUNNER_TEMP 'emulator.pid'
+          if (Test-Path $pidFile) { Stop-Process -Id (Get-Content $pidFile) -Force -ErrorAction SilentlyContinue }
+          try {
+            Get-NetFirewallRule -DisplayName 'FreeSpeak CI room (temporary)' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+          } catch {
+            Write-Host ("firewall cleanup skipped: " + $_.Exception.Message)
+          }
+          exit 0
+
+      - name: Upload screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          retention-days: 7
+          name: room-on-windows
+          path: |
+            dist/screenshots/*
+            dist/*.log
+          if-no-files-found: warn

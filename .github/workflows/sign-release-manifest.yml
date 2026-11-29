@@ -1,0 +1,162 @@
+name: Sign release manifest
+
+# Dispatch only. A push must not spend a runner on this. Run it from main
+# after a draft release exists and the platform assets are already uploaded.
+# The signing key stays in Actions. Do not print it.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag
+        required: true
+        default: v0.3.0
+        type: string
+
+permissions:
+  contents: write
+
+# The tag is passed to the steps as an environment variable. Written straight
+# into a script it would be run as part of the script.
+env:
+  INPUT_TAG: ${{ inputs.tag }}
+
+jobs:
+  sign:
+    if: github.event.repository.private && (github.ref == 'refs/heads/main')
+    runs-on: [self-hosted, linux]
+    steps:
+      - name: Force LF checkouts
+        shell: bash
+        run: |
+          {
+            echo "GIT_CONFIG_COUNT=2"
+            echo "GIT_CONFIG_KEY_0=core.autocrlf"
+            echo "GIT_CONFIG_VALUE_0=false"
+            echo "GIT_CONFIG_KEY_1=core.eol"
+            echo "GIT_CONFIG_VALUE_1=lf"
+          } >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: RemedyUI beside FreeSpeak
+        uses: ./.github/actions/remedyui
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
+        with:
+          toolchain: stable
+
+      - name: Build the signer
+        env:
+          FREESPEAK_AUDIO: "null"
+        run: cargo build --locked --offline --release -p freespeak-cli
+
+      - name: Download release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$INPUT_TAG"
+          case "$tag" in
+            v[0-9]*) ;;
+            *) echo "tag must look like v0.2.0"; exit 1 ;;
+          esac
+          mkdir -p dist
+          gh release download "$tag" -R "${{ github.repository }}" -D dist \
+            -p FreeSpeakSetup.exe \
+            -p FreeSpeak.cer \
+            -p 'FreeSpeak-*.AppImage' \
+            -p 'freespeak_*.deb' \
+            -p "FreeSpeak-${tag#v}.apk"
+          test -f dist/FreeSpeakSetup.exe
+          test -f dist/FreeSpeak.cer
+          test -n "$(find dist -maxdepth 1 -name 'FreeSpeak-*.AppImage' -print -quit)"
+          test -n "$(find dist -maxdepth 1 -name 'freespeak_*.deb' -print -quit)"
+          test -f "dist/FreeSpeak-${tag#v}.apk"
+          # A Mac build is optional. Include its exact release assets when present.
+          names=$(gh release view "$tag" -R "${{ github.repository }}" --json assets --jq '.assets[].name')
+          for dmg in FreeSpeak-universal.dmg FreeSpeak-arm64.dmg FreeSpeak-aarch64.dmg FreeSpeak-x86_64.dmg; do
+            if grep -Fxq "$dmg" <<< "$names"; then
+              gh release download "$tag" -R "${{ github.repository }}" -D dist -p "$dmg"
+            fi
+          done
+
+      - name: Install Android build-tools
+        env:
+          FREESPEAK_ANDROID_SIGNER_ONLY: "1"
+        run: pack/ci-setup-android-sdk.sh
+
+      # Builds sign the APK with a debug key. The package people install is
+      # signed here, on main, with the release key, before the manifest
+      # records its hash. No build job holds this key.
+      - name: Sign the Android APK with the release key
+        env:
+          FREESPEAK_ANDROID_KEYSTORE_BASE64: ${{ secrets.FREESPEAK_ANDROID_KEYSTORE_BASE64 }}
+          FREESPEAK_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.FREESPEAK_ANDROID_KEYSTORE_PASSWORD }}
+          FREESPEAK_ANDROID_KEY_ALIAS: ${{ secrets.FREESPEAK_ANDROID_KEY_ALIAS }}
+        run: |
+          if [[ -z "${FREESPEAK_ANDROID_KEYSTORE_BASE64:-}" ]]; then
+            echo "The Android release keystore is not set up (FREESPEAK_ANDROID_KEYSTORE_BASE64); see docs/android.md"
+            exit 1
+          fi
+          apk="dist/FreeSpeak-${INPUT_TAG#v}.apk"
+          pack/android/sign-release.sh "$apk"
+
+      - name: Write and sign the combined manifest
+        env:
+          FREESPEAK_UPDATE_SK: ${{ secrets.FREESPEAK_UPDATE_SK }}
+        run: |
+          if [[ -z "${FREESPEAK_UPDATE_SK:-}" ]]; then
+            echo "FREESPEAK_UPDATE_SK is not available"
+            exit 1
+          fi
+          tag="$INPUT_TAG"
+          ver="${tag#v}"
+          appimage=$(find dist -maxdepth 1 -name 'FreeSpeak-*.AppImage' -print -quit)
+          deb=$(find dist -maxdepth 1 -name 'freespeak_*.deb' -print -quit)
+          apk="dist/FreeSpeak-${INPUT_TAG#v}.apk"
+          mac_assets=()
+          mac_files=()
+          for arch in universal arm64 aarch64 x86_64; do
+            dmg="FreeSpeak-$arch.dmg"
+            [[ -f "dist/$dmg" ]] || continue
+            manifest_arch="$arch"
+            if [[ "$arch" == arm64 ]]; then manifest_arch=aarch64; fi
+            if [[ "$arch" == aarch64 && -f dist/FreeSpeak-arm64.dmg ]]; then continue; fi
+            mac_assets+=(macos "$manifest_arch" dmg "dist/$dmg")
+            mac_files+=("$dmg")
+            if [[ "$arch" == universal ]]; then break; fi
+          done
+          python3 pack/write-update-manifest.py dist/update-manifest.json "$ver" "$tag" \
+            windows x86_64 setup dist/FreeSpeakSetup.exe \
+            linux x86_64 appimage "$appimage" \
+            linux x86_64 deb "$deb" \
+            android aarch64 apk "$apk" \
+            android x86_64 apk "$apk" "${mac_assets[@]}"
+          FREESPEAK_BIN=target/release/freespeak pack/sign-update-manifest.sh dist/update-manifest.json
+          test -s dist/update-manifest.json.sig
+          (
+            cd dist
+            sha256sum \
+              FreeSpeakSetup.exe \
+              FreeSpeak.cer \
+              "$(basename "$appimage")" \
+              "$(basename "$deb")" \
+              "$(basename "$apk")" \
+              "${mac_files[@]}" \
+              update-manifest.json \
+              update-manifest.json.sig \
+              > SHA256SUMS.txt
+          )
+          grep -q '  FreeSpeakSetup.exe$' dist/SHA256SUMS.txt
+
+      - name: Upload the manifest and sums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk="dist/FreeSpeak-${INPUT_TAG#v}.apk"
+          gh release upload "$INPUT_TAG" -R "${{ github.repository }}" --clobber \
+            "$apk" \
+            dist/update-manifest.json \
+            dist/update-manifest.json.sig \
+            dist/SHA256SUMS.txt

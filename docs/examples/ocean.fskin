@@ -1,0 +1,33 @@
+# freespeak-skin 1
+# Example custom skin. Copy this into your data-dir skins folder as ocean.fskin
+# or import it from Settings > UI (Advanced).
+name = "Ocean"
+author = "Example"
+based_on = "dark"
+[colors]
+bg = "#0B1C24"
+panel = "#123040"
+card = "#163848"
+text = "#E8F4F8"
+muted = "#7FA3B0"
+accent = "#3CB8A8"
+accent_dim = "#1E5C58"
+danger = "#C45C4A"
+warn = "#C4944A"
+ok = "#5CB88A"
+speaking = "#5CB88A"
+[fonts]
+ui = "RemedySansUI"
+[sizes]
+body = 14
+title = 24
+small = 12
+[spacing]
+item = 12
+button_x = 16
+button_y = 8
+window = 18
+rounding = 10
+[widgets]
+button_fill = "accent"
+button_text = "bg"

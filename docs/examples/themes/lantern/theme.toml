@@ -1,0 +1,23 @@
+# Lantern Night: FreeSpeak's example people's theme (docs/themes.md).
+# Each voice node is a paper lantern on a string across a night sky; the people in your
+# node stand under it, lit while they talk. Everything here is data and one sandboxed Lua
+# script: copy the folder, change it, and FreeSpeak shows the change when you save.
+id = "lantern"
+name = "Lantern Night"
+author = "FreeSpeak"
+version = "1.0"
+api = 1
+license = "AGPL-3.0-or-later"
+description = "Voice nodes are lanterns on a string across the night; people stand beneath, lit while they talk."
+accepts_skins = false
+screens = ["session", "narrow"]
+
+[sounds]
+join = "523@0+80 659@70+80 784@140+160"
+leave = "784@0+80 659@70+80 523@140+160"
+mute = "392@0+70"
+unmute = "587@0+70"
+
+[room_art]
+lantern = "Paper lantern"
+moon = "Moon lantern"

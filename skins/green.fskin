@@ -1,0 +1,21 @@
+# freespeak-skin 1
+# Palette from AhmiDarrow/RemedyAI desktop/src/themes.ts
+# (the same set Hearth v0.3.7 ships). Apache-2.0.
+name = "Emerald"
+author = "RemedyAI"
+based_on = "dark"
+[colors]
+bg = "#0A1410"
+panel = "#0F1F18"
+card = "#163026"
+text = "#D8EBE2"
+muted = "#8FB8A4"
+accent = "#34D399"
+accent_dim = "#10B981"
+danger = "#FCA5A5"
+warn = "#FCD34D"
+ok = "#6EE7B7"
+speaking = "#6EE7B7"
+[widgets]
+button_fill = "accent"
+button_text = "bg"

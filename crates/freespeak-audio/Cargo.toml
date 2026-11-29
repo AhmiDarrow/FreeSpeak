@@ -1,0 +1,24 @@
+[package]
+name = "freespeak-audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+description = "FreeSpeak's sound: audio devices, noise suppression, echo cancellation, voice activity, jitter buffer."
+
+[features]
+default = ["devices"]
+# The sound card (cpal: WASAPI, ALSA, CoreAudio). Without it, voice runs on
+# the null backend: a headless server needs no sound library installed.
+devices = ["dep:cpal"]
+
+[dependencies]
+freespeak-proto = { workspace = true }
+freespeak-opus = { workspace = true }
+cpal = { workspace = true, optional = true }
+ringbuf = { workspace = true }
+nnnoiseless = { workspace = true }
+sonora-aec3 = { workspace = true }

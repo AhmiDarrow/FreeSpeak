@@ -1,0 +1,19 @@
+[package]
+name = "freespeak-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+description = "FreeSpeak's files on disk: the append-only log, the host's message store, its search index, and the bot audit log."
+
+[dependencies]
+freespeak-proto = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }

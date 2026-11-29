@@ -1,0 +1,119 @@
+name: macOS package
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+# A newer commit on the same branch or pull request makes an older run
+# pointless: it is cancelled, so the one runner works on what is current.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# Live macOS packaging needs a Mac. There is no free GitHub-hosted
+# option while billing is blocked, and the Linux box cannot legally
+# ship a signed .app without the official MacOSX SDK. Set the
+# FREESPEAK_MAC_RUNNER repo variable to "true" when a self-hosted
+# Mac runner with labels [self-hosted, macOS] is online.
+jobs:
+  build:
+    if: github.event.repository.private && ((vars.FREESPEAK_MAC_RUNNER == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: [self-hosted, macOS]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: RemedyUI beside FreeSpeak
+        uses: ./.github/actions/remedyui
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      # The old app of the update test is a test build that trusts a key made
+      # for this run; the real update key never enters this job.
+      - name: Build baseline 0.1.4 (for update E2E)
+        env:
+          FREESPEAK_AUDIO: "null"
+          FREESPEAK_VERSION_OVERRIDE: "0.1.4"
+          FREESPEAK_VERSION: "0.1.4"
+          FREESPEAK_CARGO_FEATURES: "ci-hooks"
+        run: |
+          mkdir -p dist/old
+          pack/macos/build.sh dist/old
+
+      - name: Build this version
+        env:
+          FREESPEAK_AUDIO: "null"
+          FREESPEAK_VERSION_OVERRIDE: "0.3.0"
+          FREESPEAK_VERSION: "0.3.0"
+        run: |
+          mkdir -p dist/new
+          pack/macos/build.sh dist/new
+
+      - name: Sign the test manifest with a key made for this run
+        run: |
+          packages=(dist/new/FreeSpeak-*.dmg)
+          test "${#packages[@]}" -eq 1
+          DMG="${packages[0]}"
+          test -f "$DMG"
+          ARCH="${DMG##*/FreeSpeak-}"
+          ARCH="${ARCH%.dmg}"
+          case "$ARCH" in
+            universal|x86_64) ;;
+            arm64|aarch64) ARCH=aarch64 ;;
+            *) echo "Unexpected DMG architecture: $ARCH" >&2; exit 1 ;;
+          esac
+          echo "FREESPEAK_TEST_DMG=$DMG" >> "$GITHUB_ENV"
+          mkdir -p dist/e2e
+          python3 pack/write-update-manifest.py dist/e2e/update-manifest.json 0.3.0 v0.3.0 \
+            macos "$ARCH" dmg "$DMG"
+          pack/ci-sign-test-manifest.sh dist/new/FreeSpeak.app/Contents/MacOS/freespeak dist/e2e/update-manifest.json
+          (cd dist/new && shasum -a 256 FreeSpeak-*.dmg > SHA256SUMS.txt)
+
+      - name: Smoke the packaged app
+        env:
+          FREESPEAK_AUDIO: "null"
+        run: |
+          BIN=dist/new/FreeSpeak.app/Contents/MacOS/freespeak
+          "$BIN" --version
+          "$BIN" --pair-smoke
+          # Confirm the dmg mounts and contains the app.
+          DMG="$FREESPEAK_TEST_DMG"
+          MOUNT=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT" "$DMG"
+          test -d "$MOUNT/FreeSpeak.app"
+          hdiutil detach "$MOUNT"
+
+      - name: Update E2E from a prior macOS dmg
+        env:
+          FREESPEAK_AUDIO: "null"
+        run: |
+          INSTALL_DIR="$(mktemp -d "${RUNNER_TEMP}/freespeak-update.XXXXXX")"
+          trap 'rm -rf "$INSTALL_DIR"' EXIT
+          export FREESPEAK_UPDATE_MACOS_DEST="$INSTALL_DIR/FreeSpeak.app"
+          cp -R dist/old/FreeSpeak.app "$FREESPEAK_UPDATE_MACOS_DEST"
+          pack/ci-e2e-update.sh \
+            "$FREESPEAK_UPDATE_MACOS_DEST/Contents/MacOS/freespeak" \
+            "$FREESPEAK_TEST_DMG" \
+            dist/e2e/update-manifest.json \
+            dist/e2e/update-manifest.json.sig \
+            0.3.0
+
+      - name: Upload macOS packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          retention-days: 7
+          name: FreeSpeak-macos
+          path: |
+            dist/new/*.dmg
+            dist/new/FreeSpeak.app
+            dist/new/SHA256SUMS.txt
+          if-no-files-found: warn

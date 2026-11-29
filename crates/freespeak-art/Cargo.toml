@@ -1,0 +1,12 @@
+[package]
+name = "freespeak-art"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+description = "FreeSpeak's own vector emoji and sticker format: parser, rasterizer, and the built-in art."
+
+[dependencies]

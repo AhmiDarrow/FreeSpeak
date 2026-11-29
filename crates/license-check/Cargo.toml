@@ -1,0 +1,8 @@
+[package]
+name = "license-check"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "In-house OSI license allowlist checker for vendored crates."

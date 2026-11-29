@@ -1,0 +1,38 @@
+-- A moon lantern a space's host can give a room.
+palette
+. clear
+k #2B2140
+w #F3EBD8
+b #A9C4E8
+state empty 0
+..kkkk..
+.kbbbbk.
+kbbbbbbk
+kbbbbbbk
+kbbbbbbk
+.kbbbbk.
+..kkkk..
+state occupied 0
+..kkkk..
+.kwwwbk.
+kwwwwwbk
+kwwwwwbk
+kwwwwwbk
+.kwwwbk.
+..kkkk..
+state here 2
+..kkkk..
+.kwwwwk.
+kwwwwwwk
+kwwwwwwk
+kwwwwwwk
+.kwwwwk.
+..kkkk..
+frame
+..kkkk..
+.kwwwbk.
+kwwwwwwk
+kwwwwwwk
+kwwwwwwk
+.kbwwwk.
+..kkkk..

@@ -1,0 +1,48 @@
+[package]
+name = "freespeak-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+description = "FreeSpeak protocol, crypto, storage, and networking core (no async runtime)."
+
+[features]
+# Test hooks for the project's own release tests: skipping the installer
+# signature check, replacing the update key, automatic install and automatic
+# join. A build made for people to use never enables this. Debug builds have
+# the hooks too, and are not shipped.
+ci-hooks = []
+# The sound card, for this device's own voice (the desktop app). A host that
+# only carries members' voice (freespeak-server) leaves it out and needs no
+# sound library installed.
+devices = ["freespeak-audio/devices"]
+default = ["devices"]
+
+[dependencies]
+openmls = { workspace = true }
+openmls_rust_crypto = { workspace = true }
+openmls_basic_credential = { workspace = true }
+openmls_traits = { workspace = true }
+crossbeam-channel = { workspace = true }
+freespeak-opus = { workspace = true }
+freespeak-proto = { workspace = true }
+freespeak-audio = { workspace = true }
+freespeak-art = { workspace = true }
+freespeak-lua = { workspace = true }
+freespeak-hostbots = { workspace = true }
+freespeak-store = { workspace = true }
+ringbuf = { workspace = true }
+image = { workspace = true }
+sha2 = { workspace = true }
+# TCP keepalive on the session to the host.
+socket2 = "0.6"
+chacha20poly1305 = "0.10"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Media", "Win32_Networking_WinSock", "Win32_System_Console", "Win32_System_Threading", "Win32_Security", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

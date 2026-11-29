@@ -1,0 +1,39 @@
+[package]
+name = "freespeak-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+description = "FreeSpeak CLI and desktop GUI (host, join, chat, voice)."
+
+[[bin]]
+name = "freespeak"
+path = "src/main.rs"
+
+[lib]
+name = "freespeak"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[features]
+# See freespeak-core. Only the builds CI drives are made with this.
+ci-hooks = ["freespeak-core/ci-hooks"]
+
+[dependencies]
+freespeak-core = { workspace = true, features = ["devices"] }
+freespeak-ui = { path = "../freespeak-ui", version = "0.3.0" }
+freespeak-bot = { workspace = true }
+freespeak-server = { workspace = true }
+freespeak-video = { workspace = true }
+crossbeam-channel = { workspace = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = "=0.6.1"
+jni = "=0.22.4"
+
+[build-dependencies]
+# Puts FreeSpeak's icon and version information into the Windows executable.
+remedy-ui-build = { path = "../../../RemedyUI/crates/remedy-ui-build", version = "1.0.0-rc.1" }

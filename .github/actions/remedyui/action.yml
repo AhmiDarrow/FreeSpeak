@@ -1,0 +1,36 @@
+name: RemedyUI beside FreeSpeak
+description: >-
+  Checks out the public RemedyUI commit named in REMEDYUI_REV beside FreeSpeak,
+  where the workspace's path dependencies look for it.
+runs:
+  using: composite
+  steps:
+    - name: Check out RemedyUI at REMEDYUI_REV
+      shell: bash
+      run: |
+        set -euo pipefail
+        export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never
+        url=https://github.com/AhmiDarrow/RemedyUI.git
+        public_git() {
+          git -c credential.helper= -c http.https://github.com/.extraheader= "$@"
+        }
+        rev="$(tr -d ' \r\n' < REMEDYUI_REV)"
+        if [[ ! "$rev" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "REMEDYUI_REV must contain a full commit SHA" >&2
+          exit 1
+        fi
+        dir="$GITHUB_WORKSPACE/../RemedyUI"
+        # Self-hosted runners are real machines: only a copy this step made is
+        # ever moved; anything else in that place stops the job untouched.
+        if [ -e "$dir" ] && [ ! -f "$dir/.git/freespeak-ci" ]; then
+          echo "$dir exists and was not made by this step; move it away or run there by hand" >&2
+          exit 1
+        fi
+        if [ ! -d "$dir" ]; then
+          public_git clone --quiet --no-checkout "$url" "$dir"
+          touch "$dir/.git/freespeak-ci"
+        fi
+        public_git -C "$dir" fetch --quiet "$url" "$rev"
+        git -C "$dir" checkout --quiet --force --detach "$rev"
+        git -C "$dir" clean --quiet -ffdx
+        git -C "$dir" log -1 --format='RemedyUI %h %s'

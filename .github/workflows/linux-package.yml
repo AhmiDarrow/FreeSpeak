@@ -1,0 +1,134 @@
+name: Linux package
+
+# Packages are built for release tags, or by hand. Building them on every
+# merge kept the shared runners busy while pull requests waited.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+# A newer commit on the same branch or pull request makes an older run
+# pointless: it is cancelled, so the one runner works on what is current.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Pull requests from forks never run on our own machines.
+    if: github.event.repository.private && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    # Only runners labelled "packaging" have the packaging tools installed.
+    runs-on: [self-hosted, linux, packaging]
+    env:
+      # Use the checked-in builder pins even if the runner has a local override.
+      APPIMAGETOOL: ""
+      APPIMAGETOOL_SHA256: ""
+    steps:
+      - name: Force LF checkouts
+        # Job-scoped git config via env (not --global): self-hosted runners
+        # are real machines and their user git config must stay untouched.
+        shell: bash
+        run: |
+          {
+            echo "GIT_CONFIG_COUNT=2"
+            echo "GIT_CONFIG_KEY_0=core.autocrlf"
+            echo "GIT_CONFIG_VALUE_0=false"
+            echo "GIT_CONFIG_KEY_1=core.eol"
+            echo "GIT_CONFIG_VALUE_1=lf"
+          } >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: RemedyUI beside FreeSpeak
+        uses: ./.github/actions/remedyui
+
+      - name: Install build deps
+        run: |
+          have() {
+            for p in libasound2-dev pkg-config dpkg-dev fakeroot file squashfs-tools desktop-file-utils; do
+              dpkg -s "$p" >/dev/null 2>&1 || { echo "missing $p"; return 1; }
+            done
+            dpkg -s libfuse2t64 >/dev/null 2>&1 || dpkg -s libfuse2 >/dev/null 2>&1 || { echo "missing libfuse2"; return 1; }
+          }
+          if have; then
+            echo "using preinstalled packages"
+          elif sudo -n apt-get update && sudo -n apt-get install -y libasound2-dev pkg-config libfuse2t64 desktop-file-utils dpkg-dev fakeroot file squashfs-tools; then
+            echo "apt install ok"
+          else
+            echo "build packages are missing and this runner cannot install them" >&2
+            exit 1
+          fi
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
+        with:
+          toolchain: stable
+
+      - name: Read version
+        shell: bash
+        run: |
+          ver=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+          echo "FREESPEAK_VERSION=$ver" >> "$GITHUB_ENV"
+
+      # The old app of the update test is a test build: it trusts the key
+      # made for this run, so the real update key never enters this job.
+      - name: Build baseline 0.1.4 (for update E2E)
+        env:
+          FREESPEAK_AUDIO: "null"
+          FREESPEAK_VERSION_OVERRIDE: "0.1.4"
+        run: |
+          cargo build --locked --offline --release -p freespeak-cli --features ci-hooks
+          mkdir -p dist/old
+          FREESPEAK_VERSION=0.1.4 pack/linux/build.sh target/release/freespeak dist/old
+          # keep a copy of the binary too
+          cp target/release/freespeak dist/old/freespeak
+
+      - name: Build this version
+        env:
+          FREESPEAK_AUDIO: "null"
+          FREESPEAK_VERSION_OVERRIDE: "0.3.0"
+        run: |
+          cargo build --locked --offline --release -p freespeak-cli
+          mkdir -p dist/new
+          FREESPEAK_VERSION=0.3.0 pack/linux/build.sh target/release/freespeak dist/new
+          cp target/release/freespeak dist/new/freespeak
+
+      - name: Sign the test manifest with a key made for this run
+        run: |
+          mkdir -p dist/e2e
+          python3 pack/write-update-manifest.py dist/e2e/update-manifest.json 0.3.0 v0.3.0 \
+            linux x86_64 appimage dist/new/FreeSpeak-x86_64.AppImage \
+            linux x86_64 deb dist/new/freespeak_0.3.0_amd64.deb
+          pack/ci-sign-test-manifest.sh dist/new/freespeak dist/e2e/update-manifest.json
+          (cd dist/new && sha256sum FreeSpeak-x86_64.AppImage freespeak_0.3.0_amd64.deb > SHA256SUMS.txt)
+
+      - name: Install-check and smoke (.deb + AppImage)
+        env:
+          FREESPEAK_AUDIO: "null"
+        run: pack/linux/ci-install-check.sh dist/new
+
+      - name: Update E2E from a prior Linux AppImage
+        env:
+          FREESPEAK_AUDIO: "null"
+        run: |
+          pack/ci-e2e-update.sh \
+            dist/old/FreeSpeak-x86_64.AppImage \
+            dist/new/FreeSpeak-x86_64.AppImage \
+            dist/e2e/update-manifest.json \
+            dist/e2e/update-manifest.json.sig \
+            0.3.0
+
+      - name: Upload Linux packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          retention-days: 7
+          name: FreeSpeak-linux
+          path: |
+            dist/new/*.deb
+            dist/new/*.AppImage
+            dist/new/SHA256SUMS.txt
+          if-no-files-found: warn

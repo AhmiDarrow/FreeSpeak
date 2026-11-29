@@ -1,0 +1,16 @@
+# freespeak-skin 1
+name = "Lantern Night"
+author = "FreeSpeak"
+based_on = "dark"
+[colors]
+bg = "#0E1226"
+panel = "#161B36"
+card = "#1C2244"
+text = "#F3EBD8"
+muted = "#A9A2C2"
+accent = "#F2A541"
+accent_dim = "#7A4E1C"
+danger = "#E2615A"
+warn = "#E8B04B"
+ok = "#7BC48F"
+speaking = "#F2A541"

@@ -1,0 +1,26 @@
+// Lantern Night's session, under FreeSpeak's own frame (trust strip, theme switch, Leave):
+// the festival (a Lua script that hangs the voice rooms as lanterns and stands people
+// beneath them) beside the rooms, the chat, and FreeSpeak's voice bar.
+column(grow: 1, fill_width: true) {
+    row(grow: 1, fill_width: true, gap: s2, padding: s2) {
+        column(gap: s2) {
+            heading(text: $space_name, level: 2)
+            text(text: $voice_room)
+            rooms(kind: "voice", look: "list")
+            divider()
+            rooms(kind: "text", look: "list")
+            divider()
+            people(room: "here", look: "seats", art: "art/walker.pixel", size: 40)
+        }
+        column(grow: 1, gap: s2) {
+            script(src: "scripts/festival.lua", label: @t("The festival"))
+            chat()
+        }
+    }
+    voice_bar()
+    row(gap: s2, padding: s1, justify: end, fill_width: true) {
+        display(text: $talking, board: "led", marquee: "overflow", cells: 24)
+        clock()
+        settings_button()
+    }
+}

@@ -1,0 +1,57 @@
+-- A festival-goer: standing, talking (mouth moving), muted (a cross), deafened, away (faded).
+palette
+. clear
+s #E8C39E
+h #3B2F5C
+c #F2A541
+m #2B2140
+x #E2615A
+g #4A4560
+state idle 0
+..hhh..
+.hsssh.
+..sss..
+..sms..
+.ccccc.
+.ccccc.
+..c.c..
+state speaking 6
+..hhh..
+.hsssh.
+..sss..
+..smm..
+.ccccc.
+.ccccc.
+..c.c..
+frame
+..hhh..
+.hsssh.
+..sss..
+..sss..
+.ccccc.
+.ccccc.
+..c.c..
+state muted 0
+..hhh..
+.hsssh.
+..sss..
+..xmx..
+.ccxcc.
+.ccccc.
+..c.c..
+state deafened 0
+..hhh..
+.hxssx.
+..sss..
+..sms..
+.ccccc.
+.ccccc.
+..c.c..
+state away 0
+..ggg..
+.ggggg.
+..ggg..
+..ggg..
+.ggggg.
+.ggggg.
+..g.g..

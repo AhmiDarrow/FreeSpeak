@@ -1,0 +1,87 @@
+FreeSpeak's fonts are its own: three typefaces by Ahmi Darrow, each in
+Regular and Bold, each under the SIL Open Font License 1.1. They are drawn
+from text sources (strokes on a grid, or pixel grids) and built by script in
+their own repositories; the files here are the TrueType files of those
+releases (GitHub release assets), or of the named commit, unchanged. Remedy
+Sans and AhmiPrint carry TrueType hinting; FreeSpeak's text renderer does
+not use hinting, so on screen they draw from their outlines.
+
+Every weight draws Basic Latin, Latin-1, Latin Extended-A, Romanian, the
+spacing accents, general punctuation and the extra spaces, common currency
+signs, arrows, the maths signs, the shapes the interface toolkit draws, and
+modern Greek and Cyrillic (with Ukrainian, Belarusian, Serbian, Macedonian
+and Kazakh letters). There is no fallback font behind them; a language file
+can name a font of its own for another script (docs/languages.md).
+
+Remedy Sans 1.201 (commit 023154e; Regular, Bold): the interface text.
+Source: https://github.com/AhmiDarrow/RemedySans (fonts/RemedySans-*.ttf)
+License: SIL Open Font License 1.1. See OFL-RemedySans.txt.
+SHA-256:
+8b1123c7c5298f383f07f75731c8f95a92e6c5f1e6648d4706a100d4a15078c5  RemedySans-Regular.ttf
+6b2e0d79133704722c980a23f3e32667eed20ed03d3b3c2fa317c19b741d1572  RemedySans-Bold.ttf
+
+AhmiPrint 1.201 (commit dd5e94e; Regular, Bold): fingerprints, safety numbers, captions and
+addresses. Its figures all have one width, so numbers line up.
+Source: https://github.com/AhmiDarrow/AhmiPrint (fonts/AhmiPrint-*.ttf)
+License: SIL Open Font License 1.1. See OFL-AhmiPrint.txt.
+SHA-256:
+ba4a3ee2059832dfd3c1070b00e207545461d05ca377ce524da52b4b4e744dd9  AhmiPrint-Regular.ttf
+7b7068ba13a4c476c77c1e3688206a6346f148126b6f12c84135e26d90f222bb  AhmiPrint-Bold.ttf
+
+Ahmi Pixel (release v1.1.0; Regular, Bold): an 8-bit look a skin can choose.
+Source: https://github.com/AhmiDarrow/AhmiPixelFont (fonts/AhmiPixel-*.ttf)
+License: SIL Open Font License 1.1. See OFL-AhmiPixel.txt.
+SHA-256:
+d68af9cfc1d5a591bb0cb5c3e8d4d12409f9422ac2054ff0dd0bf95ec699d33a  AhmiPixel-Regular.ttf
+76e781d249e6fac893902c73194ed610c014f912fd82a37bfc5184f1ff7a52f7  AhmiPixel-Bold.ttf
+
+Fonts a user can choose instead
+-------------------------------
+
+Four more fonts ship so people can pick one that reads better for them
+(Settings > Appearance > Fonts). FreeSpeak's own three stay the defaults.
+Each is Regular and Bold only, downloaded from the project's own upstream
+release and unchanged. They do not all draw Greek, Cyrillic or every symbol
+the app shows, so Remedy Sans stands behind each of them for what it lacks.
+
+Inter 4.1 (Regular, Bold): a neutral interface face.
+Source: https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip
+        (extras/ttf/Inter-Regular.ttf, extras/ttf/Inter-Bold.ttf)
+License: SIL Open Font License 1.1. See OFL-Inter.txt (LICENSE.txt in the zip).
+SHA-256:
+40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82  Inter-Regular.ttf
+288316099b1e0a47a4716d159098005eef7c0066921f34e3200393dbdb01947f  Inter-Bold.ttf
+
+Atkinson Hyperlegible (Regular, Bold): letters drawn to be told apart, for
+low vision. The upstream repository has no tagged release; the files are
+taken from commit 1cb311624b2ddf88e9e37873999d165a8cd28b46.
+Source: https://github.com/googlefonts/atkinson-hyperlegible
+        (fonts/ttf/AtkinsonHyperlegible-Regular.ttf, -Bold.ttf, OFL.txt)
+License: SIL Open Font License 1.1. See OFL-AtkinsonHyperlegible.txt.
+SHA-256:
+7fb917c89019896d0b52ee84b7cbb3304c18cb90b19a62f5e32712bd23e97669  AtkinsonHyperlegible-Regular.ttf
+5a3b0c8cc8ca545155150b4512a1fa248298df121c50d6557e651e61fbdab92f  AtkinsonHyperlegible-Bold.ttf
+
+OpenDyslexic 0.91.12 (Regular, Bold): weighted letter bottoms, for readers
+with dyslexia. OpenType (CFF) files; Reserved Font Name "OpenDyslexic".
+Source: https://github.com/antijingoist/opendyslexic/releases/download/v0.91.12/opendyslexic-0.910.12-rc2-2019.10.17.zip
+        (OpenDyslexic-Regular.otf, OpenDyslexic-Bold.otf); the release zip has
+        no licence file, so OFL.txt is taken from the v0.91.12 tag.
+License: SIL Open Font License 1.1. See OFL-OpenDyslexic.txt.
+SHA-256:
+c1a0cbf814a75a61abdf0f18143d347222b85e51209f47f8b685a1e0ca594b88  OpenDyslexic-Regular.otf
+0901b984a2c3fdc67e3fb8e2d7e1d373bd6d54c3fab9c6b5017f736a25d8ff13  OpenDyslexic-Bold.otf
+
+JetBrains Mono 2.304 (Regular, Bold): a fixed-width face, for text or for
+numbers and fingerprints.
+Source: https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip
+        (fonts/ttf/JetBrainsMono-Regular.ttf, fonts/ttf/JetBrainsMono-Bold.ttf)
+License: SIL Open Font License 1.1. See OFL-JetBrainsMono.txt.
+SHA-256:
+a0bf60ef0f83c5ed4d7a75d45838548b1f6873372dfac88f71804491898d138f  JetBrainsMono-Regular.ttf
+5590990c82e097397517f275f430af4546e1c45cff408bde4255dad142479dcb  JetBrainsMono-Bold.ttf
+
+Your own fonts: any .ttf or .otf file in the `fonts` folder of the data
+directory is offered in the same picker. A file named `Name-Bold.ttf` beside
+`Name-Regular.ttf` is used for titles. Files over 32 MiB, and files whose
+table list is not whole, are left out. Remedy Sans stands behind them too.

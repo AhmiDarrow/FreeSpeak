@@ -1,0 +1,39 @@
+# FreeSpeak's packaging for `cargo remedy package` (run in this folder). The release
+# installers are also built by pack/ (Inno Setup, Linux, macOS) and pack/android (Gradle, for
+# the self-updating APK); both take the same icon from branding/icon.
+
+[app]
+name = "FreeSpeak"
+# The same id as the Android package, so one installs over the other.
+id = "app.freespeak.FreeSpeak"
+publisher = "FreeSpeak"
+description = "Private chat and voice on a machine you control"
+# The pixel chain break: the 1024 px master, every smaller size as drawn, and any other size
+# by the nearest pixel.
+icon = "../../branding/icon/freespeak-icon-1024.png"
+icon_sizes = [
+    "../../branding/icon/freespeak-icon-16.png",
+    "../../branding/icon/freespeak-icon-24.png",
+    "../../branding/icon/freespeak-icon-32.png",
+    "../../branding/icon/freespeak-icon-48.png",
+    "../../branding/icon/freespeak-icon-64.png",
+    "../../branding/icon/freespeak-icon-128.png",
+    "../../branding/icon/freespeak-icon-256.png",
+    "../../branding/icon/freespeak-icon-512.png",
+]
+icon_scaling = "pixel"
+
+[android]
+min_api = 26
+target_api = 35
+# Servers and Giphy, voice, and new-message notifications.
+permissions = ["internet", "microphone", "notifications"]
+# A voice call keeps going while FreeSpeak is out of sight.
+foreground = ["microphone", "media-playback"]
+# The adaptive icon's bubble and its silhouette (themed icons, the status bar), sized as
+# branding/icon/android.py sizes them for pack/android. pack/android's background layer is
+# clear; cargo remedy only takes an opaque #rrggbb here, so its packages keep the old tile's
+# gradient behind the bubble until it accepts a clear one.
+icon_foreground = "../../branding/icon/freespeak-icon-foreground.png"
+icon_background = ["#151b35", "#095249"]
+icon_monochrome = "../../branding/icon/freespeak-icon-monochrome.png"

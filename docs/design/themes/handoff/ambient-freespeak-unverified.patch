@@ -1,0 +1,123 @@
+diff --git a/crates/freespeak-ui/src/app.rs b/crates/freespeak-ui/src/app.rs
+index 5ec9fc96..52102d48 100644
+--- a/crates/freespeak-ui/src/app.rs
++++ b/crates/freespeak-ui/src/app.rs
+@@ -192,6 +192,47 @@ pub fn text_rendering(s: &freespeak_core::settings::Settings) -> remedy_ui::view
+     TextRendering::new(s.sharp_text, aa)
+ }
+ 
++/// Settings → Appearance → Animated backgrounds, as the engine's ambient-motion budget.
++/// Reduce motion (applied separately) still wins: the policy follows it.
++pub fn ambient_policy(s: &freespeak_core::settings::Settings) -> remedy_ui::view::AmbientPolicy {
++    use freespeak_core::settings::AnimatedBackgrounds as Ab;
++    use remedy_ui::view::{AmbientMode, AmbientPolicy};
++    let mut p = AmbientPolicy::default();
++    p.mode = match s.animated_backgrounds {
++        Ab::Full => AmbientMode::Full,
++        Ab::Light => AmbientMode::Light,
++        Ab::Still => AmbientMode::Off,
++    };
++    if !s.backgrounds_slow_unfocused {
++        p.unfocused_fps = p.fps;
++    }
++    // On battery it slows down anyway; the switch holds it still.
++    p.power_saving_fps = Some(if s.backgrounds_still_on_battery { 0 } else { 15 });
++    p.follow_reduced_motion = true;
++    p
++}
++
++#[cfg(test)]
++mod ambient_tests {
++    use freespeak_core::settings::{AnimatedBackgrounds, Settings};
++    use remedy_ui::view::AmbientMode;
++
++    #[test]
++    fn animated_background_settings_become_the_ambient_policy() {
++        let mut s = Settings::default();
++        let p = super::ambient_policy(&s);
++        assert_eq!((p.mode, p.unfocused_fps, p.power_saving_fps), (AmbientMode::Full, 10, Some(15)));
++        assert!(p.follow_reduced_motion, "reduce motion still wins");
++        s.animated_backgrounds = AnimatedBackgrounds::Light;
++        s.backgrounds_slow_unfocused = false;
++        s.backgrounds_still_on_battery = true;
++        let p = super::ambient_policy(&s);
++        assert_eq!((p.mode, p.unfocused_fps, p.power_saving_fps), (AmbientMode::Light, p.fps, Some(0)));
++        s.animated_backgrounds = AnimatedBackgrounds::Still;
++        assert_eq!(super::ambient_policy(&s).mode, AmbientMode::Off);
++    }
++}
++
+ /// Notification ids: one for messages (a newer one replaces it), one for "still running".
+ const NOTE_MESSAGE: u64 = 1;
+ const NOTE_STILL_RUNNING: u64 = 2;
+@@ -297,6 +338,8 @@ fn follow_model(app: &App, fs: &Fs, win: &Window, ui: &Ui) {
+         app2.set_locale((!code.is_empty()).then_some(code));
+         // Settings → Chat → Reduce motion holds every animation and spinner still.
+         app2.set_reduce_motion(fs2.with(|m| m.settings.reduced_motion));
++        // Settings → Appearance → Animated backgrounds: how much a theme's scene moves.
++        app2.set_ambient_policy(fs2.with(|m| ambient_policy(&m.settings)));
+         // Settings → Graphics → Frame rate limit (0 is unlimited).
+         app2.set_frame_rate_limit(fs2.with(|m| Some(m.settings.fps_cap).filter(|f| *f > 0)));
+         // The interface size (Settings, Ctrl and + or −) zooms the whole window.
+diff --git a/lang/template.flang b/lang/template.flang
+index ba80c5c6..33e2f074 100644
+--- a/lang/template.flang
++++ b/lang/template.flang
+@@ -83,6 +83,7 @@ plural = "one-other"
+ "Always use the graphics card. If it cannot open a window, FreeSpeak still falls back to software so you are never locked out." = ""
+ "An earlier message" = ""
+ "An invite starts with freespeak-invite: — check that the whole text was copied." = ""
++"Animated backgrounds" = ""
+ "Answer this message" = ""
+ "Anyone can join from anywhere, through the relay." = ""
+ "Anyone can join from anywhere: your router forwards {} ({})." = ""
+@@ -262,6 +263,8 @@ plural = "one-other"
+ "Friend invite copied." = ""
+ "Friends" = ""
+ "From the skin" = ""
++"Full" = ""
++"Full moves the scene smoothly. Light moves it less often, with fewer effects. Still shows it as a picture. Nothing moves while FreeSpeak is minimized or hidden, or when Reduce motion is on." = ""
+ "Full screen" = ""
+ "GIF library" = ""
+ "GIF search proxy (optional)" = ""
+@@ -305,6 +308,7 @@ plural = "one-other"
+ "History" = ""
+ "Hold a key to talk. Space while FreeSpeak has focus; you can set a key that works in games in Settings → General." = ""
+ "Hold to talk" = ""
++"Holds the scene still while the computer runs on battery or saves power. Off, it only slows down then." = ""
+ "Home" = ""
+ "Home pages" = ""
+ "Host" = ""
+@@ -356,6 +360,7 @@ plural = "one-other"
+ "Leave this space?" = ""
+ "Leaves" = ""
+ "Let them speak again" = ""
++"Light" = ""
+ "Like Windows" = ""
+ "Link previews" = ""
+ "Link previews. Fetching a URL leaks your IP and the destination. Receivers never fetch automatically." = ""
+@@ -678,6 +683,7 @@ plural = "one-other"
+ "Skin tone {}" = ""
+ "Skins are plain-text .fskin files. Nothing in a skin is executed. See docs/skins.md." = ""
+ "Skip setup" = ""
++"Slow down while FreeSpeak is in the background" = ""
+ "Smoothest" = ""
+ "Smoothness" = ""
+ "Software" = ""
+@@ -708,6 +714,8 @@ plural = "one-other"
+ "Sticker :{}:" = ""
+ "Stickers" = ""
+ "Stickers are small text files (.fsa). Import one, or right-click a sticker someone sent to keep it. See docs/emoji.md to draw your own." = ""
++"Still" = ""
++"Still on battery" = ""
+ "Stop" = ""
+ "Stop hearing everyone. Your microphone is not changed." = ""
+ "Stop hosting" = ""
+@@ -844,6 +852,7 @@ plural = "one-other"
+ "What to show" = ""
+ "When (YYYY-MM-DD HH:MM, your time)" = ""
+ "When a file is flagged" = ""
++"When another window has the focus, the scene moves at a few frames a second." = ""
+ "When it is time" = ""
+ "When you start, your desktop asks which screen or window to share." = ""
+ "Where" = ""

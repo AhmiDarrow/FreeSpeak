@@ -1,0 +1,15 @@
+[package]
+name = "freespeak-opus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "AGPL-3.0-or-later AND BSD-3-Clause"
+repository.workspace = true
+authors.workspace = true
+publish = false
+description = "Thin in-house FFI to official libopus 1.5.2, built from vendored C via cc."
+
+[dependencies]
+
+[build-dependencies]
+cc = { workspace = true }

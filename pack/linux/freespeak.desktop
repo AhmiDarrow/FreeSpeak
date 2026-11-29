@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=FreeSpeak
+Comment=Private chat and voice on a machine you control
+Exec=freespeak
+Icon=freespeak
+Terminal=false
+Categories=Network;InstantMessaging;
+StartupWMClass=FreeSpeak

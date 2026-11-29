@@ -1,0 +1,10 @@
+// Lantern Night on a phone: the lanterns across the top, then the chat, then the voice bar.
+column(grow: 1, fill_width: true) {
+    script(src: "scripts/festival.lua", label: @t("The festival"))
+    rooms(kind: "text", look: "tabs")
+    chat()
+    voice_bar()
+    row(gap: s1, justify: end, fill_width: true) {
+        settings_button()
+    }
+}

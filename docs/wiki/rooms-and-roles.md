@@ -1,0 +1,126 @@
+# Nodes and roles
+
+A hub holds **text nodes** for writing and **voice nodes** for talking. **Roles** decide what each person in the hub is allowed to do.
+
+## Nodes
+
+A new hub starts with a text node and a voice node, both called **General**. These two cannot be deleted.
+
+### Add a node
+
+If the host allows you to add nodes, you see **Add a node** at the bottom of the node list.
+
+1. Type a name in **Node name**.
+2. Press **Chat** for a text node, or **Voice** for a voice node.
+
+### Delete a node
+
+Hover over the node in the list and press the small cross at the end of the row (**Delete this node**). You only see it if you are allowed to edit nodes.
+
+### Who may add and change nodes
+
+The host decides, in Settings → Host → **Nodes**:
+
+- **Members can create nodes**: off by default.
+- **Members can rename and delete nodes**: off by default.
+
+### Private nodes and user limits
+
+In Settings → Host → **Node override**, the host can pick a node and:
+
+- Tick **Private node** so only some roles can see it. Private nodes show ", private" after their name.
+- Set a **User limit (0 = none)** for a voice node. The node list then shows how full it is, like `3/5`.
+
+### Node guests
+
+A member can be let into one node whatever their role: they may see it, join it, send and attach files there, and nothing more. Bots use this for support tickets: the Tickets bot makes a node only staff can see and lets the member who asked in as its guest. Letting someone in or out of a node needs **Manage nodes**. Everyone can see a node's guests, as they can see who has which role.
+
+### Node history
+
+The host keeps what is said in each text node, encrypted so only the node's readers can open it, for as long as **Chat retention** in Host settings says (0 keeps everything). Whether members can read back messages from before they arrived is a switch per node, **off** by default: a new member sees only what is said after they join.
+
+Turn it on for nodes where everyone should be able to catch up, such as announcements or general chat. Members who may view the node can then scroll back through its history. Only someone with **Manage nodes** can change this switch. "Members can rename and delete nodes" does not include it.
+
+On a server, type `/room-history <room> on` (or `off`) into `freespeak-server`. Deleting a node deletes its history.
+
+**Find** (Ctrl+F) searches the messages your device holds. The host cannot search for you: it cannot read what it keeps.
+
+### Slow mode
+
+**Slow mode** makes each member wait between messages in a node: one message every so many seconds, up to six hours. Use it for busy nodes such as a launch-day general chat. Anyone whose role may **delete other people's messages** in that node is not slowed, nor is the host. Messages sent too soon are not delivered. Only someone with **Manage nodes** can change it. On a server: `/room-slow <room> <seconds>` (0 turns it off).
+
+### Voice seats
+
+A new hub's voice node has **25 seats**; change the **User limit** to allow more, or 0 for no limit. When a node is full, people who connect are not seated in it automatically; they pick another voice node.
+
+## Roles
+
+Every hub has three built-in roles:
+
+- **Owner**: the host. Always has every permission.
+- **Admin**: trusted helpers.
+- **Member**: everyone else.
+
+The host can add more roles with their own names.
+
+### What a role can be allowed to do
+
+The host ticks these for each role in Settings → Host → **Roles and permissions**:
+
+- **View**: see a node.
+- **Join**: join a voice node.
+- **Speak**: talk in a voice node.
+- **Send**: write in a text node.
+- **Attach**: send files.
+- **Add nodes**: create nodes.
+- **Edit nodes**: rename and delete nodes.
+- **Delete messages**: delete other people's messages. Everyone can always delete their own. Nobody can edit someone else's message.
+- **Kick**: remove someone from the hub.
+- **Ban**: remove someone and keep them out.
+- **Mute**: silence someone.
+- **Give roles**: give a member a role. You can only give roles below your own, and only roles whose permissions you hold yourself.
+- **Edit roles**: add, rename and delete roles, change what each may do, and set node overrides.
+- **Bots**: manage bots.
+- **Move**: move people between voice nodes.
+- **Invite**: make invites for the hub (Advanced only; the Simple view has a shortcut for members).
+
+Moderators can delete messages by default. A hub made before FreeSpeak 0.3.0 gives this permission to every role that could kick, because deleting came with kicking before.
+
+### Add a new role
+
+1. Open Settings → Host.
+2. Switch to **Advanced** at the top.
+3. Under **Roles and permissions**, type a name next to **New role**.
+4. Press **Add**.
+5. Tick the permissions it should have.
+
+To delete a role you made, press **Delete** next to it (in Advanced). Built-in roles cannot be deleted.
+
+## Moderating people
+
+Click a person's name in the node list to see what you may do to them. Only the actions your role allows appear, and only for people whose role is below yours. Nobody can act on the owner.
+
+- **Role**: give them a different role.
+- **Mute for everyone** / **Let them speak again**: a hub-wide mute. Their voice is not passed on to anyone.
+- **Move to**: move them to another voice node (from a voice node's list).
+- **Remove from hub…**: they leave now and can come back with a new invite. You confirm it in a second step.
+- **Ban…**: they leave now and cannot come back, even with an invite. You confirm it in a second step.
+
+The host checks every one of these again, so a changed copy of FreeSpeak cannot get around them.
+
+### Lift a ban or a mute
+
+Open Settings → Host → **Banned and muted**. Each banned or muted person has an **Unban** or **Unmute** button.
+
+### Change a role for one node
+
+Sometimes you want a node that only some people can see, or where only some can talk.
+
+1. Open Settings → Host → **Node override**.
+2. Pick the **Node** and the **Role**.
+3. Tick the permissions that role should have in that node.
+4. Press **Clear override** to go back to the hub's normal rules.
+
+## What the host can always see
+
+A hub run from the FreeSpeak app reads every node as a member, including private ones, and says so. Private nodes keep things from other members, not from that host. A hub run with `freespeak-server` reads no node. See [Privacy and security](privacy-and-security.md).

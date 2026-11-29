@@ -1,0 +1,50 @@
+[package]
+name = "freespeak-ui"
+description = "FreeSpeak's interface on RemedyUI: skins as themes, screens, widgets."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[features]
+## Builds the tests drive: the in-memory host and the test helpers.
+test-host = ["remedy-ui/headless"]
+
+[dependencies]
+freespeak-core = { workspace = true, features = ["devices"] }
+freespeak-video = { workspace = true }
+# People's themes run their Lua in the same sandbox as widgets and host bots.
+freespeak-lua = { workspace = true }
+crossbeam-channel = { workspace = true }
+# The board engine's settings (Home's block settings in the editor) are JSON values.
+serde_json = "=1.0.154"
+remedy-ui = { path = "../../../RemedyUI/crates/remedy-ui", version = "1.0.0-rc.1", default-features = false, features = ["gpu", "system-fonts", "widgets", "forms", "nav", "data", "viz", "image", "anim", "video", "board", "stage", "markup", "extra"] }
+remedy-ui-fonts = { path = "../../../RemedyUI/crates/remedy-ui-fonts", version = "1.0.0-rc.1", features = ["remedy-sans-ui"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Globalization", "Win32_System_Registry", "Win32_UI_Input_KeyboardAndMouse"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11-dl = "2.21"
+# Watching a shared screen on Linux: H.264 through the system's GStreamer, loaded at run time.
+remedy-ui = { path = "../../../RemedyUI/crates/remedy-ui", version = "1.0.0-rc.1", default-features = false, features = ["playback"] }
+
+[dev-dependencies]
+remedy-ui = { path = "../../../RemedyUI/crates/remedy-ui", version = "1.0.0-rc.1", default-features = false, features = ["headless", "widgets", "devtools"] }
+
+# These drive the Studio demo rig (`themes::studio::demo`), which the test-host feature builds:
+# `cargo test -p freespeak-ui --features test-host` runs them.
+[[test]]
+name = "theme_arcade"
+required-features = ["test-host"]
+
+[[test]]
+name = "theme_radio"
+required-features = ["test-host"]
+
+[[test]]
+name = "theme_studio"
+required-features = ["test-host"]

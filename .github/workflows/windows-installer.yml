@@ -1,0 +1,352 @@
+name: Windows installer
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+# A newer commit on the same branch or pull request makes an older run
+# pointless: it is cancelled, so the one runner works on what is current.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Real PC runner: FreeSpeak windows open off-screen, unfocused, no tray.
+  FREESPEAK_CI_QUIET: "1"
+
+jobs:
+  build:
+    if: github.event.repository.private && (vars.FREESPEAK_WINDOWS_RUNNER == 'true')
+    runs-on: [self-hosted, windows]
+    steps:
+      - name: Force LF checkouts
+        # Job-scoped git config via env (not --global): self-hosted runners
+        # are real machines and their user git config must stay untouched.
+        shell: bash
+        run: |
+          {
+            echo "GIT_CONFIG_COUNT=2"
+            echo "GIT_CONFIG_KEY_0=core.autocrlf"
+            echo "GIT_CONFIG_VALUE_0=false"
+            echo "GIT_CONFIG_KEY_1=core.eol"
+            echo "GIT_CONFIG_VALUE_1=lf"
+          } >> "$GITHUB_ENV"
+
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+
+      - name: RemedyUI beside FreeSpeak
+        uses: ./.github/actions/remedyui
+
+      - name: Restore vendor from git blobs
+        shell: bash
+        run: |
+          rm -rf vendor
+          git -c core.autocrlf=false archive HEAD vendor | tar -x
+          python - << 'PY'
+          import os, sys
+          from collections import defaultdict
+          collisions = []
+          for dirpath, dirnames, filenames in os.walk("vendor"):
+              seen = defaultdict(list)
+              for n in list(dirnames) + list(filenames):
+                  seen[n.lower()].append(n)
+              for names in seen.values():
+                  if len(set(names)) > 1:
+                      collisions.append((dirpath, sorted(set(names))))
+          if collisions:
+              print("case-insensitive collisions in vendor:")
+              for path, names in collisions:
+                  print(f"  {path}: {names}")
+              sys.exit(1)
+          print("vendor case check ok")
+          PY
+
+      - name: Protect this PC's own FreeSpeak
+        # This runner is a real PC. The gate installs, reinstalls,
+        # updates, and uninstalls FreeSpeak in Program Files and stops
+        # FreeSpeak processes, so refuse to run over a FreeSpeak that CI
+        # did not install. Set the repo variable
+        # FREESPEAK_CI_MAY_REPLACE_INSTALL=true to allow it anyway.
+        shell: pwsh
+        env:
+          ALLOW_REPLACE: ${{ vars.FREESPEAK_CI_MAY_REPLACE_INSTALL }}
+        run: |
+          # The marker (pack/ci-install-marker.ps1) names each install CI made by its path,
+          # and is removed once CI has uninstalled them. Only those paths count as CI's.
+          . .\pack\ci-install-marker.ps1
+          $ours = Get-CiInstalls
+          $foreign = @($CiInstallPaths | Where-Object { (Test-Path $_) -and ($ours -notcontains $_) })
+          # A FreeSpeak left running by a cancelled run is from a CI install or this runner's work folder.
+          $work = [IO.Path]::GetFullPath((Split-Path $env:RUNNER_TEMP -Parent)).TrimEnd('\') + '\'
+          $running = @(Get-Process -Name 'FreeSpeak' -ErrorAction SilentlyContinue | Where-Object {
+            -not $_.Path -or (($ours -notcontains $_.Path) -and -not $_.Path.StartsWith($work, [StringComparison]::OrdinalIgnoreCase))
+          })
+          if (($foreign.Count -gt 0 -or $running.Count -gt 0) -and $env:ALLOW_REPLACE -ne 'true') {
+            throw ('A FreeSpeak install or process that CI did not create is on this PC (installed: ' + ($foreign -join ', ') + '; running: ' + (($running | ForEach-Object { $_.Path }) -join ', ') + '). Close/uninstall it or set FREESPEAK_CI_MAY_REPLACE_INSTALL=true.')
+          }
+          if ($env:ALLOW_REPLACE -eq 'true') {
+            # The owner said CI may take over what is there.
+            Add-CiInstallPending
+            Sync-CiInstalls
+          }
+          # Keep every launch away from the user's real FreeSpeak profile.
+          $data = Join-Path $env:RUNNER_TEMP 'freespeak-ci-data'
+          New-Item -ItemType Directory -Force -Path $data | Out-Null
+          ('FREESPEAK_DATA=' + $data) | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
+        with:
+          toolchain: stable
+
+      - name: Read version
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          if (-not $ver) { throw "Could not read version from Cargo.toml" }
+          echo "FREESPEAK_VERSION=$ver" >> $env:GITHUB_ENV
+          Write-Host "Version $ver"
+
+      - name: Build release (offline, vendored)
+        env:
+          FREESPEAK_AUDIO: "null"
+        run: cargo build --release --locked --offline --bin freespeak
+
+      - name: Stage payload
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\FreeSpeak | Out-Null
+          Copy-Item target\release\freespeak.exe dist\FreeSpeak\FreeSpeak.exe
+          Copy-Item branding\icon\freespeak.ico dist\FreeSpeak\freespeak.ico
+          Copy-Item LICENSE dist\FreeSpeak\LICENSE
+          Copy-Item pack\FreeSpeak.cer dist\FreeSpeak\FreeSpeak.cer
+          Copy-Item THIRD_PARTY.md dist\FreeSpeak\THIRD_PARTY.md
+          Get-Item dist\FreeSpeak\FreeSpeak.exe | Format-List Name, Length, LastWriteTime
+
+      - name: Find Inno Setup (ISCC)
+        shell: pwsh
+        run: |
+          # Standard installs, Scoop (shim or app dir), or anything on PATH.
+          $cands = @(
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:USERPROFILE 'scoop\apps\inno-setup\current\ISCC.exe'),
+            (Join-Path $env:USERPROFILE 'scoop\shims\iscc.exe'),
+            (Join-Path $env:ProgramData 'scoop\apps\inno-setup\current\ISCC.exe'),
+            (Join-Path $env:ProgramData 'scoop\shims\iscc.exe')
+          )
+          $iscc = $cands | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          if (-not $iscc) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not $iscc -and (Get-Command choco -ErrorAction SilentlyContinue)) {
+            choco install innosetup --no-progress -y
+            $iscc = $cands | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          }
+          if (-not $iscc) {
+            throw 'Inno Setup 6 (ISCC) not found in Program Files, Scoop, or PATH. Run pack/install-windows-runner.ps1 or scoop install inno-setup.'
+          }
+          Write-Host ('Using ISCC at ' + $iscc)
+          ('FREESPEAK_ISCC=' + $iscc) | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # The update test's old app: this source, stamped 0.1.4 and built as a
+      # test build (ci-hooks), in its own installer. Its updater is the one
+      # under test, not one from an old release. Built before the signing
+      # certificate is on this PC, so no build script runs while it is.
+      # Never signed: a ci-hooks build honours test switches (unsigned
+      # updates, no manifest), so one carrying the release signature would be
+      # a trusted-looking FreeSpeak anyone could turn those on in. The update
+      # test installs it silently and never checks its signature.
+      - name: Build the 0.1.4 test baseline for update E2E
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        env:
+          FREESPEAK_AUDIO: "null"
+          FREESPEAK_VERSION_OVERRIDE: "0.1.4"
+          HAS_CERT: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
+        shell: pwsh
+        run: |
+          # Only the update test uses it, and that needs a signed new build.
+          if ($env:HAS_CERT -ne 'true') { Write-Host "No signing certificate; no update test, no baseline."; exit 0 }
+          cargo build --release --locked --offline --bin freespeak --features ci-hooks --target-dir target\baseline
+          if ($LASTEXITCODE -ne 0) { throw "baseline build failed" }
+          $dst = Join-Path $pwd "dist\baseline\FreeSpeak"
+          if (Test-Path $dst) { Remove-Item $dst -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $dst | Out-Null
+          Copy-Item target\baseline\release\freespeak.exe (Join-Path $dst "FreeSpeak.exe")
+          foreach ($f in @("branding\icon\freespeak.ico","LICENSE", "pack\FreeSpeak.cer", "THIRD_PARTY.md")) { Copy-Item $f $dst }
+          echo "FREESPEAK_BASELINE_BUILT=1" >> $env:GITHUB_ENV
+
+      - name: Import signing certificate
+        # Never pass signing secrets to pull_request jobs, including same-repo PRs,
+        # nor to a run started by hand on another branch: only main and release tags sign.
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        shell: pwsh
+        run: |
+          if (-not $env:WINDOWS_CERT_PFX_BASE64 -or -not $env:WINDOWS_CERT_PASSWORD) {
+            Write-Host "Signing secrets are not configured; the installer will be unsigned."
+            exit 0
+          }
+          # Into this user's store with a key that cannot be exported; the PFX file lives only
+          # for the import, and signtool then names the certificate by thumbprint, no password.
+          $pfxDir = Join-Path $env:RUNNER_TEMP "freespeak-codesign"
+          New-Item -ItemType Directory -Force -Path $pfxDir | Out-Null
+          $pfxPath = Join-Path $pfxDir "freespeak.pfx"
+          try {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+            $pw = ConvertTo-SecureString -String $env:WINDOWS_CERT_PASSWORD -AsPlainText -Force
+            $cert = Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation Cert:\CurrentUser\My -Password $pw
+          } finally {
+            Remove-Item $pfxDir -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          $thumb = @($cert | Where-Object { $_.HasPrivateKey })[0].Thumbprint
+          if (-not $thumb) { throw "the PFX holds no certificate with a private key" }
+          echo "FREESPEAK_SIGN_THUMBPRINT=$thumb" >> $env:GITHUB_ENV
+          echo "FREESPEAK_SIGN=1" >> $env:GITHUB_ENV
+
+      - name: Sign FreeSpeak.exe
+        if: github.event_name != 'pull_request' && env.FREESPEAK_SIGN == '1'
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File pack\sign-file.ps1 dist\FreeSpeak\FreeSpeak.exe
+
+      - name: Compile signed FreeSpeakSetup.exe
+        if: github.event_name != 'pull_request' && env.FREESPEAK_SIGN == '1'
+        shell: pwsh
+        run: |
+          $iscc = $env:FREESPEAK_ISCC
+          $script = (Resolve-Path .\pack\sign-file.ps1).Path
+          $sign = "pwsh.exe -NoProfile -ExecutionPolicy Bypass -File $script `$f"
+          & $iscc /O"dist" /DMyAppVersion=$env:FREESPEAK_VERSION /DMyAppVersionInfo=$env:FREESPEAK_VERSION /DSIGNBUILD "/Sfreespeaksign=$sign" pack\freespeak.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          if (-not (Test-Path dist\FreeSpeakSetup.exe)) { throw "FreeSpeakSetup.exe was not created" }
+          Get-Item dist\FreeSpeakSetup.exe | Format-List Name, Length, LastWriteTime
+
+      - name: Compile unsigned FreeSpeakSetup.exe
+        if: env.FREESPEAK_SIGN != '1'
+        shell: pwsh
+        run: |
+          $iscc = $env:FREESPEAK_ISCC
+          & $iscc /O"dist" /DMyAppVersion=$env:FREESPEAK_VERSION /DMyAppVersionInfo=$env:FREESPEAK_VERSION pack\freespeak.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          if (-not (Test-Path dist\FreeSpeakSetup.exe)) { throw "FreeSpeakSetup.exe was not created" }
+          Get-Item dist\FreeSpeakSetup.exe | Format-List Name, Length, LastWriteTime
+
+      - name: Hash release files
+        shell: pwsh
+        run: |
+          Copy-Item pack\FreeSpeak.cer dist\FreeSpeak.cer
+          Copy-Item dist\FreeSpeak\FreeSpeak.exe dist\FreeSpeak.exe
+          $names = @("FreeSpeakSetup.exe", "FreeSpeak.exe", "FreeSpeak.cer")
+          $lines = foreach ($name in $names) {
+            $hash = (Get-FileHash "dist\$name" -Algorithm SHA256).Hash.ToLower()
+            "{0}  {1}" -f $hash, $name
+          }
+          $lines | Set-Content -Path dist\SHA256SUMS.txt -Encoding ascii
+          Get-Content dist\SHA256SUMS.txt
+
+      # Unsigned on purpose (see the baseline build above).
+      - name: Package the 0.1.4 test baseline (unsigned)
+        if: github.event_name != 'pull_request' && env.FREESPEAK_SIGN == '1' && env.FREESPEAK_BASELINE_BUILT == '1'
+        shell: pwsh
+        run: |
+          $iscc = $env:FREESPEAK_ISCC
+          & $iscc /O"dist\baseline" /DMyAppVersion=0.1.4 /DMyAppVersionInfo=0.1.4 "/DPayloadDir=..\dist\baseline\FreeSpeak" pack\freespeak.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed for the baseline" }
+          if (-not (Test-Path dist\baseline\FreeSpeakSetup.exe)) { throw "the baseline FreeSpeakSetup.exe was not created" }
+          echo "FREESPEAK_BASELINE_VERSION=0.1.4" >> $env:GITHUB_ENV
+
+      # Right after the last signature, so the tests below run with no signing key on this PC.
+      - name: Remove signing certificate from the runner
+        if: always() && env.FREESPEAK_SIGN_THUMBPRINT != ''
+        shell: pwsh
+        run: |
+          $item = "Cert:\CurrentUser\My\$env:FREESPEAK_SIGN_THUMBPRINT"
+          if (Test-Path $item) { Remove-Item $item -DeleteKey }
+          # An older run kept the PFX file here.
+          $dir = Join-Path $env:RUNNER_TEMP "freespeak-codesign"
+          if (Test-Path $dir) { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
+
+      - name: Defender scan FreeSpeak.exe and FreeSpeakSetup.exe
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File pack\ci-defender.ps1 -Path @("dist\FreeSpeak\FreeSpeak.exe", "dist\FreeSpeakSetup.exe")
+
+      - name: Smoke test FreeSpeak.exe
+        shell: pwsh
+        run: |
+          $exe = Join-Path $pwd "dist\FreeSpeak\FreeSpeak.exe"
+          pwsh -NoProfile -File pack\ci-smoke.ps1 -Exe $exe -HomeDir (Join-Path $env:RUNNER_TEMP "freespeak-smoke-built")
+
+      - name: Real-use check of the installed build
+        shell: pwsh
+        run: |
+          $setup = Join-Path $pwd "dist\FreeSpeakSetup.exe"
+          if (-not (Test-Path $setup)) { throw "FreeSpeakSetup.exe missing" }
+          pwsh -NoProfile -File pack\ci-install-check.ps1 -Setup $setup
+          if ($LASTEXITCODE -ne 0) { throw "ci-install-check.ps1 exited $LASTEXITCODE" }
+          $installed = "C:\Program Files\FreeSpeak\FreeSpeak.exe"
+          if (-not (Test-Path $installed)) {
+            $installed = Join-Path $env:LOCALAPPDATA "Programs\FreeSpeak\FreeSpeak.exe"
+          }
+          if (-not (Test-Path $installed)) { throw "Installed FreeSpeak.exe was not found after the real-use check" }
+          try {
+            pwsh -NoProfile -File pack\ci-smoke.ps1 -Exe $installed -HomeDir (Join-Path $env:RUNNER_TEMP "freespeak-smoke-installed")
+          } finally {
+            $unins = "C:\Program Files\FreeSpeak\unins000.exe"
+            if (-not (Test-Path $unins)) {
+              $unins = Join-Path $env:LOCALAPPDATA "Programs\FreeSpeak\unins000.exe"
+            }
+            if (Test-Path $unins) {
+              Write-Host "Uninstalling silently after installed pair-smoke"
+              $u = Start-Process -FilePath $unins -ArgumentList @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART") -Wait -PassThru
+              Write-Host "Uninstaller exit $($u.ExitCode)"
+              # The uninstaller re-launches itself as _iu*.tmp; let it finish
+              # before the job ends (the runner kills leftover processes).
+              $deadline = (Get-Date).AddSeconds(90)
+              while ((Get-Date) -lt $deadline -and (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like '_iu*' -or $_.ProcessName -like 'unins0*' })) { Start-Sleep -Milliseconds 500 }
+            }
+            . .\pack\ci-install-marker.ps1
+            Sync-CiInstalls
+          }
+
+      - name: Update E2E from v0.1.4 to this build
+        if: github.event_name != 'pull_request' && env.FREESPEAK_SIGN == '1'
+        shell: pwsh
+        run: |
+          if (-not $env:FREESPEAK_BASELINE_VERSION) { throw "FREESPEAK_BASELINE_VERSION was not set" }
+          pwsh -NoProfile -File pack\ci-e2e-update.ps1 `
+            -OldSetup (Join-Path $pwd "dist\baseline\FreeSpeakSetup.exe") `
+            -NewSetup (Join-Path $pwd "dist\FreeSpeakSetup.exe") `
+            -NewSums (Join-Path $pwd "dist\SHA256SUMS.txt") `
+            -NewVersion $env:FREESPEAK_VERSION `
+            -OldVersion $env:FREESPEAK_BASELINE_VERSION
+
+      - name: Defender runtime watch
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File pack\ci-defender.ps1 -Path @("dist\FreeSpeak\FreeSpeak.exe") -LaunchExe "dist\FreeSpeak\FreeSpeak.exe" -RuntimeSeconds 60 -HomeDir (Join-Path $env:RUNNER_TEMP "freespeak-defender-runtime")
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          retention-days: 7
+          name: FreeSpeakSetup
+          path: |
+            dist/FreeSpeakSetup.exe
+            dist/SHA256SUMS.txt
+            dist/FreeSpeak.cer
+          if-no-files-found: error

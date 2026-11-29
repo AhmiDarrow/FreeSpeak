@@ -1,0 +1,35 @@
+[package]
+name = "tls_codec_derive"
+version = "0.5.0"
+authors = ["RustCrypto Developers"]
+license = "Apache-2.0 OR MIT"
+documentation = "https://docs.rs/tls_codec_derive/"
+description = "Derive macros for the tls_codec trait"
+readme = "../README.md"
+homepage = "https://github.com/RustCrypto/formats/tree/master/tls_codec/derive"
+repository = "https://github.com/RustCrypto/formats"
+edition = "2024"
+rust-version = "1.85"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+syn = { version = "2", features = ["parsing"] }
+quote = "1.0"
+proc-macro2 = "1.0"
+
+[dev-dependencies]
+tls_codec = { path = "../" }
+trybuild = "1"
+
+[features]
+default = ["std"]
+conditional_deserialization = ["syn/full"]
+std = []
+# Declared only so the derive tests can gate their `allow(deprecated)` on
+# `#[cfg_attr(feature = "future_deprecations", ...)]` without tripping the
+# `unexpected_cfgs` lint. It intentionally does not forward to `tls_codec`
+# (which is only a dev-dependency here, so it cannot be forwarded to under
+# `cargo hack --no-dev-deps`).
+future_deprecations = []

@@ -1,0 +1,174 @@
+name: Android package
+
+# Packages are built for release tags, or by hand. Building them on every
+# merge kept the shared runners busy while pull requests waited.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+# A newer commit on the same branch or pull request makes an older run
+# pointless: it is cancelled, so the one runner works on what is current.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Pull requests from forks never run on our own machines.
+    if: github.event.repository.private && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, linux]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: RemedyUI beside FreeSpeak
+        uses: ./.github/actions/remedyui
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
+        with:
+          toolchain: stable
+          targets: aarch64-linux-android, x86_64-linux-android
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install NDK and Android SDK packages
+        run: pack/ci-setup-android-sdk.sh
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Install Gradle
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Build baseline 0.1.4 APK
+        env:
+          FREESPEAK_AUDIO: "null"
+          FREESPEAK_VERSION_OVERRIDE: "0.1.4"
+          FREESPEAK_VERSION: "0.1.4"
+          FREESPEAK_ANDROID_ABIS: "x86_64,arm64-v8a"
+        run: |
+          mkdir -p dist/old
+          pack/android/build.sh dist/old
+
+      - name: Build this version
+        env:
+          FREESPEAK_AUDIO: "null"
+          FREESPEAK_VERSION_OVERRIDE: "0.3.0"
+          FREESPEAK_VERSION: "0.3.0"
+          FREESPEAK_ANDROID_ABIS: "x86_64,arm64-v8a"
+        run: |
+          mkdir -p dist/new
+          pack/android/build.sh dist/new
+
+      # The emulator smoke drives the app with intent extras. Those are only
+      # read by a build made with the ci-hooks feature, so the smoke gets its
+      # own APK and the package people install has no such switches.
+      - name: Build the test variant for the emulator smoke
+        env:
+          FREESPEAK_AUDIO: "null"
+          FREESPEAK_VERSION_OVERRIDE: "0.3.0"
+          FREESPEAK_VERSION: "0.3.0"
+          FREESPEAK_ANDROID_ABIS: "x86_64"
+          FREESPEAK_CARGO_FEATURES: "ci-hooks"
+        run: |
+          mkdir -p dist/ci
+          pack/android/build.sh dist/ci
+
+      # The release manifest is signed by the main-branch signing job only;
+      # a build job never holds the update key.
+      - name: Checksums
+        run: (cd dist/new && sha256sum FreeSpeak-*.apk > SHA256SUMS.txt)
+
+      - name: Upload Android packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          retention-days: 7
+          name: FreeSpeak-android
+          path: |
+            dist/new/*.apk
+            dist/new/SHA256SUMS.txt
+          if-no-files-found: warn
+
+      - name: Upload the test variant
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          retention-days: 7
+          name: FreeSpeak-android-ci
+          path: dist/ci/*.apk
+          if-no-files-found: error
+
+  emulator-smoke:
+    # Pull requests from forks never run on our own machines.
+    if: github.event.repository.private && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    needs: build
+    # One AVD and port (freespeak-pkg, 5554) on the box: runs of this job
+    # from different pushes must not boot it twice at once.
+    concurrency:
+      group: android-pkg-emulator
+      cancel-in-progress: false
+    runs-on: [self-hosted, linux]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: RemedyUI beside FreeSpeak
+        uses: ./.github/actions/remedyui
+
+      - name: Download the test variant APK
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: FreeSpeak-android-ci
+          path: dist/new
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK (emulator image)
+        run: pack/ci-setup-android-sdk.sh
+
+      - name: Enable KVM if present
+        env:
+          FREESPEAK_TRUST_KVM: ${{ vars.FREESPEAK_TRUST_KVM }}
+        run: pack/ci-enable-kvm.sh
+
+      # A killed runner can leave qemu holding freespeak-pkg. The next
+      # emulator then exits with "multiple emulators with the same AVD"
+      # and the action fails while tearing down a dead port.
+      - name: Stop a stale package emulator
+        run: |
+          adb -s emulator-5554 emu kill || true
+          pkill -f "avd freespeak-pkg" || true
+          pkill -f "emulator -port 5554" || true
+          sleep 1
+          rm -f "$HOME/.android/avd/freespeak-pkg.avd/"*.lock || true
+
+      - name: Run emulator smoke
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        env:
+          # The four-platform room may run its own emulator on this box.
+          ANDROID_SERIAL: emulator-5554
+        with:
+          api-level: 30
+          arch: x86_64
+          avd-name: freespeak-pkg
+          emulator-port: 5554
+          force-avd-creation: false
+          emulator-boot-timeout: 1200
+          disable-linux-hw-accel: ${{ env.KVM != '1' }}
+          emulator-options: -no-window -gpu guest -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: pack/ci-android-pkg-smoke.sh

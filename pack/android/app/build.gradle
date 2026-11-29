@@ -1,0 +1,57 @@
+plugins {
+    id "com.android.application"
+}
+
+// The version code follows the version: 0.2.0 is 200, 1.4.12 is 10412, so
+// every release is higher than the one before and Android installs it as
+// an update. (A fixed code would make Android refuse every later release.)
+def appVersion = System.getenv("FREESPEAK_VERSION") ?: "0.3.0"
+def versionParts = appVersion.tokenize("-")[0].tokenize(".").collect { it.isInteger() ? it.toInteger() : 0 }
+while (versionParts.size() < 3) { versionParts << 0 }
+def appVersionCode = versionParts[0] * 10000 + versionParts[1] * 100 + versionParts[2]
+if (versionParts[1] > 99 || versionParts[2] > 99 || appVersionCode < 1) {
+    throw new GradleException("version ${appVersion} does not fit the version code scheme")
+}
+
+android {
+    namespace "app.freespeak.FreeSpeak"
+    compileSdk 35
+    defaultConfig {
+        applicationId "app.freespeak.FreeSpeak"
+        minSdk 26
+        targetSdk 35
+        versionCode appVersionCode
+        versionName appVersion
+    }
+    // Packages built here, on any branch, are signed with the debug key and
+    // are for testing. The package people install is signed with the release
+    // key afterwards, by the release job on main only (pack/android/sign-release.sh),
+    // so that key never enters a build of branch code.
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+        }
+    }
+    sourceSets {
+        main {
+            jniLibs.srcDirs = ["src/main/jniLibs"]
+            // The built-in themes' art, as the package's assets/themes (unpacked at start).
+            assets.srcDirs = ["../../../crates/freespeak-ui/assets"]
+        }
+    }
+    packaging {
+        jniLibs {
+            useLegacyPackaging true
+        }
+    }
+    // The activity and the service the manifest names are RemedyUI's Android bridge, whose
+    // dex build.sh adds after Gradle (docs/android.md): Gradle never sees those classes.
+    lint {
+        disable "MissingClass"
+    }
+}
+
+dependencies {
+    implementation "androidx.core:core:1.13.1"
+}

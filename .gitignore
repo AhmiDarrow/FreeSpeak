@@ -1,0 +1,39 @@
+/target
+**/*.tmp
+**/*.swp
+/.idea/
+/.vscode/
+# Keep vendor/ and Cargo.lock committed so builds never need crates.io.
+
+/dist
+*.pfx
+*.p12
+*.jks
+*.keystore
+*.key
+.env
+.env.*
+!.env.example
+identity.bin
+*.vault
+
+# Fetched by pack/linux/build.sh, not source.
+pack/linux/appimagetool
+pack/linux/appimagetool.part
+dist/
+
+# Android Gradle / NDK outputs
+pack/android/.gradle/
+pack/android/app/build/
+pack/android/app/src/main/jniLibs/
+pack/android/build/
+
+# Local agent-session notes and logs, not source.
+/BRIEF.md
+/CONTINUE_PROMPT.md
+/FINAL.md
+/ORCHESTRATOR-NOTE.md
+/PROGRESS.md
+*.log
+__pycache__/
+/.progress.md

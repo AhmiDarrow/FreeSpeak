@@ -1,0 +1,6 @@
+{
+  "git": {
+    "sha1": "d6c9f35fd2cc822cb267874045bbb6ee62973044"
+  },
+  "path_in_vcs": "crates/wgsl-parse"
+}

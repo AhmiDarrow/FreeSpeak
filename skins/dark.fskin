@@ -1,0 +1,33 @@
+# freespeak-skin 1
+name = "Dark"
+author = "FreeSpeak"
+based_on = ""
+[colors]
+bg = "#141413"
+panel = "#1C1C1A"
+card = "#222220"
+text = "#ECEAE4"
+muted = "#9A958C"
+accent = "#5A8C7E"
+accent_dim = "#3A5C54"
+danger = "#C45C4A"
+warn = "#C4944A"
+ok = "#6B9E6E"
+speaking = "#7AB08C"
+[fonts]
+ui = "RemedySansUI"
+[sizes]
+body = 13
+title = 18
+small = 12
+[spacing]
+item = 8
+button_x = 12
+button_y = 6
+window = 16
+rounding = 3
+stroke = 1
+[widgets]
+button_fill = "accent"
+button_text = "bg"
+shadow = "none"

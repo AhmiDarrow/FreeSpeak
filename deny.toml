@@ -1,0 +1,51 @@
+[licenses]
+allow = [
+    "MIT",
+    "MIT-0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "BSD-1-Clause",
+    "ISC",
+    "Zlib",
+    "NCSA",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "CC0-1.0",
+    "Unlicense",
+    "BSL-1.0",
+    "MPL-2.0",
+    "AGPL-3.0",
+    "AGPL-3.0-only",
+    "AGPL-3.0-or-later",
+    "GPL-3.0",
+    "GPL-3.0-or-later",
+    "LGPL-3.0-or-later",
+    "BlueOak-1.0.0",
+    "CDLA-Permissive-2.0",
+    "OpenSSL",
+    "OFL-1.1",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+
+[advisories]
+# RemedyUI's accessibility layer reaches Linux screen readers through AccessKit's AT-SPI
+# adapter (accesskit_unix 0.24, atspi 0.29), still on the zbus 5 line; zbus 6 merged these
+# crates, so they are marked unmaintained. Maintenance notices, not vulnerabilities. The same
+# exceptions are in RemedyUI's deny.toml; remove both when AccessKit moves to zbus 6.
+ignore = [
+    { id = "RUSTSEC-2026-0370", reason = "zvariant 5 via accesskit_unix; maintenance notice only" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names 4 via accesskit_unix; maintenance notice only" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5 via accesskit_unix; maintenance notice only" },
+]

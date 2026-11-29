@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only the folder a checked update waits in (files/updates, where android.rs puts it):
+     never the rest of the app's files, which hold its keys. -->
+<paths>
+    <files-path name="updates" path="updates/" />
+</paths>

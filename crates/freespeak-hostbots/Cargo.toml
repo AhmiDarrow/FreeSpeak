@@ -1,0 +1,17 @@
+[package]
+name = "freespeak-hostbots"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+description = "Host bots: the engine for bots that run inside a FreeSpeak host (recipes, rules, Lua), and their guarded web access."
+
+[dependencies]
+freespeak-proto = { workspace = true }
+freespeak-lua = { workspace = true }
+crossbeam-channel = { workspace = true }
+# The watchdog's clock: a bot's own processor time, so a busy machine does not pause it.
+cpu-time = "=1.0.0"

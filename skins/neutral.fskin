@@ -1,0 +1,21 @@
+# freespeak-skin 1
+# Palette from AhmiDarrow/RemedyAI desktop/src/themes.ts
+# (the same set Hearth v0.3.7 ships). Apache-2.0.
+name = "Neutral Dark"
+author = "RemedyAI"
+based_on = "dark"
+[colors]
+bg = "#0F1115"
+panel = "#161A20"
+card = "#1E2430"
+text = "#E2E8F0"
+muted = "#94A3B8"
+accent = "#94A3B8"
+accent_dim = "#CBD5E1"
+danger = "#F87171"
+warn = "#FBBF24"
+ok = "#34D399"
+speaking = "#34D399"
+[widgets]
+button_fill = "accent"
+button_text = "bg"
