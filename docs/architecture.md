@@ -81,7 +81,7 @@ mistake would silently break security or voice quality.
 
 | Dependency | Why writing it ourselves would be worse |
 |---|---|
-| Rust standard library and compiler (MSRV 1.91) | A compiler, allocator, and OS bindings are not the product. |
+| Rust standard library and compiler (MSRV 1.96) | A compiler, allocator, and OS bindings are not the product. |
 | OS APIs (sockets, files, audio devices later, process model) | These *are* the computer. We call them. |
 | `openmls` 0.9.2 plus `openmls_rust_crypto` 0.6.0, `openmls_basic_credential` 0.6.0, and `openmls_traits` 0.6.0 | MLS is the group key-agreement protocol (RFC 9420). We vendor and pin a post-audit implementation rather than inventing group AKE. The May 2026 SRLabs audit covered the 0.7.3 / 0.8.1 line; 0.9.2 is the current crate in that lineage. MIT; vendored sources cannot be relicensed out from under us. If this crate ever becomes a problem, the replacement is an in-house MLS layer on the same primitives — not a homemade primitive suite. |
 | RustCrypto primitives pulled in by that provider (AES-GCM, ChaCha20-Poly1305, HKDF, SHA-2, Ed25519, HPKE) | **Hand-rolling crypto primitives is the change most likely to hurt security.** We use the RustCrypto-based OpenMLS provider (not libcrux, not a custom backend) and pin it. |
