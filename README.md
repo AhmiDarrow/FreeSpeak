@@ -61,7 +61,7 @@ For connectivity across networks, see [Networking and relays](docs/networking.md
 
 ## Build from source
 
-Install Rust 1.91 or later. On Linux, install ALSA development headers (`libasound2-dev` on Debian and Ubuntu). The workspace keeps its Cargo dependencies in `vendor/` for offline builds. From a FreeSpeak checkout, place RemedyUI next to it at the pinned revision.
+Install Rust 1.96 or later. On Linux, install ALSA development headers (`libasound2-dev` on Debian and Ubuntu). The workspace keeps its Cargo dependencies in `vendor/` for offline builds. From a FreeSpeak checkout, place RemedyUI next to it at the pinned revision.
 
 ```bash
 git clone https://github.com/AhmiDarrow/RemedyUI.git ../RemedyUI

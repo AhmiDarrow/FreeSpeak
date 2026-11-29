@@ -6,6 +6,11 @@ says so.
 
 ## Unreleased
 
+### RemedyUI 1.3.1
+
+- Update the UI engine to RemedyUI 1.3.1, including more efficient CPU rendering
+  in browsers and more time for slow launches of isolated media decoders.
+
 ### End-to-end encrypted chat and files (protocol 3)
 
 > **Upgrading a hub erases its old chat history from the host. This cannot be undone.**
