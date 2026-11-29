@@ -124,9 +124,31 @@ pub fn generate_keypair(dir: &Path) -> Result<(PathBuf, PathBuf, String)> {
         .map_err(|e| Error::crypto(format!("serialize update key: {e}")))?;
     let pub_path = dir.join("update-key.pub");
     let sk_path = dir.join("update-key.sk");
-    fs::write(&pub_path, format!("{pk}\n")).map_err(|e| Error::storage(format!("write pub: {e}")))?;
-    fs::write(&sk_path, format!("{}\n", to_hex(&sk)))
-        .map_err(|e| Error::storage(format!("write sk: {e}")))?;
+    let stage = crate::update::private_temp_dir_in(dir, ".freespeak-update-key")?;
+    let result = (|| {
+        #[cfg(windows)]
+        {
+            let (protected, _) = crate::storage::win_acl::dacl(&stage)
+                .map_err(|e| Error::storage(format!("update key permissions: {e}")))?;
+            if !protected {
+                return Err(Error::storage("update signing keys require a private folder with ACL support"));
+            }
+        }
+        let staged_pub = stage.join("update-key.pub");
+        let staged_sk = stage.join("update-key.sk");
+        crate::storage::atomic_write(&staged_pub, format!("{pk}\n").as_bytes())?;
+        crate::storage::atomic_write(&staged_sk, format!("{}\n", to_hex(&sk)).as_bytes())?;
+        // A link preserves the staged file's permissions and fails if the target exists.
+        fs::hard_link(&staged_sk, &sk_path)
+            .map_err(|e| Error::storage(format!("could not create {}: {e}", sk_path.display())))?;
+        if let Err(e) = fs::hard_link(&staged_pub, &pub_path) {
+            let _ = fs::remove_file(&sk_path);
+            return Err(Error::storage(format!("could not create {}: {e}", pub_path.display())));
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&stage);
+    result?;
     Ok((pub_path, sk_path, pk))
 }
 
@@ -162,7 +184,8 @@ pub fn parse_manifest(text: &str) -> Result<Manifest> {
     let name = json_string(text, "name").unwrap_or_else(|| "FreeSpeak".into());
     let version = json_string(text, "version")
         .ok_or_else(|| Error::protocol("manifest is missing version"))?;
-    let tag = json_string(text, "tag").unwrap_or_else(|| format!("v{version}"));
+    let tag = json_string(text, "tag")
+        .ok_or_else(|| Error::protocol("manifest is missing tag"))?;
     let mut assets = Vec::new();
     let Some(arr) = find_assets_array(text) else {
         return Err(Error::protocol("manifest is missing assets"));
@@ -297,43 +320,20 @@ fn preferred_kind_from_env() -> &'static str {
 }
 
 pub fn pick_asset<'a>(man: &'a Manifest, os: &str, arch: &str) -> Result<&'a ManifestAsset> {
-    let prefer = preferred_kind();
-    let prefer = if os.eq_ignore_ascii_case("linux") && !matches!(prefer, "appimage" | "deb") { "appimage" } else { prefer };
-    pick_asset_with_preference(man, os, arch, prefer)
+    pick_asset_with_preference(man, os, arch, preferred_kind())
 }
 
-fn pick_asset_with_preference<'a>(man: &'a Manifest, os: &str, arch: &str, prefer: &str) -> Result<&'a ManifestAsset> {
-    let matches: Vec<&ManifestAsset> = man
-        .assets
-        .iter()
-        .filter(|a| os_arch_match(a, os, arch))
-        .collect();
-    if matches.is_empty() {
-        return Err(Error::protocol(format!(
-            "manifest has no asset for {os}/{arch}"
-        )));
-    }
-    if let Some(a) = matches.iter().find(|a| a.kind.eq_ignore_ascii_case(prefer)) {
-        return Ok(a);
-    }
-    // Fall back to a sensible default for this OS, then the first match.
-    if os.eq_ignore_ascii_case("linux") {
-        return Err(Error::protocol(format!("manifest has no {prefer} update for {os}/{arch}")));
-    }
-    let fallback = if os.eq_ignore_ascii_case("macos") {
-        "dmg"
-    } else if os.eq_ignore_ascii_case("android") {
-        "apk"
-    } else {
-        "setup"
+pub(crate) fn pick_asset_with_preference<'a>(man: &'a Manifest, os: &str, arch: &str, prefer: &str) -> Result<&'a ManifestAsset> {
+    let kind = match os {
+        "linux" if prefer == "deb" => "deb",
+        "linux" => "appimage",
+        "macos" => "dmg",
+        "android" => "apk",
+        "windows" => "setup",
+        _ => return Err(Error::protocol(format!("manifest has no asset for {os}/{arch}"))),
     };
-    if let Some(a) = matches
-        .iter()
-        .find(|a| a.kind.eq_ignore_ascii_case(fallback))
-    {
-        return Ok(a);
-    }
-    Ok(matches[0])
+    man.assets.iter().find(|asset| os_arch_match(asset, os, arch) && asset.kind.eq_ignore_ascii_case(kind))
+        .ok_or_else(|| Error::protocol(format!("manifest has no {kind} update for {os}/{arch}")))
 }
 
 pub fn sha256_bytes(bytes: &[u8]) -> String {
@@ -384,63 +384,38 @@ pub fn verify_release_manifest(get: crate::update::HttpGet, rel: &Release) -> Re
     let sig_text =
         String::from_utf8(sig).map_err(|_| Error::protocol("manifest signature is not UTF-8"))?;
     let pk = official_public_key()?;
-    verify_manifest_bytes(&body, &sig_text, &pk)?;
-    let text = String::from_utf8(body).map_err(|_| Error::protocol("manifest is not UTF-8"))?;
-    let man = parse_manifest(&text)?;
-    let tag_ver = man.tag.trim_start_matches('v');
-    let rel_ver = rel.tag.trim_start_matches('v');
-    if tag_ver != rel_ver && man.version != rel_ver {
-        return Err(Error::crypto(format!(
-            "manifest version {} / {} does not match release {}",
-            man.version, man.tag, rel.tag
-        )));
-    }
-    Ok(man)
-}
-
-/// Download, verify, and apply the package for this platform from a
-/// already-fetched release. The GitHub URL for each file is looked up by
-/// asset name (not stored in the signed document).
-pub fn apply_manifest_update(get: HttpGet, rel: &Release) -> Result<ManifestAsset> {
-    let man_asset = rel
-        .manifest
-        .as_ref()
-        .ok_or_else(|| Error::protocol("release has no update-manifest.json"))?;
-    let sig_asset = rel
-        .manifest_sig
-        .as_ref()
-        .ok_or_else(|| Error::protocol("release has no update-manifest.json.sig"))?;
-    let body = get(&man_asset.url)?;
-    let sig = get(&sig_asset.url)?;
-    let sig_text =
-        String::from_utf8(sig).map_err(|_| Error::protocol("manifest signature is not UTF-8"))?;
-    let pk = official_public_key()?;
     if pk.iter().all(|b| *b == 0) && !crate::update::ci_flag("FREESPEAK_UPDATE_ALLOW_PUB_OVERRIDE") {
         return Err(Error::crypto(
             "update public key is not configured; set FREESPEAK_UPDATE_ALLOW_PUB_OVERRIDE=1 for tests",
         ));
     }
     verify_manifest_bytes(&body, &sig_text, &pk)?;
-    let text =
-        String::from_utf8(body.clone()).map_err(|_| Error::protocol("manifest is not UTF-8"))?;
+    let text = String::from_utf8(body).map_err(|_| Error::protocol("manifest is not UTF-8"))?;
     let man = parse_manifest(&text)?;
-    // Tag/version must match the GitHub release we picked as newer.
-    let tag_ver = man.tag.trim_start_matches('v');
-    let rel_ver = rel.tag.trim_start_matches('v');
-    if tag_ver != rel_ver && man.version != rel_ver {
+    verify_manifest_version(&man, &rel.tag)?;
+    Ok(man)
+}
+
+fn verify_manifest_version(man: &Manifest, release_tag: &str) -> Result<()> {
+    use crate::update::Version;
+
+    let release_version = Version::parse(release_tag)?;
+    if Version::parse(&man.tag).ok().as_ref() != Some(&release_version)
+        || Version::parse(&man.version).ok().as_ref() != Some(&release_version)
+    {
         return Err(Error::crypto(format!(
-            "manifest version {} / {} does not match release {}",
-            man.version, man.tag, rel.tag
+            "manifest version {} / {} does not match release {release_tag}",
+            man.version, man.tag
         )));
     }
-    let want = pick_asset(&man, current_os(), current_arch())?;
-    let url = rel
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case(&want.name))
-        .map(|a| a.url.clone())
-        .ok_or_else(|| Error::protocol(format!("release is missing asset {}", want.name)))?;
-    let bytes = crate::update::download_with_progress(get, &url)?;
+    Ok(())
+}
+
+/// Download, verify, and apply the package for this platform from a
+/// already-fetched release. The GitHub URL for each file is looked up by
+/// asset name (not stored in the signed document).
+pub(crate) fn apply_manifest_update(get: HttpGet, want: &ManifestAsset, url: &str) -> Result<()> {
+    let bytes = crate::update::download_with_progress(get, url)?;
     if want.size > 0 && bytes.len() as u64 != want.size {
         return Err(Error::crypto(format!(
             "{} size mismatch: expected {}, got {}",
@@ -460,7 +435,7 @@ pub fn apply_manifest_update(get: HttpGet, rel: &Release) -> Result<ManifestAsse
     let dest = crate::transfer::contained_join(&dir, &want.name)?;
     fs::write(&dest, &bytes).map_err(|e| Error::storage(format!("write package: {e}")))?;
     install_package(&dest, want)?;
-    Ok(want.clone())
+    Ok(())
 }
 
 fn install_package(path: &Path, asset: &ManifestAsset) -> Result<()> {
@@ -768,6 +743,61 @@ mod tests {
         assert_eq!(fs::read_to_string(&sibling).unwrap(), "keep");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn both_manifest_version_fields_must_match_the_release() {
+        let signed_payload = r#"{
+            "name":"FreeSpeak","version":"0.4.1","tag":"v0.4.1",
+            "assets":[{"os":"linux","arch":"x86_64","name":"FreeSpeak.AppImage","sha256":"00"}]
+        }"#;
+        let mut manifest = parse_manifest(signed_payload).unwrap();
+        assert!(verify_manifest_version(&manifest, "v0.4.1").is_ok());
+
+        manifest.tag = "v0.4.0".into();
+        assert!(verify_manifest_version(&manifest, "v0.4.1").is_err());
+
+        manifest.tag = "v0.4.1".into();
+        manifest.version = "0.4.0".into();
+        assert!(verify_manifest_version(&manifest, "v0.4.1").is_err());
+
+        let no_tag = signed_payload.replace(r#""tag":"v0.4.1","#, "");
+        assert!(parse_manifest(&no_tag).is_err());
+    }
+
+    #[test]
+    fn keygen_protects_the_secret_and_keeps_existing_keys() {
+        let dir = crate::update::private_temp_dir("fs-keygen-test").unwrap();
+        let pub_path = dir.join("update-key.pub");
+        let sk_path = dir.join("update-key.sk");
+
+        fs::write(&pub_path, "existing public key").unwrap();
+        assert!(generate_keypair(&dir).is_err());
+        assert_eq!(fs::read_to_string(&pub_path).unwrap(), "existing public key");
+        assert!(!sk_path.exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_file(&pub_path).unwrap();
+
+        generate_keypair(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&sk_path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        #[cfg(windows)]
+        {
+            let (_, sids) = crate::storage::win_acl::dacl(&sk_path).unwrap();
+            let me = crate::storage::win_acl::current_user_sid().unwrap();
+            assert!(sids.contains(&me));
+            assert!(sids.iter().all(|sid| [me.as_str(), "S-1-5-18", "S-1-5-32-544"].contains(&sid.as_str())));
+        }
+        let original_pub = fs::read(&pub_path).unwrap();
+        let original_sk = fs::read(&sk_path).unwrap();
+        assert!(generate_keypair(&dir).is_err());
+        assert_eq!(fs::read(&pub_path).unwrap(), original_pub);
+        assert_eq!(fs::read(&sk_path).unwrap(), original_sk);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

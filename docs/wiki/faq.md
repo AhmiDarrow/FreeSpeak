@@ -24,7 +24,9 @@ No. Everything goes through the host, so members do not learn one another's addr
 
 ## What happens when the host turns off their computer?
 
-The hub goes offline. Nobody can chat or talk in it until the host opens FreeSpeak again. Your device reconnects by itself when the hub is back.
+The hub goes offline and the call goes silent. FreeSpeak shows that it is reconnecting and retries in the background. When the same hub is reachable again, members reconnect with their existing device identities and can rejoin the call. Audio spoken during the outage is lost.
+
+FreeSpeak waits for the hub to confirm your previous voice room before sending audio again. If the room is unavailable, choose an available voice room to resume. Mute and deafen stay in effect across the reconnect.
 
 ## Can I host and join from the same computer?
 

@@ -210,7 +210,17 @@ pub struct ClientHandle {
     shutdown: Arc<AtomicBool>,
     voice_decoded: std::sync::Mutex<Option<Receiver<crate::voice::DecodedFrame>>>,
     voice_stats: std::sync::Mutex<Option<std::sync::Arc<VoiceStats>>>,
+    voice_input: Arc<Mutex<Option<Sender<VoiceCmd>>>>,
     found: Arc<Mutex<LocalSearch>>,
+}
+
+/// These controls stay local and responsive while TCP is authenticating.
+fn send_voice_input(input: &Mutex<Option<Sender<VoiceCmd>>>, events: &Sender<Cmd>, cmd: VoiceCmd) -> Result<()> {
+    if let Some(worker) = input.lock().ok().and_then(|guard| guard.clone()) {
+        worker.send(cmd).map_err(|_| Error::Closed)
+    } else {
+        events.send(Cmd::Voice(cmd)).map_err(|_| Error::Closed)
+    }
 }
 
 impl ClientHandle {
@@ -566,15 +576,15 @@ impl ClientHandle {
     }
 
     pub fn set_mute(&self, mute: bool) -> Result<()> {
-        self.voice_cmd(VoiceCmd::SetMute(mute))
+        send_voice_input(&self.voice_input, &self.ev_tx, VoiceCmd::SetMute(mute))
     }
     /// Thread-safe mute/deafen/PTT control for the tray and hotkeys.
     pub fn voice_control(&self) -> crate::voice::VoiceControl {
-        let tx = self.ev_tx.clone();
-        crate::voice::VoiceControl::new(move |c| tx.send(Cmd::Voice(c)).is_ok())
+        let (input, tx) = (self.voice_input.clone(), self.ev_tx.clone());
+        crate::voice::VoiceControl::new(move |cmd| send_voice_input(&input, &tx, cmd).is_ok())
     }
     pub fn set_deafen(&self, deafen: bool) -> Result<()> {
-        self.voice_cmd(VoiceCmd::SetDeafen(deafen))
+        send_voice_input(&self.voice_input, &self.ev_tx, VoiceCmd::SetDeafen(deafen))
     }
     pub fn set_volume(&self, leaf: u32, gain: f32) -> Result<()> {
         self.voice_cmd(VoiceCmd::SetVolume { leaf, gain })
@@ -584,7 +594,7 @@ impl ClientHandle {
         self.voice_cmd(VoiceCmd::SetShareVolume { sharer, gain })
     }
     pub fn set_ptt(&self, down: bool) -> Result<()> {
-        self.voice_cmd(VoiceCmd::SetPtt(down))
+        send_voice_input(&self.voice_input, &self.ev_tx, VoiceCmd::SetPtt(down))
     }
     pub fn set_mode(&self, mode: VoiceMode) -> Result<()> {
         self.voice_cmd(VoiceCmd::SetMode(mode))
@@ -1263,6 +1273,8 @@ pub fn chat(data_dir: PathBuf) -> Result<(ClientHandle, JoinResult)> {
     let profile_clock = crate::e2e::ProfileClock::load(dir.root.join("profile-times.txt"));
     let found = Arc::new(Mutex::new(LocalSearch::open(&dir)));
     let found2 = found.clone();
+    let voice_input = Arc::new(Mutex::new(None));
+    let core_voice_input = voice_input.clone();
     thread::spawn(move || {
         run_client(
             writer,
@@ -1304,6 +1316,8 @@ pub fn chat(data_dir: PathBuf) -> Result<(ClientHandle, JoinResult)> {
                 // sealed to its key, announced once voice or a share needs it.
                 voice_keys: crate::voice_keys::Keyring::new(leaf).ok(),
                 last_rooms: None,
+                voice_input: core_voice_input,
+                voice_restore: None,
                 xfer,
                 space_tx,
                 screen_tx,
@@ -1336,6 +1350,7 @@ pub fn chat(data_dir: PathBuf) -> Result<(ClientHandle, JoinResult)> {
             shutdown,
             voice_decoded: std::sync::Mutex::new(None),
             voice_stats: std::sync::Mutex::new(None),
+            voice_input,
             found,
         },
         info,
@@ -1400,6 +1415,8 @@ struct ClientCore {
     voice_keys: Option<crate::voice_keys::Keyring>,
     /// The last room list and occupancy from the host.
     last_rooms: Option<crate::rooms::RoomState>,
+    voice_restore: Option<VoiceRestore>,
+    voice_input: Arc<Mutex<Option<Sender<VoiceCmd>>>>,
     xfer: TransferManager,
     space_tx: Sender<SpaceEvent>,
     screen_tx: Sender<crate::screen::ScreenFrame>,
@@ -1420,6 +1437,12 @@ struct ClientCore {
     bind_key: [u8; 32],
     last_reconnect: Option<Instant>,
     reconnect_streak: u32,
+}
+
+/// The last voice room confirmed before the connection was lost.
+struct VoiceRestore {
+    room: Option<u32>,
+    requested: bool,
 }
 
 impl ClientCore {
@@ -2310,9 +2333,13 @@ impl ClientCore {
                     self.ask_keys(&new);
                     self.host_settings.rooms = state.rooms.clone();
                     self.last_rooms = Some(state.clone());
+                    let resumed = self.restore_voice_room(&state);
                     self.forget_screens_without_a_seat();
                     self.want_voice_peers();
                     self.refresh_voice_room();
+                    if resumed {
+                        self.reannounce_voice_keys();
+                    }
                     let _ = self.space_tx.try_send(SpaceEvent::Rooms(state));
                 }
             }
@@ -2352,9 +2379,13 @@ impl ClientCore {
                     if let Some(state) = self.last_rooms.as_mut() {
                         state.apply_seats(&seats);
                         let state = state.clone();
+                        let resumed = self.restore_voice_room(&state);
                         self.forget_screens_without_a_seat();
                         self.want_voice_peers();
                         self.refresh_voice_room();
+                        if resumed {
+                            self.reannounce_voice_keys();
+                        }
                         let _ = self.space_tx.try_send(SpaceEvent::Rooms(state));
                     }
                 }
@@ -2557,9 +2588,48 @@ impl ClientCore {
         }
     }
 
+    fn pause_voice_for_reconnect(&mut self) {
+        if self.voice.is_none() {
+            return;
+        }
+        if let Some(restore) = &mut self.voice_restore {
+            restore.requested = false;
+        } else {
+            let room = self.last_rooms.as_ref().and_then(|rooms| rooms.voice_room_of(self.leaf));
+            self.voice_restore = Some(VoiceRestore { room, requested: false });
+        }
+        self.push_voice_keys();
+        if let Some(voice) = &self.voice {
+            let _ = voice.send(VoiceCmd::SetPtt(false));
+        }
+    }
+
+    fn reannounce_voice_keys(&mut self) {
+        let keys = self.voice_keys.as_mut().map(|ring| ring.reconnected()).unwrap_or_default();
+        self.send_voice_key_msgs(keys);
+    }
+
+    fn restore_voice_room(&mut self, state: &crate::rooms::RoomState) -> bool {
+        let Some(restore) = &mut self.voice_restore else { return false };
+        if restore.room == state.voice_room_of(self.leaf) {
+            self.voice_restore = None;
+            return true;
+        }
+        if let Some(room) = restore.room.filter(|room| {
+            !restore.requested && state.rooms.iter().any(|entry| entry.id == *room && entry.kind == crate::rooms::RoomKind::Voice)
+        }) {
+            restore.requested = true;
+            let _ = self.send_payload(protocol::encode_app_room_join(room));
+        }
+        false
+    }
+
     /// Who is in this device's voice room changed (or voice just started):
     /// hand out or renew this device's voice key.
     fn refresh_voice_room(&mut self) {
+        if self.voice_restore.is_some() {
+            return;
+        }
         let peers = self.last_rooms.as_ref().map(|r| r.voice_peers_of(self.leaf)).unwrap_or_default();
         let newcomers = peers.iter().any(|l| !self.voice_peers.contains(l));
         self.voice_peers = peers.clone();
@@ -2837,7 +2907,7 @@ impl ClientCore {
     }
 
     fn export_keys(&self) -> (u64, HashMap<u32, Vec<u8>>, bool) {
-        let active = !self.removed;
+        let active = !self.removed && self.voice_restore.is_none();
         let epoch = 0;
         let keys = match (&self.voice_keys, active) {
             (Some(ring), true) => ring.keys(),
@@ -2888,6 +2958,9 @@ impl ClientCore {
             cfg,
         })?;
         let stats = link.stats.clone();
+        if let Ok(mut input) = self.voice_input.lock() {
+            *input = Some(link.cmd.clone());
+        }
         self.voice = Some(link);
         let out = self.voice_keys.as_mut().map(|r| r.voice_started()).transpose()?.unwrap_or_default();
         self.send_voice_key_msgs(out);
@@ -3067,7 +3140,16 @@ fn run_client(
                     let _ = reply.send(core.send_chat(text, room_id));
                 }
                 Ok(Cmd::JoinRoom { room_id, reply }) => {
-                    let _ = reply.send(core.send_payload(protocol::encode_app_room_join(room_id)));
+                    let result = core.send_payload(protocol::encode_app_room_join(room_id));
+                    if result.is_ok() && core.last_rooms.as_ref().is_some_and(|state| {
+                        state.rooms.iter().any(|room| room.id == room_id && room.kind == crate::rooms::RoomKind::Voice)
+                    }) {
+                        if let Some(restore) = &mut core.voice_restore {
+                            restore.room = Some(room_id);
+                            restore.requested = true;
+                        }
+                    }
+                    let _ = reply.send(result);
                 }
                 Ok(Cmd::RoomOp { op, reply }) => {
                     let _ = reply.send(core.send_payload(protocol::encode_app_room_op(&op)));
@@ -3105,7 +3187,12 @@ fn run_client(
                 Ok(Cmd::StartVoice { cfg, reply }) => {
                     let _ = reply.send(core.start_voice(cfg));
                 }
-                Ok(Cmd::StopVoice) => core.voice = None,
+                Ok(Cmd::StopVoice) => {
+                    if let Ok(mut input) = core.voice_input.lock() {
+                        *input = None;
+                    }
+                    core.voice = None;
+                }
                 Ok(Cmd::Voice(cmd)) => {
                     if let Some(v) = &core.voice {
                         let _ = v.send(cmd);
@@ -3136,6 +3223,10 @@ fn run_client(
                     if shutdown.load(Ordering::SeqCst) {
                         break;
                     }
+                    core.pause_voice_for_reconnect();
+                    if let Ok(mut guard) = writer.stream.lock() {
+                        *guard = None;
+                    }
                     match reconnect_loop(&mut core, &writer, &shutdown) {
                         Ok(next) => {
                             in_rx = next;
@@ -3144,9 +3235,11 @@ fn run_client(
                             core.keys_asked = false;
                             let rooms: Vec<u32> = core.last_rooms.as_ref().map(|s| s.rooms.iter().map(|r| r.id).collect()).unwrap_or_default();
                             core.ask_keys(&rooms);
-                            // Others may have restarted while this device was away.
-                            let out = core.voice_keys.as_mut().map(|r| r.reconnected()).unwrap_or_default();
-                            core.send_voice_key_msgs(out);
+                            // Others may have restarted while this device was away. Wait for
+                            // the host to confirm the voice room before sending keys or audio.
+                            if core.voice_restore.is_none() {
+                                core.reannounce_voice_keys();
+                            }
                         }
                         Err(_) => break,
                     }

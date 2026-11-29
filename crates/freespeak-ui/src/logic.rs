@@ -488,7 +488,7 @@ mod tests {
             "--invite".into(),
             "TOK".into(),
         ]);
-        assert!(b.auto_join);
+        assert_eq!(b.auto_join, freespeak_core::update::CI_HOOKS);
         assert_eq!(b.invite.as_deref(), Some("TOK"));
     }
 

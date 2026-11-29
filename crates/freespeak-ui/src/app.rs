@@ -3,19 +3,22 @@
 //! Home, connecting, a session), with Settings and the guide over it. It runs on the same
 //! data directory, in the same file formats, as every earlier FreeSpeak.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use freespeak_core::skins;
 use remedy_ui::core::Insets;
 use remedy_ui::host::{TrayEvent, TrayIcon, TrayItem};
-use remedy_ui::input::{Key, Modifiers};
+use remedy_ui::input::{Key, Modifiers, PointerKind, PointerPhase};
 use remedy_ui::layout::Align;
 use remedy_ui::reactive::Memo;
 use remedy_ui::widgets as w;
 use remedy_ui::{show, App, AppConfig, El, Ui, Window, WindowSpec};
 
 use crate::fs::{Fs, Overlay};
+use crate::keys::PttHold;
 use crate::lang::t;
 use crate::logic::GuiLaunch;
 use crate::model::Model;
@@ -170,11 +173,12 @@ pub fn open_with(app: &App, fs: &Fs, start_hidden: bool) -> Window {
     // What follows the model, notifications and a start in the tray need the window's UI,
     // which exists once the window does: here, not after `open` returns.
     let win = app.open(window_spec(fs), move |ui, win| {
-        let root = shell(ui, &fs2, win);
+        let ptt = ForegroundPtt::default();
+        let root = shell(ui, &fs2, win, &ptt);
         ui.root().child(root);
         way_back_key(ui, &fs2);
         follow_model(&app2, &fs2, win, ui);
-        notifications(&app2, &fs2, win, ui);
+        notifications(&app2, &fs2, win, ui, ptt);
         if start_hidden {
             start_in_tray(&app2, win, ui);
         }
@@ -223,7 +227,7 @@ const NOTE_STILL_RUNNING: u64 = 2;
 /// and the one-time notice when closing first hides FreeSpeak in the tray. Pressing one
 /// brings the window forward. The voice notification's buttons (Android, while a call runs
 /// out of sight) are the background code's.
-fn notifications(app: &App, fs: &Fs, win: &Window, ui: &Ui) {
+fn notifications(app: &App, fs: &Fs, win: &Window, ui: &Ui, ptt: ForegroundPtt) {
     crate::background::attach(app);
     let win4 = win.clone();
     app.on_notification(move |id, response| {
@@ -240,7 +244,12 @@ fn notifications(app: &App, fs: &Fs, win: &Window, ui: &Ui) {
     // Chimes and notifications are for when the person is elsewhere: another window in
     // front, FreeSpeak minimized or hidden, not only another room.
     let fs1 = fs.clone();
-    win.on_focus(move |on| fs1.act_on(0, |m| m.focused = on));
+    win.on_focus(move |on| {
+        if !on {
+            ptt.release_if(&fs1, |_| true);
+        }
+        fs1.act_on(0, |m| m.focused = on);
+    });
     if freespeak_core::update::ci_quiet() || fs.with(|m| m.smoke) {
         return;
     }
@@ -432,7 +441,7 @@ fn tray(app: &App, fs: &Fs, win: &Window) {
 }
 
 /// The whole window: rail, bands, and the screen.
-fn shell(ui: &Ui, fs: &Fs, win: &Window) -> El {
+fn shell(ui: &Ui, fs: &Fs, win: &Window, ptt: &ForegroundPtt) -> El {
     let main = w::column(ui)
         .grow(1.0)
         .fill_width()
@@ -454,7 +463,7 @@ fn shell(ui: &Ui, fs: &Fs, win: &Window) -> El {
         .child(rail)
         .child(main);
     // On the window itself, so they work when nothing has focus too.
-    keys(ui, fs, &ui.root());
+    keys(fs, &ui.root(), ptt);
     // Everything that can be used says what it does when the pointer rests on it.
     crate::tooltips::enable(ui);
     // On the window too: with nothing focused (a tap on a picture, a page just opened) the
@@ -511,13 +520,45 @@ fn is_way_back(e: &remedy_ui::input::KeyEvent) -> bool {
     e.pressed && !e.repeat && e.modifiers.ctrl && e.modifiers.shift && !e.modifiers.alt && matches!(&e.key, Key::Character(c) if c.eq_ignore_ascii_case("t"))
 }
 
+#[derive(Clone, Default)]
+struct ForegroundPtt(Rc<RefCell<Option<PttHold>>>);
+
+impl ForegroundPtt {
+    fn press(&self, fs: &Fs, input: PttHold) -> bool {
+        let mut active = self.0.borrow_mut();
+        if active.is_some() {
+            return false;
+        }
+        *active = Some(input);
+        drop(active);
+        fs.act_on(crate::model::dirty::VOICE, |m| views::voice::set_ptt(m, true));
+        true
+    }
+
+    fn release_if(&self, fs: &Fs, released: impl FnOnce(&PttHold) -> bool) -> bool {
+        let mut active = self.0.borrow_mut();
+        if !active.as_ref().is_some_and(released) {
+            return false;
+        }
+        *active = None;
+        drop(active);
+        fs.act_on(crate::model::dirty::VOICE, |m| views::voice::set_ptt(m, false));
+        true
+    }
+}
+
 /// Keys that work on every screen: F1 for the guide, the zoom keys, and in a session the
 /// keybinds of Settings → General (a mouse button named there works as well).
-fn keys(_ui: &Ui, fs: &Fs, root: &El) {
+fn keys(fs: &Fs, root: &El, ptt: &ForegroundPtt) {
     let fm = fs.clone();
-    let held = std::rc::Rc::new(std::cell::Cell::new(remedy_ui::input::Buttons::default()));
+    let mouse_ptt = ptt.clone();
+    let held = std::cell::Cell::new(remedy_ui::input::Buttons::default());
     let _ = root.clone().on_pointer(move |e| {
+        if e.kind != PointerKind::Mouse {
+            return false;
+        }
         let before = held.replace(e.buttons);
+        let released = mouse_ptt.release_if(&fm, |input| input.releases_mouse(e));
         let (in_session, ptt_on, ptt, mute, deafen) = fm.with(|m| {
             (
                 matches!(m.screen, crate::model::Screen::Session(_)),
@@ -528,15 +569,12 @@ fn keys(_ui: &Ui, fs: &Fs, root: &El) {
             )
         });
         if !in_session {
-            return false;
+            return released;
         }
         let went_down = |b: Option<remedy_ui::input::Buttons>| b.is_some_and(|b| e.buttons.contains(b) && !before.contains(b));
-        let went_up = |b: Option<remedy_ui::input::Buttons>| b.is_some_and(|b| !e.buttons.contains(b) && before.contains(b));
-        let mut used = false;
-        if ptt_on && (went_down(ptt) || went_up(ptt)) {
-            let down = went_down(ptt);
-            fm.act_on(crate::model::dirty::VOICE, |m| views::voice::set_ptt(m, down));
-            used = true;
+        let mut used = released;
+        if let Some(button) = ptt.filter(|_| ptt_on && e.phase == PointerPhase::Down && went_down(ptt)) {
+            used |= mouse_ptt.press(&fm, PttHold::Mouse(button));
         }
         if went_down(mute) {
             fm.act(views::voice::toggle_mute);
@@ -551,8 +589,18 @@ fn keys(_ui: &Ui, fs: &Fs, root: &El) {
     // A mouse button bound in Settings → General is only another way to press a keybind:
     // the same push to talk, mute and deafen are on the keyboard.
     let _ = root.clone().keyboard_alternative(t("The keybinds of Settings → General do the same from the keyboard"));
-    let fs = fs.clone();
+    // A field can take keyboard focus while a chord is held. Observe release before
+    // the field receives the event, without consuming it.
+    let (capture_fs, capture_ptt) = (fs.clone(), ptt.clone());
+    let _ = root.clone().on_key_capture(move |e| {
+        capture_ptt.release_if(&capture_fs, |input| input.releases_key(e));
+        false
+    });
+    let (fs, ptt_hold) = (fs.clone(), ptt.clone());
     let _ = root.clone().on_key(move |e| {
+        if ptt_hold.release_if(&fs, |input| input.releases_key(e)) {
+            return true;
+        }
         if navigation_key(e, &fs) {
             return true;
         }
@@ -568,9 +616,10 @@ fn keys(_ui: &Ui, fs: &Fs, root: &El) {
         });
         if in_session {
             let ptt_key = fs.with(|m| m.settings.ptt_key.clone());
-            if ptt && crate::keys::matches(e, &ptt_key) {
-                let down = e.pressed;
-                fs.act_on(crate::model::dirty::VOICE, |m| views::voice::set_ptt(m, down));
+            if ptt && e.pressed && crate::keys::matches(e, &ptt_key) {
+                if let Some(input) = PttHold::press_key(e, &ptt_key) {
+                    ptt_hold.press(&fs, input);
+                }
                 return true;
             }
             if e.pressed && !e.repeat && crate::keys::matches(e, &mute) {

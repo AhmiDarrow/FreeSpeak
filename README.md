@@ -8,7 +8,7 @@
 
 [![Powered by RemedyUI](https://img.shields.io/badge/Powered%20by-RemedyUI-22c7b8?style=for-the-badge)](https://github.com/AhmiDarrow/RemedyUI) [![License](https://img.shields.io/badge/License-AGPL--3.0--or--later-fdb85b?style=for-the-badge)](LICENSE) [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-f06a52?style=for-the-badge&logo=rust)](Cargo.toml)
 
-[**Download 0.4.1**](https://github.com/AhmiDarrow/FreeSpeak/releases/tag/v0.4.1) · [Theme gallery](docs/theme-gallery.md) · [Get started](#get-started) · [Documentation](#documentation)
+[**Download 0.4.2**](https://github.com/AhmiDarrow/FreeSpeak/releases/tag/v0.4.2) · [Theme gallery](docs/theme-gallery.md) · [Get started](#get-started) · [Documentation](#documentation)
 
 </div>
 
@@ -58,7 +58,7 @@ FreeSpeak has had an internal review and still awaits an independent audit.
 
 ## Get started
 
-Get a signed installer from [FreeSpeak 0.4.1](https://github.com/AhmiDarrow/FreeSpeak/releases/tag/v0.4.1). You can also build from source below.
+Get a signed installer from [FreeSpeak 0.4.2](https://github.com/AhmiDarrow/FreeSpeak/releases/tag/v0.4.2). You can also build from source below.
 
 | Platform | Package format |
 | --- | --- |

@@ -191,16 +191,9 @@ pub fn strip_with(ui: &Ui, fs: &Fs, show_safety: Signal<bool>, chips: bool, draw
     }
     // The theme switch (docs/design/themes.md); hidden under a Required space theme.
     right = right.child(crate::themes::common::theme_button(ui, fs));
-    let show_invite = Signal::new(false);
     if is_host && !is_dm {
         let f5 = fs.clone();
-        right = right.child(
-            w::button(ui, t("Invite"), move || {
-                f5.act(Model::toggle_invite);
-                show_invite.update(|v| *v = !*v);
-            })
-            .variant("quiet"),
-        );
+        right = right.child(w::button(ui, t("Invite"), move || f5.act(Model::toggle_invite)).variant("quiet"));
     }
     let (u0, f0) = (ui.clone(), fs.clone());
     let width = fs.width;
@@ -269,57 +262,12 @@ pub fn strip_with(ui: &Ui, fs: &Fs, show_safety: Signal<bool>, chips: bool, draw
             .child(line(t("Group safety number"), number))
     })
     .el();
-    // The invite, once one could be issued (a failure says why in the error band instead).
     let f7b = f7.clone();
-    let has_invite = move || {
+    let invite_open = move || {
         rev.get();
-        f7b.with(|m| with_session(m, |s| s.invite.is_some()))
+        is_host && !is_dm && f7b.with(|m| with_session(m, |s| s.show_invite))
     };
-    let invite_panel = show(ui, move || show_invite.get() && has_invite(), move || {
-        let token = f7.with(|m| with_session(m, |s| s.invite.clone())).unwrap_or_default();
-        let f = f7.clone();
-        let tok = token.clone();
-        let send = crate::views::home::share_invite_button(&u2, &f7, &token, false);
-        let share = crate::views::pair::share(&u2, &f7, &token);
-        let permanent = show(&u2, {
-            let f = f7.clone();
-            move || f.with(|m| with_session(m, |session| matches!(&session.live, Live::Host(_))))
-        }, {
-            let (u, f) = (u2.clone(), f7.clone());
-            move || {
-                let f = f.clone();
-                w::button(&u, t("Copy permanent invite link"), move || f.act(Model::copy_permanent_invite_link)).variant("quiet")
-            }
-        })
-        .el();
-        // Read-only and selectable, wrapped over as many lines as it needs.
-        let text = w::text(&u2, token).variant("code").selectable(true).fill_width();
-        w::card(&u2)
-            .fill_width()
-            .gap(unit * 2.0)
-            .padding(Insets::all(unit * 3.0))
-            .child(w::text(&u2, t("Share this invite only with people you trust. It never contains conversation keys.")).variant("muted"))
-            .child(share)
-            .child(text)
-            .child(
-                w::button(&u2, t("Copy invite"), move || {
-                    let tok = tok.clone();
-                    f.act(move |m| {
-                        m.copy_text = Some(tok);
-                        m.status = Some(t("Invite copied.").into());
-                    });
-                })
-                .variant("primary"),
-            )
-            .child(send)
-            .child(permanent)
-            // Kills a leaked invite: every one this hub issued stops working.
-            .child(w::button(&u2, t("Revoke all invites"), {
-                let f = f7.clone();
-                move || f.act(Model::revoke_invites)
-            }).variant("quiet"))
-    })
-    .el();
+    let invite_panel = show(ui, invite_open, move || invite_card(&u2, &f7)).el();
     // The safety numbers and the invite wrap onto many lines on a phone: they scroll in what
     // room the window has rather than pushing the voice bar out of it. Up to 55% of the
     // window, and they give way to the room below only down to 160 px (or what they hold, if
@@ -353,6 +301,71 @@ pub fn strip_with(ui: &Ui, fs: &Fs, show_safety: Signal<bool>, chips: bool, draw
         });
     });
     w::column(ui).fill_width().child(bar).child(panels).child(w::divider(ui, false))
+}
+
+fn invite_card(ui: &Ui, fs: &Fs) -> El {
+    use crate::model::InviteLinkExpiry::{After, HubDefault, Never};
+
+    let unit = ui.theme().spacing.unit;
+    let choices = [
+        (t("Use hub default"), HubDefault),
+        (t("1 hour"), After(3600)),
+        (t("1 day"), After(86_400)),
+        (t("7 days"), After(7 * 86_400)),
+        (t("30 days"), After(30 * 86_400)),
+        (t("Never"), Never),
+    ];
+    let selected = Signal::new(0usize);
+    let names = choices.iter().map(|(name, _)| (*name).to_owned()).collect();
+    let expires = w::select(ui, t("Invite link expiration"), names, selected).width(184.0);
+    let expiry = move || choices.get(selected.get()).map_or(HubDefault, |(_, expiry)| *expiry);
+    let copy = {
+        let f = fs.clone();
+        w::button(ui, t("Copy invite link"), move || f.act(|m| m.copy_invite_link(expiry()))).variant("primary")
+    };
+    let share = {
+        let f = fs.clone();
+        w::button(ui, t("Share invite link"), move || {
+            if let Some(link) = f.act(|m| m.create_invite_link(expiry())) {
+                crate::views::home::share_invite(&f, &link, false);
+            }
+        }).variant("quiet")
+    };
+    let code = {
+        let (u, f, rev) = (ui.clone(), fs.clone(), fs.revs.voice);
+        let f1 = f.clone();
+        let token = Memo::new(move || {
+            rev.get();
+            f1.with(|m| with_session(m, |s| s.invite.clone()))
+        });
+        show(ui, move || token.with(|value| value.is_some()), move || {
+            let Some(value) = token.get() else { return u.el("empty_invite_code") };
+            let qr = crate::views::pair::share(&u, &f, &value);
+            let f = f.clone();
+            let copy = {
+                let value = value.clone();
+                w::button(&u, t("Copy invite code"), move || {
+                    let copy = value.clone();
+                    f.act(move |m| {
+                        m.copy_text = Some(copy);
+                        m.status = Some(t("Invite copied.").into());
+                    });
+                }).variant("quiet")
+            };
+            w::column(&u).fill_width().gap(unit * 2.0)
+                .child(w::text(&u, t("The invite code and QR use the hub defaults.")).variant("muted"))
+                .child(qr)
+                .child(w::text(&u, value).variant("code").selectable(true).fill_width())
+                .child(copy)
+        }).el()
+    };
+    let f = fs.clone();
+    w::card(ui).fill_width().gap(unit * 2.0)
+        .padding(Insets::all(unit * 3.0))
+        .child(w::text(ui, t("Anyone with the link can use it until it expires, runs out of uses, or is revoked.")).variant("muted"))
+        .child(w::wrap(ui).fill_width().gap(unit * 2.0).align(Align::Center).child(expires).child(copy).child(share))
+        .child(code)
+        .child(w::button(ui, t("Revoke all invites"), move || f.act(Model::revoke_invites)).variant("quiet"))
 }
 
 /// What the sidebar shows, compared as a whole.

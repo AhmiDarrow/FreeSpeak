@@ -6,6 +6,13 @@ says so.
 
 ## Unreleased
 
+## 0.4.2
+
+- Hub invite links can expire after an hour, a day, a week, or 30 days, or use the hub default. Permanent links remain available.
+- Voice reconnects to the previous room and honors mute changes made while the hub is offline.
+- The updater offers the newest signed release that has an installer for the current platform, architecture, and package format.
+- Improved skin imports, widget isolation, search results, and push-to-talk release handling.
+
 ## 0.4.1
 
 - Hub hosts can copy a permanent invite link from the Invite panel. The link can be

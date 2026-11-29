@@ -1,7 +1,7 @@
 //! Settings, Appearance: interface size, skins (and the skin editor), fonts, how text is drawn,
 //! and the ring. The settings are the ones the egui interface kept, in the same file.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use freespeak_core::skins::{self, Color as SkinColor};
 use remedy_ui::host::FileDialog;
 use remedy_ui::layout::Align;
@@ -200,44 +200,129 @@ fn export_skin(fs: &Fs) {
     );
 }
 
-/// A skin name as a file name: lower case, spaces as dashes ("custom" when empty).
+/// A local skin ID that can be used as a single path component.
 fn skin_file_stem(name: &str) -> String {
-    let n = name.trim();
-    if n.is_empty() { "custom".to_owned() } else { n.to_ascii_lowercase().replace(' ', "-") }
+    let stem: String = name.trim().chars().take(60)
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c.to_ascii_lowercase() } else { '-' })
+        .collect();
+    let stem = stem.trim_matches('-');
+    if stem.is_empty() { "custom".to_owned() } else { stem.to_owned() }
+}
+
+fn is_builtin_skin(id: &str) -> bool {
+    skins::builtin_ids().iter().any(|builtin| builtin.eq_ignore_ascii_case(id))
+}
+
+fn install_skin(dir: &Path, stem: &str, source: Option<&Path>, skin: &mut skins::Skin) -> freespeak_core::Result<(String, PathBuf)> {
+    std::fs::create_dir_all(dir)?;
+    let source = source.and_then(|path| path.canonicalize().ok());
+    let stem = skin_file_stem(stem);
+    // Windows device names are reserved even when given a file extension.
+    let reserved = matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+        || ["com", "lpt"].iter().any(|prefix| stem.strip_prefix(prefix).is_some_and(|suffix| {
+            suffix.len() == 1 && suffix.as_bytes()[0].is_ascii_digit()
+        }));
+    let start = if reserved { 2 } else { 1 };
+
+    for number in start.. {
+        let id = if number == 1 { stem.clone() } else { format!("{stem}-{number}") };
+        let path = dir.join(format!("{id}.fskin"));
+        if is_builtin_skin(&id) {
+            continue;
+        }
+        if let Ok(existing) = path.canonicalize() {
+            if source.as_ref() == Some(&existing) {
+                return Ok((id, path));
+            }
+            continue;
+        }
+
+        // Reserve a separate directory for each skin's sidecars before publishing the skin.
+        // Different skins can use the same original filenames.
+        let asset_folder = format!("{id}-assets");
+        let asset_dir = dir.join(&asset_folder);
+        match std::fs::create_dir(&asset_dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+        if path.symlink_metadata().is_ok() {
+            let _ = std::fs::remove_dir(&asset_dir);
+            continue;
+        }
+
+        let mut written = Vec::new();
+        let result = (|| -> freespeak_core::Result<()> {
+            for (index, (key, name)) in skin.asset_names.iter_mut().enumerate() {
+                // The skin parser validates the asset extensions.
+                let ext = Path::new(name).extension().and_then(|ext| ext.to_str()).unwrap_or_default();
+                let filename = format!("{index}.{ext}");
+                *name = format!("{asset_folder}/{filename}");
+                if let Some(bytes) = skin.assets.get(key) {
+                    let asset_path = asset_dir.join(filename);
+                    written.push(asset_path.clone());
+                    freespeak_core::storage::atomic_write(&asset_path, bytes)?;
+                }
+            }
+            skins::save_file(&path, skin)
+        })();
+        if result.is_err() && !path.exists() {
+            for asset in written {
+                let _ = std::fs::remove_file(asset);
+            }
+            let _ = std::fs::remove_dir(&asset_dir);
+        } else if skin.asset_names.is_empty() {
+            let _ = std::fs::remove_dir(&asset_dir);
+        }
+        result?;
+        return Ok((id, path));
+    }
+    unreachable!("skin IDs use an increasing suffix")
 }
 
 impl Model {
-    /// Writes the skin being edited into the skins folder and switches to it; edits to the
-    /// file then reload live.
+    /// Writes the skin being edited into the skins folder and switches to it.
     pub fn save_skin_to_folder(&mut self) {
         let dir = freespeak_core::paths::DataDir::new(self.data_dir.clone()).skins();
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join(format!("{}.fskin", skin_file_stem(&self.skin.name)));
-        match skins::save_file(&path, &self.skin) {
-            Ok(()) => {
-                self.settings.skin = path.file_stem().and_then(|s| s.to_str()).unwrap_or("custom").to_string();
-                self.skin_watcher = Some(skins::SkinWatcher::new(path));
-                self.persist();
+        let id = &self.settings.skin;
+        let path = dir.join(format!("{id}.fskin"));
+        let mut skin = self.skin.clone();
+        let saved = if !is_builtin_skin(id) && *id == skin_file_stem(id) && path.is_file() {
+            skins::save_file(&path, &skin).map(|()| (id.clone(), path))
+        } else {
+            let name = skin.name.clone();
+            install_skin(&dir, &name, None, &mut skin)
+        };
+        match saved {
+            Ok((id, path)) => {
+                self.set_installed_skin(id, path, skin);
                 self.status = Some(t("Skin saved. Editing the file will reload it live.").into());
             }
             Err(e) => self.error = Some(crate::lang::error(&e)),
         }
     }
 
-    /// Reads a skin file and uses it.
+    /// Installs a skin and its local assets, then uses it.
     pub fn import_skin(&mut self, path: &Path) {
-        match skins::load_file(path) {
-            Ok(skin) => {
-                self.skin = skin;
-                self.skin_watcher = None;
-                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    self.settings.skin = stem.to_string();
-                }
-                self.persist();
+        let dir = freespeak_core::paths::DataDir::new(self.data_dir.clone()).skins();
+        let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("custom");
+        let imported = skins::load_file(path).and_then(|mut skin| {
+            install_skin(&dir, stem, Some(path), &mut skin).map(|(id, path)| (id, path, skin))
+        });
+        match imported {
+            Ok((id, path, skin)) => {
+                self.set_installed_skin(id, path, skin);
                 self.status = Some(t("Skin imported.").into());
             }
             Err(e) => self.error = Some(crate::lang::error(&e)),
         }
+    }
+
+    fn set_installed_skin(&mut self, id: String, path: PathBuf, skin: skins::Skin) {
+        self.settings.skin = id;
+        self.skin = skin;
+        self.skin_watcher = Some(skins::SkinWatcher::new(path));
+        self.persist();
     }
 }
 

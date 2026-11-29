@@ -394,7 +394,12 @@ fn hub(size: (f32, f32), report: &mut Vec<String>) {
         let what = run.what(id);
         for (way, touch) in [("touch", true), ("wheel", false)] {
             if !run.press("Invite") {
-                report.push(format!("NOTE {what}: no Invite button"));
+                let names: Vec<_> = run.app.reader_view().into_iter()
+                    .filter(|node| node.role == Role::Button || node.role == Role::Tab)
+                    .filter_map(|node| node.name)
+                    .collect();
+                let theme = run.fs.with(|m| freespeak_ui::themes::current(m).id);
+                report.push(format!("FAIL {what}: could not press Invite in {theme}: {names:?}"));
                 break;
             }
             run.settle(3);
@@ -413,13 +418,13 @@ fn hub(size: (f32, f32), report: &mut Vec<String>) {
             report.push(format!("FAIL {what}: Invite did not close the invite"));
         }
         if *id == "tabletop" {
-            if !run.press("All messages") {
+            if (run.fs.with(freespeak_ui::home::shown) && !run.press("Chat")) || !run.press("All messages") {
                 report.push(format!("FAIL {what}: could not open All messages"));
             } else {
-                if !run.press("Invite") || run.el("Copy invite", BUTTONS).is_none() {
+                if !run.press("Invite") || run.el("Copy invite link", BUTTONS).is_none() {
                     report.push(format!("FAIL {what}: Invite is unavailable in All messages"));
                 }
-                run.key(Key::Escape);
+                run.press("Invite");
                 run.press("Back to the desk");
             }
         }
@@ -482,7 +487,8 @@ fn the_hub_invite_scrolls_by_touch_on_a_phone() {
     assert!(run.press("Invite"));
     run.press("Show a QR code for a phone on this Wi-Fi");
     run.press("Show a code to type on a computer");
-    let copy = run.el("Copy invite", BUTTONS).expect("the invite is open");
+    let copy = run.el("Copy invite link", BUTTONS).expect("the invite is open");
+    assert!(run.el("Invite link expiration", &[Role::ComboBox]).is_some(), "the invite has an expiration selector");
     let view = run.scroller(&copy).expect("the invite is in a scroll view");
     assert!(view.height() >= 150.0, "the invite has room to scroll in: {view:?}");
     assert!(run.reach("Revoke all invites", BUTTONS, true), "the last button is reached by touch");

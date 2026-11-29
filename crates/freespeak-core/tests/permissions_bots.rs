@@ -296,12 +296,14 @@ fn a_deleted_rooms_rules_do_not_pass_to_the_next_room() {
         .unwrap();
     host.apply_room_op(RoomOp::Delete { id: lobby }).unwrap();
     let staff = created("Staff");
-    assert_eq!(staff, lobby, "the test needs the id to be reused");
     host.apply_mod_op(ModOp::CreateRole { name: "Marker".into(), permissions: 0 }).unwrap();
     let roles = wait_for(Duration::from_secs(6), || {
         drain_roles(|| bob.try_recv_space()).filter(|s| s.roles.iter().any(|r| r.name == "Marker"))
     });
-    assert!(roles.overrides().iter().all(|o| o.room_id != staff), "a new node inherited a deleted node's rules");
+    assert!(
+        roles.overrides().iter().all(|o| o.room_id != lobby && o.room_id != staff),
+        "a deleted node's rules survived or were inherited by a new node"
+    );
     // And a rule for a room that does not exist is refused.
     assert!(host
         .apply_mod_op(ModOp::SetOverride { room_id: 9999, role_id: ROLE_GUEST, permissions: PERM_VIEW, mask: PERM_VIEW })

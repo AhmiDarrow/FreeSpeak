@@ -1,9 +1,8 @@
 # Bot threat model
 
-Bots in FreeSpeak are members of the hub's MLS group. There is no
-central bot server and no plaintext side channel to the host. That is
-good for privacy. It also means some things a permission bit cannot
-promise, and we do not pretend otherwise.
+Bots join FreeSpeak hubs as MLS members. Reading text also requires the key
+for the individual text node. The host controls which external bots can
+receive those keys.
 
 ## What we assume
 
@@ -18,13 +17,10 @@ promise, and we do not pretend otherwise.
 
 ## What a bot can do if you let it join
 
-Because the bot is in the MLS group, it can decrypt messages sent in
-that group, including in nodes its official client is not "in". Node
-isolation is enforced for forwarding and for honest clients, not by a
-second set of keys. **Inviting a bot gives it the same cryptographic
-read access as any other member.** There is no "read messages" switch
-that can take that back while the bot remains in the group. Kick or
-ban the bot (the host kill switch) to remove it from the group.
+The host explicitly opens individual nodes to a bot. Its role and guest
+permissions still apply. The chat scope controls sending messages and
+reactions. Node access controls reading. Hosts can close a node to the
+bot or remove the bot with the kill switch.
 
 ## Deny by default
 
@@ -60,12 +56,10 @@ host device. That log never leaves the device.
 ## What we cut or restricted, and why
 
 - **Mass mentions** — not a grantable permission. Too easy to abuse.
-- **Hidden / “only you can see this” messages** — not offered as private.
-  The group can decrypt any application message. A display hint would
-  give a false sense of safety, so we do not advertise it.
-- **“Read-only” bots** — we do not claim a scope can prevent a joined
-  bot from decrypting group messages. The honest control is “do not
-  invite it” or “remove it”.
+- **Private replies** need a separate encrypted DM. A display hint in a
+  shared node leaves the message readable to people and bots with that node's key.
+- **Read-only bots** can receive keys for nodes opened to them while their
+  chat scope is off.
 - **Bot DMs** — off unless the host and the recipient both agree.
 - **Executable attachments from bots** — blocked, not just warned.
 - **Raw voice over the localhost JSON API** — still not exposed on the
@@ -76,8 +70,7 @@ host device. That log never leaves the device.
 
 ## What we cannot stop
 
-- A bot that was invited can read historical and future group messages
-  until it is removed, even if you never granted “chat”.
+- A bot can keep a copy of messages it received while it had node access.
 - A compromised bot data directory is the bot.
 - A modified client on *your* machine can hide warnings from you.
 

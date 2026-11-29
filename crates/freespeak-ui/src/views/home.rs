@@ -368,22 +368,23 @@ fn modals(ui: &Ui, fs: &Fs) -> El {
 /// and a line on where to paste it. A friend invite when `friend`, a hub invite otherwise.
 pub fn share_invite_button(ui: &Ui, fs: &Fs, token: &str, friend: bool) -> El {
     let (fs, token) = (fs.clone(), token.to_owned());
-    w::button(ui, t("Share invite"), move || {
-        let Some(app) = fs.app() else { return };
-        let how = if friend {
-            t("Add me as a friend on FreeSpeak: open FreeSpeak, press Have a friend invite? and paste this whole invite.")
-        } else {
-            t("Join my hub on FreeSpeak: open FreeSpeak, press Join with invite and paste this whole invite.")
-        };
-        let options = remedy_ui::host::ShareOptions::new().title(t("FreeSpeak invite")).text(format!("{how}\n\n{token}"));
-        let f = fs.clone();
-        app.share(None, options, move |outcome| {
-            if let remedy_ui::host::ShareOutcome::Unsupported(why) = outcome {
-                f.act(move |m| m.error = Some(crate::tf!("Sharing is not available here: {}", why)));
-            }
-        });
-    })
-    .variant("quiet")
+    w::button(ui, t("Share invite"), move || share_invite(&fs, &token, friend)).variant("quiet")
+}
+
+pub(super) fn share_invite(fs: &Fs, token: &str, friend: bool) {
+    let Some(app) = fs.app() else { return };
+    let how = if friend {
+        t("Add me as a friend on FreeSpeak: open FreeSpeak, press Have a friend invite? and paste this whole invite.")
+    } else {
+        t("Join my hub on FreeSpeak: open FreeSpeak, press Join with invite and paste this whole invite.")
+    };
+    let options = remedy_ui::host::ShareOptions::new().title(t("FreeSpeak invite")).text(format!("{how}\n\n{token}"));
+    let f = fs.clone();
+    app.share(None, options, move |outcome| {
+        if let remedy_ui::host::ShareOutcome::Unsupported(why) = outcome {
+            f.act(move |m| m.error = Some(crate::tf!("Sharing is not available here: {}", why)));
+        }
+    });
 }
 
 fn close(fs: &Fs) {

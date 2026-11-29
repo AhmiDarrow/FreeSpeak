@@ -121,10 +121,10 @@ pub fn entry_from(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             Some(rel) => {
                 println!(
                     "update available: {} (current {})",
-                    rel.tag,
+                    rel.release.tag,
                     freespeak_core::update::app_version()
                 );
-                println!("setup: {}", rel.setup.url);
+                println!("package: {}", rel.package.url);
             }
             None => println!(
                 "FreeSpeak {} is up to date",

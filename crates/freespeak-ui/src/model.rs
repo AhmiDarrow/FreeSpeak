@@ -782,40 +782,58 @@ impl Model {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InviteLinkExpiry {
+    HubDefault,
+    After(u64),
+    Never,
+}
+
 impl Model {
-
-
-
-
-
-
     pub fn toggle_invite(&mut self) {
         if let Screen::Session(s) = &mut self.screen {
             s.show_invite = !s.show_invite;
-            // The invite made as the hub opened has only this network's address when the
-            // router or relay answered later: a new one carries every route there is now.
-            let stale = |inv: &String, h: &HostHandle| freespeak_core::Invite::parse(inv).is_ok_and(|i| i.advertise != h.reachability().routes);
-            if s.show_invite && s.invite.as_ref().is_none_or(|inv| matches!(&s.live, Live::Host(h) if stale(inv, h))) {
-                if let Live::Host(h) = &s.live {
-                    match h.issue_invite(self.host_settings.invite_ttl_secs, self.host_settings.invite_max_uses) {
-                        Ok(inv) => s.invite = Some(inv.to_string_token()),
-                        Err(e) => self.error = Some(crate::lang::error(&e)),
+            if s.show_invite {
+                if let Live::Host(host) = &s.live {
+                    let current = s.invite.as_deref().and_then(|token| freespeak_core::Invite::parse(token).ok());
+                    let now = freespeak_core::invite::now_unix();
+                    if current.is_none_or(|invite| invite.expires_at <= now || invite.advertise != host.reachability().routes) {
+                        s.invite = None;
+                        match host.issue_invite(self.host_settings.invite_ttl_secs, self.host_settings.member_invite_max_uses()) {
+                            Ok(invite) => s.invite = Some(invite.to_string_token()),
+                            Err(error) => self.error = Some(crate::lang::error(&error)),
+                        }
                     }
                 }
             }
         }
     }
 
-    pub fn copy_permanent_invite_link(&mut self) {
-        let Screen::Session(session) = &self.screen else { return };
-        let Live::Host(host) = &session.live else { return };
-        match host.permanent_invite() {
+    pub fn create_invite_link(&mut self, expiry: InviteLinkExpiry) -> Option<String> {
+        let Screen::Session(session) = &self.screen else { return None };
+        let Live::Host(host) = &session.live else { return None };
+        let max_uses = self.host_settings.member_invite_max_uses();
+        let invite = match expiry {
+            InviteLinkExpiry::HubDefault => host.issue_share_invite(self.host_settings.invite_ttl_secs, max_uses),
+            InviteLinkExpiry::After(seconds) => host.issue_share_invite(seconds, max_uses),
+            InviteLinkExpiry::Never => host.permanent_invite(),
+        };
+        match invite {
             Ok(invite) => {
                 let token = invite.to_string_token().replace('+', "%2B").replace('/', "%2F").replace('=', "%3D");
-                self.copy_text = Some(format!("freespeak://join/{token}"));
-                self.status = Some(t("Permanent invite link copied. Anyone with the link can use it until you revoke it.").into());
+                Some(format!("freespeak://join/{token}"))
             }
-            Err(error) => self.error = Some(crate::lang::error(&error)),
+            Err(error) => {
+                self.error = Some(crate::lang::error(&error));
+                None
+            }
+        }
+    }
+
+    pub fn copy_invite_link(&mut self, expiry: InviteLinkExpiry) {
+        if let Some(link) = self.create_invite_link(expiry) {
+            self.copy_text = Some(link);
+            self.status = Some(t("Invite link copied.").into());
         }
     }
 
@@ -1203,7 +1221,7 @@ impl Model {
                         let invite = handle
                             .issue_invite(
                                 self.host_settings.invite_ttl_secs,
-                                self.host_settings.invite_max_uses,
+                                self.host_settings.member_invite_max_uses(),
                             )
                             .ok()
                             .map(|i| i.to_string_token());
@@ -4421,7 +4439,19 @@ mod app_relay_tests {
         assert_eq!(inv.expires_at - inv.issued_at, 2 * 3600);
         m.toggle_invite();
 
-        m.copy_permanent_invite_link();
+        let default_link = m.create_invite_link(InviteLinkExpiry::HubDefault).expect("a hub default link");
+        let default_invite = freespeak_core::Invite::parse(&crate::logic::normalize_invite(&default_link)).unwrap();
+        assert_eq!(default_invite.expires_at - default_invite.issued_at, 2 * 3600);
+        assert_eq!(default_invite.max_uses, 1);
+
+        m.host_settings.invite_max_uses = 0;
+        let timed_link = m.create_invite_link(InviteLinkExpiry::After(3600)).expect("a timed link");
+        let timed = freespeak_core::Invite::parse(&crate::logic::normalize_invite(&timed_link)).unwrap();
+        assert_eq!(timed.expires_at - timed.issued_at, 3600);
+        assert_eq!(timed.max_uses, u32::MAX);
+        assert!(!timed.is_permanent_member());
+
+        m.copy_invite_link(InviteLinkExpiry::Never);
         let link = m.copy_text.take().expect("a copied permanent invite link");
         assert!(link.starts_with("freespeak://join/"));
         let permanent_token = crate::logic::normalize_invite(&link);
@@ -4429,8 +4459,18 @@ mod app_relay_tests {
         assert!(permanent.is_permanent_member());
         assert_ne!(permanent.invite_id, inv.invite_id);
 
-        m.copy_permanent_invite_link();
+        m.copy_invite_link(InviteLinkExpiry::Never);
         assert_eq!(m.copy_text.take().as_deref(), Some(link.as_str()));
+
+        let host = m.hosted().into_iter().next().expect("host");
+        let expired = host.issue_invite(0, 1).unwrap();
+        if let Screen::Session(s) = &mut m.screen {
+            s.invite = Some(expired.to_string_token());
+        }
+        m.toggle_invite();
+        let refreshed = freespeak_core::Invite::parse(&session_invite(&m).unwrap()).unwrap();
+        assert_ne!(refreshed.invite_id, expired.invite_id);
+        assert_eq!(refreshed.expires_at - refreshed.issued_at, 2 * 3600);
 
         m.revoke_invites();
         assert!(session_invite(&m).is_none(), "a revoked invite is still shown");
@@ -4439,7 +4479,7 @@ mod app_relay_tests {
         let err = freespeak_core::client::join(dir.join("permanent"), &permanent_token, Some("late".into()))
             .expect_err("a revoked permanent invite let someone in");
         assert!(err.to_string().contains("revoked"), "{err}");
-        m.copy_permanent_invite_link();
+        m.copy_invite_link(InviteLinkExpiry::Never);
         assert_ne!(m.copy_text.take().as_deref(), Some(link.as_str()));
         for h in m.hosted() {
             h.shutdown();

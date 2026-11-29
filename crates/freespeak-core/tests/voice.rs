@@ -323,3 +323,106 @@ fn a_member_who_leaves_the_room_cannot_open_what_is_said_after() {
     host.shutdown();
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn a_call_in_the_default_voice_room_resumes_after_the_same_hub_restarts() {
+    call_resumes_after_restart(false);
+}
+
+#[test]
+fn a_call_in_a_separate_voice_room_resumes_in_the_same_room_after_restart() {
+    call_resumes_after_restart(true);
+}
+
+fn call_resumes_after_restart(separate_room: bool) {
+    use freespeak_core::rooms::{RoomKind, RoomOp};
+    use freespeak_core::{ConnectionStatus, SpaceEvent};
+
+    let root = unique_root();
+    let (host, alice, bob, alice_id, bob_id) = start_pair(&root, Impair::default(), VoiceTransport::Tcp);
+    let addr = host.local_addr;
+    let room = if separate_room {
+        host.apply_room_op(RoomOp::Create { name: "Side".into(), kind: RoomKind::Voice, max_users: 0 }).unwrap();
+        let room = host.room_snapshot().unwrap().rooms.iter().find(|room| room.name == "Side").unwrap().id;
+        alice.join_room(room).unwrap();
+        bob.join_room(room).unwrap();
+        room
+    } else {
+        host.room_snapshot().unwrap().voice_room_of(alice_id).unwrap()
+    };
+    let wait_for_seats = |host: &host::HostHandle| {
+        let until = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < until {
+            let state = host.room_snapshot().unwrap();
+            if state.voice_room_of(alice_id) == Some(room) && state.voice_room_of(bob_id) == Some(room) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("clients were not in the original room {room}");
+    };
+    wait_for_seats(&host);
+    wait_until_heard(&alice, &bob);
+    wait_until_heard(&bob, &alice);
+    let send = || {
+        for pcm in sine_frames(10) {
+            alice.send_voice_pcm(&pcm).expect("send synthetic voice");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    send();
+    assert!(!wait_decoded(&bob, 1, Duration::from_secs(4)).is_empty(), "voice before the outage");
+
+    let wait_for_connection = |client: &client::ClientHandle, connected| {
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until {
+            while let Some(event) = client.try_recv_space() {
+                if matches!((event, connected),
+                    (SpaceEvent::Connection(ConnectionStatus::Reconnecting { .. }), false)
+                    | (SpaceEvent::Connection(ConnectionStatus::Reconnected), true)) {
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("missing connection event: connected = {connected}");
+    };
+
+    host.shutdown();
+    wait_for_connection(&alice, false);
+    wait_for_connection(&bob, false);
+    alice.set_mute(true).expect("mute while the hub is unavailable");
+    std::thread::sleep(Duration::from_millis(250));
+    while bob.try_recv_decoded().is_some() {}
+    assert!(wait_decoded(&bob, 1, Duration::from_millis(150)).is_empty(), "voice stops during the outage");
+
+    let host = host::start(HostConfig {
+        data_dir: root.join("host"),
+        bind: addr.to_string(),
+        advertise: None,
+        node: NodeKind::Combined,
+        impair: Impair::default(),
+    }).expect("restart the same hub");
+    wait_for_connection(&alice, true);
+    wait_for_connection(&bob, true);
+    wait_for_seats(&host);
+    wait_until_heard(&alice, &bob);
+    wait_until_heard(&bob, &alice);
+    let inject = || {
+        for pcm in sine_frames(10) {
+            alice.inject_pcm(&pcm).expect("inject synthetic microphone samples");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let audible = || wait_decoded(&bob, 20, Duration::from_millis(800)).into_iter().any(|frame| !frame.concealed);
+    inject();
+    assert!(!audible(), "mute chosen during the outage still applies after reconnect");
+    alice.set_mute(false).expect("unmute");
+    inject();
+    assert!(audible(), "voice after the hub restarts and Alice unmutes");
+
+    alice.shutdown();
+    bob.shutdown();
+    host.shutdown();
+    let _ = std::fs::remove_dir_all(root);
+}

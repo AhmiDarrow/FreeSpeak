@@ -46,22 +46,21 @@ fn hash(word: &str) -> u32 {
     h
 }
 
-#[derive(Default)]
-struct RoomIndex {
-    /// word hash -> message numbers, oldest first.
-    postings: HashMap<u32, Vec<u64>>,
+struct RoomIndex<K> {
+    /// word hash -> message keys, oldest first.
+    postings: HashMap<u32, Vec<K>>,
     total: usize,
 }
 
-impl RoomIndex {
-    fn add(&mut self, seq: u64, text: &str) {
+impl<K: Copy + Ord> RoomIndex<K> {
+    fn add(&mut self, seq: K, text: &str) {
         for w in words(text) {
             self.postings.entry(hash(&w)).or_default().push(seq);
             self.total += 1;
         }
         if self.total > MAX_POSTINGS {
             // Keep the newer half: find the middle number and drop below it.
-            let mut all: Vec<u64> = self.postings.values().flat_map(|v| v.iter().copied()).collect();
+            let mut all: Vec<K> = self.postings.values().flat_map(|v| v.iter().copied()).collect();
             all.sort_unstable();
             let cut = all[all.len() / 2];
             self.total = 0;
@@ -74,19 +73,33 @@ impl RoomIndex {
     }
 }
 
-#[derive(Default)]
-pub struct SearchIndex {
-    rooms: HashMap<u64, RoomIndex>,
+pub struct SearchIndex<K = u64> {
+    rooms: HashMap<u64, RoomIndex<K>>,
+}
+
+impl<K> Default for SearchIndex<K> {
+    fn default() -> Self {
+        Self { rooms: HashMap::new() }
+    }
 }
 
 impl SearchIndex {
+    /// Numbers of messages before `before` (0: any) that may hold every
+    /// word of `query`, newest first, at most `limit`; and whether more may.
+    /// The caller checks each against its text.
+    pub fn candidates(&self, room: u64, query: &str, before: u64, limit: usize) -> (Vec<u64>, bool) {
+        self.candidates_before(room, query, (before != 0).then_some(before), limit)
+    }
+}
+
+impl<K: Copy + Ord> SearchIndex<K> {
     pub fn built(&self, room: u64) -> bool {
         self.rooms.contains_key(&room)
     }
 
     /// Build a room's index from its messages, oldest first.
-    pub fn build(&mut self, room: u64, msgs: impl IntoIterator<Item = (u64, String)>) {
-        let mut idx = RoomIndex::default();
+    pub fn build(&mut self, room: u64, msgs: impl IntoIterator<Item = (K, String)>) {
+        let mut idx = RoomIndex { postings: HashMap::new(), total: 0 };
         for (seq, text) in msgs {
             idx.add(seq, &text);
         }
@@ -94,7 +107,7 @@ impl SearchIndex {
     }
 
     /// A message stored since the index was built.
-    pub fn add(&mut self, room: u64, seq: u64, text: &str) {
+    pub fn add(&mut self, room: u64, seq: K, text: &str) {
         if let Some(idx) = self.rooms.get_mut(&room) {
             idx.add(seq, text);
         }
@@ -104,16 +117,15 @@ impl SearchIndex {
         self.rooms.remove(&room);
     }
 
-    /// Numbers of messages before `before` (0: any) that may hold every
-    /// word of `query`, newest first, at most `limit`; and whether more may.
-    /// The caller checks each against its text.
-    pub fn candidates(&self, room: u64, query: &str, before: u64, limit: usize) -> (Vec<u64>, bool) {
+    /// Message keys before the optional bound that may hold every word of the query,
+    /// newest first, and whether more may match. The caller checks each against its text.
+    pub fn candidates_before(&self, room: u64, query: &str, before: Option<K>, limit: usize) -> (Vec<K>, bool) {
         let Some(idx) = self.rooms.get(&room) else { return (Vec::new(), false) };
         let q: Vec<String> = words(query).into_iter().take(MAX_QUERY_WORDS).collect();
         if q.is_empty() {
             return (Vec::new(), false);
         }
-        let mut lists: Vec<&Vec<u64>> = Vec::new();
+        let mut lists: Vec<&Vec<K>> = Vec::new();
         for w in &q {
             match idx.postings.get(&hash(w)) {
                 Some(l) => lists.push(l),
@@ -122,10 +134,9 @@ impl SearchIndex {
         }
         // Walk the shortest list from the newest end; the others are sorted.
         lists.sort_by_key(|l| l.len());
-        let before = if before == 0 { u64::MAX } else { before };
         let mut out = Vec::new();
         for &seq in lists[0].iter().rev() {
-            if seq >= before {
+            if before.is_some_and(|bound| seq >= bound) {
                 continue;
             }
             if lists[1..].iter().all(|l| l.binary_search(&seq).is_ok()) {

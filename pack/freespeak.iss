@@ -1,9 +1,9 @@
 #define MyAppName "FreeSpeak"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.4.1"
+  #define MyAppVersion "0.4.2"
 #endif
 #ifndef MyAppVersionInfo
-  #define MyAppVersionInfo "0.4.1"
+  #define MyAppVersionInfo "0.4.2"
 #endif
 ; The folder the payload comes from. CI builds a second, test installer
 ; (the update test's baseline) from another folder.

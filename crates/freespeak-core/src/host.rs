@@ -547,6 +547,7 @@ enum Event {
     IssueInvite {
         ttl_secs: u64,
         max_uses: u32,
+        save_as_default: bool,
         reply: Sender<Result<Invite>>,
     },
     /// One invite, or (`None`) every invite.
@@ -1447,11 +1448,21 @@ impl HostHandle {
     }
 
     pub fn issue_invite(&self, ttl_secs: u64, max_uses: u32) -> Result<Invite> {
+        self.issue_member_invite(ttl_secs, max_uses, true)
+    }
+
+    /// Sign a share link without replacing the hub's default invite file.
+    pub fn issue_share_invite(&self, ttl_secs: u64, max_uses: u32) -> Result<Invite> {
+        self.issue_member_invite(ttl_secs, max_uses, false)
+    }
+
+    fn issue_member_invite(&self, ttl_secs: u64, max_uses: u32, save_as_default: bool) -> Result<Invite> {
         let (tx, rx) = unbounded();
         self.ev_tx
             .send(Event::IssueInvite {
                 ttl_secs,
                 max_uses,
+                save_as_default,
                 reply: tx,
             })
             .map_err(|_| Error::Closed)?;
@@ -1461,7 +1472,7 @@ impl HostHandle {
 
     /// Get the hub's reusable member invite for its current advertised routes.
     pub fn permanent_invite(&self) -> Result<Invite> {
-        self.issue_invite(u64::MAX, u32::MAX)
+        self.issue_share_invite(u64::MAX, u32::MAX)
     }
 
     pub fn revoke(&self, id: [u8; 16]) -> Result<()> {
@@ -6301,6 +6312,7 @@ fn run_core(
             Event::IssueInvite {
                 ttl_secs,
                 max_uses,
+                save_as_default,
                 reply,
             } => {
                 let res = (|| {
@@ -6325,12 +6337,10 @@ fn run_core(
                     )?;
                     core.invites.insert(inv.clone());
                     if let Err(error) = core.invites.save(&core.dir.invites()) {
-                        if permanent {
-                            let _ = core.invites.revoke(&inv.invite_id);
-                        }
+                        let _ = core.invites.revoke(&inv.invite_id);
                         return Err(error);
                     }
-                    if !permanent {
+                    if save_as_default && !permanent {
                         inv.write_file(&core.dir.invite_file())?;
                     }
                     Ok(inv)

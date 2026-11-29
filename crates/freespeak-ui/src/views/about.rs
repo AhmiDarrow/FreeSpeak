@@ -21,7 +21,7 @@ fn check_for_updates(fs: &Fs) {
     let dir = fs.with(|m| m.data_dir.clone());
     let f = fs.clone();
     let _ = app.background(
-        move || update::check_for_update(&dir, update::app_version()).map(|r| r.map(|r| r.tag)).map_err(|e| e.to_string()),
+        move || update::check_for_update(&dir, update::app_version()).map(|r| r.map(|r| r.release.tag)).map_err(|e| e.to_string()),
         move |res| {
             f.act(move |m| match res {
                 Ok(Some(tag)) => m.status = Some(tf!("Version {} is available (you have {}). Use Install update to apply it.", tag, update::app_version())),

@@ -974,7 +974,7 @@ fn advanced_rest(ui: &Ui, fs: &Fs) -> El {
         !f.with(|m| m.host_settings.screenshare_enabled)
     };
     let invites = s::section(ui, t("Invites, limits, retention"))
-        .child(host_slider(ui, fs, t("Max uses (0 = no new cap on existing invites)"), (0.0, 1000.0, 1.0), |hs| f64::from(hs.invite_max_uses), |hs, v| hs.invite_max_uses = v.round() as u32, |v| format!("{v:.0}")))
+        .child(host_slider(ui, fs, t("Max uses for new invite codes and expiring links (0 = unlimited)"), (0.0, 1000.0, 1.0), |hs| f64::from(hs.invite_max_uses), |hs, v| hs.invite_max_uses = v.round() as u32, |v| format!("{v:.0}")))
         .child(host_log_slider(ui, fs, t("Max members (0 = unlimited)"), (0.0, 1_000_000.0), |hs| hs.max_members, |hs, v| hs.max_members = v))
         .child(host_log_slider(
             ui,

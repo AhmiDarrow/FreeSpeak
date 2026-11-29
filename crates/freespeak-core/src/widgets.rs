@@ -79,8 +79,7 @@ impl Default for WidgetLimits {
     }
 }
 
-/// Most requests one call may make (`on_tick` is at most once a second; the
-/// UI and the host rate-limit what these turn into).
+/// Most requests a click may make. The UI and host rate-limit what these turn into.
 const MAX_REQUESTS: usize = 4;
 const MODULE: &str = "__widget";
 
@@ -223,16 +222,18 @@ impl ScriptWidget {
         Ok(std::mem::take(&mut *self.requests.lock().unwrap()))
     }
 
-    /// A published value it shows changed.
+    /// A published value it shows changed. Only clicks can return requests.
     pub fn data_changed(&mut self, ctx: &WidgetContext, key: &str) -> Result<Vec<Request>> {
         self.call("on_data", &[ctx.value(), Value::str(key)])?;
-        Ok(std::mem::take(&mut *self.requests.lock().unwrap()))
+        self.requests.lock().unwrap().clear();
+        Ok(Vec::new())
     }
 
-    /// At most once a second while shown.
+    /// At most once a second while shown. Only clicks can return requests.
     pub fn tick(&mut self, ctx: &WidgetContext) -> Result<Vec<Request>> {
         self.call("on_tick", &[ctx.value()])?;
-        Ok(std::mem::take(&mut *self.requests.lock().unwrap()))
+        self.requests.lock().unwrap().clear();
+        Ok(Vec::new())
     }
 }
 
@@ -419,6 +420,39 @@ return {
         assert_eq!(w.click(&ctx(), "refresh").unwrap(), vec![Request::Data("status.EU".into())]);
         assert_eq!(w.click(&ctx(), "wiki").unwrap(), vec![Request::OpenLink("https://example.com".into())]);
         assert!(w.click(&ctx(), "nothing").unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_widget_clicks_can_request_actions() {
+        const SOURCE: &str = r#"
+local n = 0
+local function update(ctx)
+  n = n + 1
+  ctx.open_room(3)
+  ctx.open_link("https://example.com")
+  ctx.react(1, "yes")
+  ctx.vote(1)
+end
+return {
+  view = function() return ui.text { tostring(n) } end,
+  on_data = update,
+  on_tick = update,
+  on_click = update,
+}
+"#;
+        let mut widget = ScriptWidget::load(SOURCE, WidgetLimits::default()).unwrap();
+        assert!(widget.tick(&ctx()).unwrap().is_empty());
+        assert!(widget.data_changed(&ctx(), "status").unwrap().is_empty());
+        assert!(matches!(widget.view(&ctx()).unwrap(), Element::Text { text, .. } if text == "2"));
+        assert_eq!(
+            widget.click(&ctx(), "button").unwrap(),
+            vec![
+                Request::OpenRoom(3),
+                Request::OpenLink("https://example.com".into()),
+                Request::React { item: 1, emoji: "yes".into() },
+                Request::Vote(vec![1]),
+            ],
+        );
     }
 
     #[test]

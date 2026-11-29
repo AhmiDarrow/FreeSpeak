@@ -217,8 +217,15 @@ pub fn with_themed_stage(ui: &Ui, fs: &Fs, stage: impl Fn() -> El + 'static) -> 
         let show_home = on.get();
         untrack(|| {
             holder.clear();
-            let view = if show_home { view(&u, &f) } else { stage() };
-            let _ = holder.clone().child(view.grow(1.0));
+            let body = if show_home {
+                w::column(&u).fill_width()
+                    .layout(|l| l.min_height = Length::Px(0.0))
+                    .child(crate::stage::trust_strip(&u, &f))
+                    .child(view(&u, &f).grow(1.0))
+            } else {
+                stage()
+            };
+            let _ = holder.clone().child(body.grow(1.0));
         });
     });
     w::column(ui).fill_width()
@@ -2022,15 +2029,19 @@ pub(crate) fn element_el(ui: &Ui, e: &Element, on: &OnPress) -> El {
     }
 }
 
-thread_local! {
-    /// Running custom widgets by block, with the source each runs, the memory it may use and
-    /// when it was last drawn: they keep their state while Home is open, and start again when
-    /// their source changes.
-    static SCRIPTS: RefCell<HashMap<u64, Started>> = RefCell::new(HashMap::new());
+/// Running widgets belong to the session's Home. Block IDs are only unique within a hub.
+#[derive(Default)]
+pub(crate) struct ScriptCache {
+    widgets: HashMap<u64, Started>,
 }
 
-/// A running widget: its source, the widget, the memory it may use, when it was last drawn.
-type Started = (String, Running, usize, Cell<Instant>);
+struct Started {
+    source: String,
+    widget: Running,
+    memory: usize,
+    seen: Instant,
+    last_tick: u64,
+}
 
 /// Memory all running custom widgets may use between them, so a Home full of them cannot take the device's.
 const ALL_WIDGETS_MEMORY: usize = 128 << 20;
@@ -2046,27 +2057,26 @@ fn allot(running: impl Iterator<Item = usize>) -> Option<usize> {
     (m >= LEAST_WIDGET_MEMORY).then_some(m)
 }
 
-/// The running widget for `block` with `source`, started when new.
-fn running(block: u64, source: &str) -> Result<Running, String> {
-    let now = Instant::now();
-    let found = SCRIPTS.with(|s| {
-        s.borrow().get(&block).filter(|(src, ..)| src == source).map(|(_, w, _, seen)| {
-            seen.set(now);
-            w.clone()
-        })
-    });
-    if let Some(w) = found {
-        return Ok(w);
+impl ScriptCache {
+    /// Reuse the widget while its source matches, and tick at most once per clock step.
+    fn running(&mut self, block: u64, source: &str, tick: u64) -> Result<(Running, bool), String> {
+        let now = Instant::now();
+        self.widgets.retain(|_, entry| now.duration_since(entry.seen) < UNSEEN);
+        if let Some(entry) = self.widgets.get_mut(&block).filter(|entry| entry.source == source) {
+            entry.seen = now;
+            let due = tick > 0 && entry.last_tick != tick;
+            entry.last_tick = tick;
+            return Ok((entry.widget.clone(), due));
+        }
+        self.widgets.remove(&block);
+        let memory = allot(self.widgets.values().map(|entry| entry.memory))
+            .ok_or_else(|| t("this Home's custom widgets use all the memory they may").to_string())?;
+        let widget = ScriptWidget::load(source, WidgetLimits { memory, ..WidgetLimits::default() })
+            .map_err(|e| crate::lang::error(&e))?;
+        let widget = Rc::new(RefCell::new(widget));
+        self.widgets.insert(block, Started { source: source.to_owned(), widget: widget.clone(), memory, seen: now, last_tick: tick });
+        Ok((widget, tick > 0))
     }
-    let memory = SCRIPTS.with(|s| {
-        let mut s = s.borrow_mut();
-        s.retain(|b, (.., seen)| *b != block && now.duration_since(seen.get()) < UNSEEN);
-        allot(s.values().map(|(_, _, m, _)| *m))
-    });
-    let memory = memory.ok_or_else(|| t("this Home's custom widgets use all the memory they may").to_string())?;
-    let w = Rc::new(RefCell::new(ScriptWidget::load(source, WidgetLimits { memory, ..WidgetLimits::default() }).map_err(|e| crate::lang::error(&e))?));
-    SCRIPTS.with(|s| s.borrow_mut().insert(block, (source.to_owned(), w.clone(), memory, Cell::new(now))));
-    Ok(w)
 }
 
 /// A custom widget, run on this device in its sandbox: its view, its buttons, and its
@@ -2080,26 +2090,24 @@ fn script(ui: &Ui, fs: &Fs, b: &Block, l: &Live, tick: u64, redraw: Signal<u64>)
     let ctx = WidgetContext { settings: b.config.clone(), data: l.values.clone(), members: l.members, online: l.people.len() as u32, now: now_secs() };
     let block = b.id;
     let stopped = |ui: &Ui, why: String| {
-        let src = source.clone();
+        let fs = fs.clone();
         w::column(ui)
             .gap(unit)
             .child(w::text(ui, tf!("This widget stopped: {}", why)).variant("error"))
             .child(w::button(ui, t("Start again"), move || {
-                SCRIPTS.with(|s| s.borrow_mut().remove(&block));
-                let _ = running(block, &src);
+                fs.with(|m| home::read(m, |_, h| h.widgets.borrow_mut().widgets.remove(&block)));
                 redraw.update(|v| *v += 1);
             }))
     };
-    let widget = match running(block, source) {
-        Ok(w) => w,
-        Err(why) => return stopped(ui, why),
+    let running = fs.with(|m| home::read(m, |_, h| h.widgets.borrow_mut().running(block, source, tick)));
+    let (widget, due) = match running {
+        Some(Ok(running)) => running,
+        Some(Err(why)) => return stopped(ui, why),
+        None => return w::spacer(ui),
     };
-    let due = TICKED.with(|t| t.borrow_mut().insert(block, tick) != Some(tick));
-    if due && tick > 0 {
-        let ticked = widget.borrow_mut().tick(&ctx);
-        match ticked {
-            Ok(reqs) => later(fs, block, reqs),
-            Err(e) => return stopped(ui, crate::lang::error(&e)),
+    if due {
+        if let Err(e) = widget.borrow_mut().tick(&ctx) {
+            return stopped(ui, crate::lang::error(&e));
         }
     }
     let shown = widget.borrow_mut().view(&ctx);
@@ -2127,23 +2135,7 @@ fn script(ui: &Ui, fs: &Fs, b: &Block, l: &Live, tick: u64, redraw: Signal<u64>)
     }
 }
 
-thread_local! {
-    /// The clock each custom widget last ticked at.
-    static TICKED: RefCell<HashMap<u64, u64>> = RefCell::new(HashMap::new());
-}
-
-/// Carries out a widget's requests after this frame's drawing.
-fn later(fs: &Fs, block: u64, reqs: Vec<Request>) {
-    if reqs.is_empty() {
-        return;
-    }
-    if let Some(app) = fs.app() {
-        let f = fs.clone();
-        app.after(Duration::from_millis(1), move || requests(&f, block, reqs));
-    }
-}
-
-/// Carries out what a custom widget asked for.
+/// Carries out what a custom widget asked for in response to a button press.
 fn requests(fs: &Fs, block: u64, reqs: Vec<Request>) {
     for r in reqs {
         match r {
@@ -2160,6 +2152,23 @@ fn requests(fs: &Fs, block: u64, reqs: Vec<Request>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_widgets_keep_state_only_in_their_own_home() {
+        const SOURCE: &str = "local n = 0; return { on_click = function() n = n + 1 end, view = function() return ui.text { tostring(n) } end }";
+        let mut first_home = ScriptCache::default();
+        let mut second_home = ScriptCache::default();
+        let ctx = WidgetContext::default();
+        let (first, due) = first_home.running(1, SOURCE, 1).unwrap();
+        assert!(due);
+        first.borrow_mut().click(&ctx, "count").unwrap();
+        let (same, due) = first_home.running(1, SOURCE, 1).unwrap();
+        assert!(!due);
+        let (other, due) = second_home.running(1, SOURCE, 1).unwrap();
+        assert!(due);
+        assert!(matches!(same.borrow_mut().view(&ctx).unwrap(), Element::Text { text, .. } if text == "1"));
+        assert!(matches!(other.borrow_mut().view(&ctx).unwrap(), Element::Text { text, .. } if text == "0"));
+    }
 
     #[test]
     fn custom_widgets_share_one_memory_budget() {

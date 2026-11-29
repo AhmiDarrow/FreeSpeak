@@ -42,17 +42,21 @@ pub struct Older {
     pub whole: bool,
 }
 
+/// Message time and local insertion order, so equal timestamps sort together.
+type OrderKey = (u64, u64);
+
 /// What a record changed.
 enum Change {
     /// A message newer than every one held, at this key.
-    Newest(u64),
+    Newest(OrderKey),
     Other,
 }
 
 #[derive(Default)]
 struct Room {
-    msgs: BTreeMap<u64, Hit>,
-    keys: HashMap<MessageId, u64>,
+    msgs: BTreeMap<OrderKey, Hit>,
+    keys: HashMap<MessageId, OrderKey>,
+    next_order: u64,
 }
 
 /// A small reader over a record.
@@ -97,10 +101,9 @@ impl Room {
                     h.msg.text = text;
                     return Some(Change::Other);
                 }
-                let mut key = if ts > 0 { ts } else { at.saturating_mul(1000) };
-                while self.msgs.contains_key(&key) {
-                    key += 1;
-                }
+                let time = if ts > 0 { ts } else { at.saturating_mul(1000) };
+                let key = (time, self.next_order);
+                self.next_order += 1;
                 let newest = self.msgs.last_key_value().is_none_or(|(k, _)| *k < key);
                 let msg = ChatMessage { sender_leaf: author, pseudonym, text, room_id: room, ts, msg_id: id, ..Default::default() };
                 self.msgs.insert(key, Hit { msg, at, old: false });
@@ -133,7 +136,7 @@ impl Room {
 pub struct LocalSearch {
     /// None without a vault key: then nothing is written.
     store: Option<(ChatStore, [u8; 16])>,
-    index: SearchIndex,
+    index: SearchIndex<OrderKey>,
     rooms: HashMap<u32, Room>,
     /// The plaintext log of protocol 2, read when first searched.
     legacy_path: Option<PathBuf>,
@@ -227,7 +230,7 @@ impl LocalSearch {
         if !self.index.built(room as u64) {
             self.index.build(room as u64, r.msgs.iter().map(|(k, h)| (*k, h.msg.text.clone())));
         }
-        let (keys, _) = self.index.candidates(room as u64, query, 0, search::MAX_RESULTS);
+        let (keys, _) = self.index.candidates_before(room as u64, query, None, search::MAX_RESULTS);
         let mut out: Vec<Hit> = keys.iter().filter_map(|k| r.msgs.get(k)).filter(|h| search::matches(&h.msg.text, query)).cloned().collect();
         let remaining = search::MAX_RESULTS - out.len();
         if remaining > 0 {
@@ -333,6 +336,22 @@ mod tests {
 
     fn msg(id: u8, author: u32, ts: u64, text: &str) -> ChatMessage {
         ChatMessage { msg_id: [id; 16], sender_leaf: author, pseudonym: "ann".into(), ts, text: text.into(), room_id: 1, ..Default::default() }
+    }
+
+    #[test]
+    fn equal_timestamps_keep_distinct_messages_in_order() {
+        let mut local = LocalSearch::default();
+        local.put(&msg(1, 5, u64::MAX - 1, "map one"), 1);
+        local.put(&msg(2, 5, u64::MAX, "map two"), 2);
+        assert_eq!(local.search(1, "map").len(), 2);
+        // Equal timestamps after the search index exists also get distinct keys.
+        local.put(&msg(3, 5, u64::MAX, "map three"), 3);
+        local.put(&msg(4, 5, u64::MAX - 1, "map four"), 4);
+        let ids = |hits: Vec<Hit>| hits.iter().map(|h| h.msg.msg_id[0]).collect::<Vec<_>>();
+        assert_eq!(ids(local.search(1, "map")), vec![3, 2, 4, 1]);
+        assert_eq!(ids(local.matching(1, |_| true)), vec![3, 2, 4, 1]);
+        local.delete(1, [2; 16]);
+        assert_eq!(ids(local.search(1, "map")), vec![3, 4, 1]);
     }
 
     #[test]

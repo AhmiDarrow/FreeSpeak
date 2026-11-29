@@ -235,6 +235,14 @@ impl Default for HostSettings {
 }
 
 impl HostSettings {
+    /// The settings value zero means unlimited for new member invites.
+    pub fn member_invite_max_uses(&self) -> u32 {
+        match self.invite_max_uses {
+            0 => u32::MAX,
+            limit => limit,
+        }
+    }
+
     pub fn for_node(node: NodeKind) -> Self {
         Self {
             node,

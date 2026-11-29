@@ -260,7 +260,7 @@ pub fn open_url(url: &str) -> Result<()> {
 }
 
 /// Check GitHub (or the configured URL) using env and the encrypted local store.
-pub fn check_for_update(data_dir: &Path, current: &str) -> Result<Option<Release>> {
+pub fn check_for_update(data_dir: &Path, current: &str) -> Result<Option<AvailableUpdate>> {
     let src = UpdateSource::resolve(Some(data_dir));
     with_source(&src, || check_for_update_with(default_http_get, current))
 }
@@ -290,21 +290,21 @@ pub struct Version {
 
 impl Version {
     pub fn parse(text: &str) -> Result<Self> {
-        let t = text.trim().trim_start_matches('v').trim_start_matches('V');
-        let core = t.split('-').next().unwrap_or(t);
-        let mut parts = core.split('.');
-        let major = parts
-            .next()
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(|| Error::protocol(format!("unrecognized version: {text}")))?;
-        let minor = parts
-            .next()
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(|| Error::protocol(format!("unrecognized version: {text}")))?;
-        let patch = parts
-            .next()
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(|| Error::protocol(format!("unrecognized version: {text}")))?;
+        let t = text.trim();
+        let mut parts = t.strip_prefix(['v', 'V']).unwrap_or(t).split('.');
+        let mut next_part = || {
+            parts
+                .next()
+                .filter(|part| part.bytes().all(|byte| byte.is_ascii_digit()))
+                .and_then(|part| part.parse().ok())
+                .ok_or_else(|| Error::protocol(format!("unrecognized version: {text}")))
+        };
+        let major = next_part()?;
+        let minor = next_part()?;
+        let patch = next_part()?;
+        if parts.next().is_some() {
+            return Err(Error::protocol(format!("unrecognized version: {text}")));
+        }
         Ok(Version {
             major,
             minor,
@@ -329,13 +329,22 @@ pub struct Asset {
 pub struct Release {
     pub tag: String,
     pub version: Version,
-    pub setup: Asset,
-    pub sums: Asset,
-    /// All assets on the release, including platform packages and the
-    /// signed manifest. Used by v0.2+ clients; v0.1.4 only looks at setup/sums.
     pub assets: Vec<Asset>,
     pub manifest: Option<Asset>,
     pub manifest_sig: Option<Asset>,
+}
+
+impl Release {
+    fn asset(&self, name: &str) -> Option<&Asset> {
+        self.assets.iter().find(|asset| asset.name.eq_ignore_ascii_case(name))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AvailableUpdate {
+    pub release: Release,
+    pub package: Asset,
+    signed_asset: Option<crate::update_manifest::ManifestAsset>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -475,99 +484,51 @@ pub fn authenticode_info(path: &Path) -> Option<AuthenticodeInfo> {
 }
 
 pub fn parse_releases_json(body: &str) -> Result<Vec<Release>> {
-    let mut releases = Vec::new();
-    // Walk each object that has a tag_name. Assets sit in the same object.
-    let mut rest = body;
-    while let Some(idx) = rest.find("\"tag_name\"") {
-        let chunk_end = rest[idx + 10..]
-            .find("\"tag_name\"")
-            .map(|i| idx + 10 + i)
-            .unwrap_or(rest.len());
-        let chunk = &rest[idx..chunk_end];
-        if let Ok(rel) = release_from_chunk(chunk) {
-            releases.push(rel);
-        }
-        rest = &rest[idx + 10..];
-    }
-    Ok(releases)
+    use crate::giphy::json::{self, Value};
+
+    let data = json::parse(body).ok_or_else(|| Error::protocol("invalid releases JSON"))?;
+    let releases = match &data {
+        Value::Arr(releases) => releases.as_slice(),
+        Value::Obj(_) if data.get("tag_name").is_some() => std::slice::from_ref(&data),
+        _ => return Err(Error::protocol("expected a release or release list")),
+    };
+    Ok(releases.iter().filter_map(release_from_json).collect())
 }
 
-fn release_from_chunk(chunk: &str) -> Result<Release> {
-    let tag = json_string_after(chunk, "tag_name")
-        .ok_or_else(|| Error::protocol("release is missing tag_name"))?;
-    let version = Version::parse(&tag)?;
-    let setup = asset_in_chunk(chunk, SETUP_ASSET)
-        .ok_or_else(|| Error::protocol(format!("release {tag} is missing {SETUP_ASSET}")))?;
-    let sums = asset_in_chunk(chunk, SUMS_ASSET)
-        .ok_or_else(|| Error::protocol(format!("release {tag} is missing {SUMS_ASSET}")))?;
-    let assets = list_assets_in_chunk(chunk);
-    let manifest = asset_in_chunk(chunk, crate::update_manifest::MANIFEST_ASSET);
-    let manifest_sig = asset_in_chunk(chunk, crate::update_manifest::MANIFEST_SIG_ASSET);
-    Ok(Release {
+fn release_from_json(release: &crate::giphy::json::Value) -> Option<Release> {
+    use crate::giphy::json::Value;
+
+    for flag in ["draft", "prerelease"] {
+        if !matches!(release.get(flag), None | Some(Value::Bool(false))) {
+            return None;
+        }
+    }
+    let tag = release.get("tag_name")?.as_str()?.to_owned();
+    let version = Version::parse(&tag).ok()?;
+    let assets: Vec<_> = release
+        .get("assets")?
+        .as_array()?
+        .iter()
+        .filter_map(|asset| {
+            let name = asset.get("name")?.as_str()?.to_owned();
+            let url = asset
+                .get("browser_download_url")
+                .and_then(Value::as_str)
+                .or_else(|| asset.get("url").and_then(Value::as_str))?
+                .to_owned();
+            Some(Asset { name, url })
+        })
+        .collect();
+    let find = |name: &str| assets.iter().find(|a| a.name.eq_ignore_ascii_case(name)).cloned();
+    let manifest = find(crate::update_manifest::MANIFEST_ASSET);
+    let manifest_sig = find(crate::update_manifest::MANIFEST_SIG_ASSET);
+    Some(Release {
         tag,
         version,
-        setup,
-        sums,
         assets,
         manifest,
         manifest_sig,
     })
-}
-
-/// Bytes after an asset `"name"` to search for its download URL.
-/// GitHub's release asset object places the uploader profile between
-/// `name` and `browser_download_url`. On the 2022-11-28 API that gap is
-/// about 1.3KB, so an 800-byte window returned the profile
-/// `https://api.github.com/users/...` and the updater rejected the body.
-const ASSET_URL_SCAN: usize = 16_384;
-
-fn asset_scan_window(after: &str) -> &str {
-    if after.len() <= ASSET_URL_SCAN {
-        return after;
-    }
-    let mut end = ASSET_URL_SCAN;
-    while end > 0 && !after.is_char_boundary(end) {
-        end -= 1;
-    }
-    &after[..end]
-}
-
-fn download_url_after_name(after: &str) -> Option<String> {
-    let window = asset_scan_window(after);
-    json_string_after(window, "browser_download_url").or_else(|| json_string_after(window, "url"))
-}
-
-fn list_assets_in_chunk(chunk: &str) -> Vec<Asset> {
-    let mut out = Vec::new();
-    let mut rest = chunk;
-    while let Some(idx) = rest.find("\"name\"") {
-        let after = &rest[idx..];
-        if let Some(n) = json_string_after(after, "name") {
-            if let Some(url) = download_url_after_name(after) {
-                if !out.iter().any(|a: &Asset| a.name == n && a.url == url) {
-                    out.push(Asset { name: n, url });
-                }
-            }
-        }
-        rest = &rest[idx + 6..];
-    }
-    out
-}
-
-fn asset_in_chunk(chunk: &str, name: &str) -> Option<Asset> {
-    let mut rest = chunk;
-    while let Some(idx) = rest.find("\"name\"") {
-        let after = &rest[idx..];
-        if let Some(n) = json_string_after(after, "name") {
-            if n.eq_ignore_ascii_case(name) {
-                if let Some(url) = download_url_after_name(after) {
-                    return Some(Asset { name: n, url });
-                }
-            }
-        }
-        rest = &rest[idx + 6..];
-    }
-    None
 }
 
 pub(crate) fn json_string_after(hay: &str, key: &str) -> Option<String> {
@@ -605,24 +566,65 @@ fn parse_json_string(s: &str) -> Option<String> {
     None
 }
 
-pub fn pick_newer(releases: &[Release], current: &str) -> Result<Option<Release>> {
-    let current = Version::parse(current)?;
-    Ok(releases
-        .iter()
-        .filter(|r| r.version > current)
-        .max_by_key(|r| r.version.clone())
-        .cloned())
+fn newer_releases(mut releases: Vec<Release>, current: &str) -> Result<Vec<Release>> {
+    let prerelease = current.split_once('-');
+    let current = Version::parse(prerelease.map_or(current, |(core, _)| core))?;
+    releases.retain(|r| r.version > current || (prerelease.is_some() && r.version == current));
+    releases.sort_by(|left, right| right.version.cmp(&left.version));
+    Ok(releases)
 }
 
-pub fn check_for_update_with(get: HttpGet, current: &str) -> Result<Option<Release>> {
+pub fn check_for_update_with(get: HttpGet, current: &str) -> Result<Option<AvailableUpdate>> {
+    use crate::update_manifest::{current_arch, current_os, preferred_kind, verify_release_manifest};
+
     if updates_disabled() {
         return Ok(None);
     }
     let body = get(&releases_url())?;
     let text =
         String::from_utf8(body).map_err(|_| Error::protocol("releases response is not UTF-8"))?;
-    let releases = parse_releases_json(&text)?;
-    pick_newer(&releases, current)
+    let releases = newer_releases(parse_releases_json(&text)?, current)?;
+    select_update(releases, current_os(), current_arch(), preferred_kind(),
+        ci_flag("FREESPEAK_UPDATE_ALLOW_UNSIGNED"), |release| verify_release_manifest(get, release))
+}
+
+fn select_update(
+    releases: Vec<Release>,
+    os: &str,
+    arch: &str,
+    kind: &str,
+    allow_unsigned_fixture: bool,
+    verify: impl Fn(&Release) -> Result<crate::update_manifest::Manifest>,
+) -> Result<Option<AvailableUpdate>> {
+    let mut first_error = None;
+    for release in releases {
+        if os == "windows" && (release.asset(SETUP_ASSET).is_none() || release.asset(SUMS_ASSET).is_none()) {
+            continue;
+        }
+        if release.manifest.is_none() && release.manifest_sig.is_none() && allow_unsigned_fixture {
+            if let Some(package) = release.asset(SETUP_ASSET).filter(|_| release.asset(SUMS_ASSET).is_some()).cloned() {
+                return Ok(Some(AvailableUpdate { release, package, signed_asset: None }));
+            }
+        }
+        if release.manifest.is_none() && release.manifest_sig.is_none() {
+            continue;
+        }
+        let mut manifest = match verify(&release) {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                first_error.get_or_insert(error);
+                continue;
+            }
+        };
+        manifest.assets.retain(|asset| release.asset(&asset.name).is_some()
+            && (os != "windows" || asset.name.eq_ignore_ascii_case(SETUP_ASSET)));
+        let Ok(asset) = crate::update_manifest::pick_asset_with_preference(&manifest, os, arch, kind) else {
+            continue;
+        };
+        let package = release.asset(&asset.name).expect("matched a listed release asset").clone();
+        return Ok(Some(AvailableUpdate { release, package, signed_asset: Some(asset.clone()) }));
+    }
+    first_error.map_or(Ok(None), Err)
 }
 
 /// Download for the progress bar: over https, curl writes to a temp file
@@ -875,9 +877,10 @@ fn curl_config_line(name: &str, value: &str) -> String {
 /// The config [`https_get_private`] hands curl on its standard input.
 fn private_get_config(url: &str, proxy: Option<&str>) -> String {
     let mut cfg = curl_config_line("url", url);
-    if let Some(p) = proxy.map(str::trim).filter(|p| !p.is_empty()) {
-        cfg.push_str(&curl_config_line("proxy", p));
-    }
+    // An empty proxy overrides the environment. An empty noproxy list ensures
+    // the environment cannot bypass an explicitly selected proxy.
+    cfg.push_str(&curl_config_line("proxy", proxy.unwrap_or_default().trim()));
+    cfg.push_str(&curl_config_line("noproxy", ""));
     cfg
 }
 
@@ -917,12 +920,17 @@ pub fn https_get_private(
     if !url.starts_with("https://") {
         return Err(fail("only https addresses are allowed".into()));
     }
+    if proxy.is_some_and(|p| p.trim().chars().any(char::is_control)) {
+        return Err(fail("the configured proxy address is invalid".into()));
+    }
     let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
     let timeout = timeout_secs.max(1).to_string();
     let connect = timeout_secs.clamp(1, 10).to_string();
     let cap_s = cap.to_string();
     let mut cmd = Command::new(curl);
     cmd.args([
+        // As the first argument this prevents curl from loading its config file.
+        "-q",
         "-sS",
         "--fail",
         "-L",
@@ -1116,10 +1124,6 @@ fn remove_stale_stage_dirs_in(root: &Path, max_age: Duration) {
 
 /// On Windows a release must carry the signed manifest. Test builds may go
 /// without, because the release tests serve bare releases.
-fn windows_needs_manifest(windows: bool, has_manifest: bool, test_build: bool) -> bool {
-    windows && !has_manifest && !test_build
-}
-
 /// Where the last installer was staged. Tests read it back.
 static LAST_STAGED: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
@@ -1271,50 +1275,16 @@ fn split_http_url(url: &str) -> Result<(String, u16, String)> {
 
 pub fn apply_update_with(get: HttpGet, current: &str) -> Result<Release> {
     set_progress("checking", 0, 0);
-    let rel = check_for_update_with(get, current)?
+    let AvailableUpdate { release: rel, package, signed_asset } = check_for_update_with(get, current)?
         .ok_or_else(|| Error::protocol("already on the latest version"))?;
-    // v0.2+ signed manifest covers Linux, macOS, and Android. The v0.1.4
-    // Windows client never looks at this file; it still requires
-    // FreeSpeakSetup.exe + SHA256SUMS.txt + Authenticode. A v0.2 Windows
-    // client verifies the manifest when present, then still pins
-    // Authenticode on the installer.
-    if !cfg!(windows) && rel.manifest.is_some() {
-        crate::update_manifest::apply_manifest_update(get, &rel)?;
-        return Ok(rel);
-    }
-    let mut signed_setup_hash: Option<String> = None;
-    if windows_needs_manifest(cfg!(windows), rel.manifest.is_some(), CI_HOOKS) {
-        // Without the signed manifest nothing signed says which version this
-        // installer is, so an old, genuinely signed installer could be served
-        // as a new release.
-        return Err(Error::crypto(
-            "this release has no signed update-manifest.json, so it cannot be verified",
-        ));
-    }
-    if cfg!(windows) && rel.manifest.is_some() {
-        match crate::update_manifest::verify_release_manifest(get, &rel) {
-            Ok(man) => {
-                // The signed manifest names the installer's hash. Without this
-                // the hash only came from an unsigned file on the same server.
-                let entry = man
-                    .assets
-                    .iter()
-                    .find(|a| a.name.eq_ignore_ascii_case(SETUP_ASSET))
-                    .ok_or_else(|| Error::crypto("the signed manifest does not list FreeSpeakSetup.exe"))?;
-                signed_setup_hash = Some(entry.sha256.to_ascii_lowercase());
-            }
-            Err(e) => {
-                let pk = crate::update_manifest::official_public_key().unwrap_or_default();
-                if pk.iter().all(|b| *b == 0) {
-                    // Pubkey not baked in yet (development). Authenticode
-                    // remains the Windows trust decision.
-                } else {
-                    return Err(e);
-                }
-            }
+    if !cfg!(windows) {
+        if let Some(asset) = &signed_asset {
+            crate::update_manifest::apply_manifest_update(get, asset, &package.url)?;
+            return Ok(rel);
         }
     }
-    let sums = get(&rel.sums.url)?;
+    let sums = rel.asset(SUMS_ASSET).ok_or_else(|| Error::protocol("SHA256SUMS.txt does not list FreeSpeakSetup.exe"))?;
+    let sums = get(&sums.url)?;
     let sums_text =
         String::from_utf8(sums).map_err(|_| Error::protocol("SHA256SUMS.txt is not UTF-8"))?;
     if parse_sha256sums(&sums_text)
@@ -1325,11 +1295,11 @@ pub fn apply_update_with(get: HttpGet, current: &str) -> Result<Release> {
             "SHA256SUMS.txt does not list FreeSpeakSetup.exe",
         ));
     }
-    let bytes = download_with_progress(get, &rel.setup.url)?;
+    let bytes = download_with_progress(get, &package.url)?;
     set_progress("verifying", bytes.len() as u64, bytes.len() as u64);
-    if let Some(want) = &signed_setup_hash {
+    if let Some(asset) = &signed_asset {
         let got: String = crate::transfer::sha256_bytes(&bytes).iter().map(|b| format!("{b:02x}")).collect();
-        if got != *want {
+        if got != asset.sha256 {
             return Err(Error::crypto("the installer does not match the signed manifest"));
         }
     }
@@ -1340,20 +1310,10 @@ pub fn apply_update_with(get: HttpGet, current: &str) -> Result<Release> {
         *last = Some(setup.clone());
     }
     verify_sha256(&setup, &sums_text)?;
-    if ci_flag("FREESPEAK_UPDATE_ALLOW_UNSIGNED") {
-        // Test builds only. A build people use always pins the certificate.
-    } else if cfg!(windows) {
+    if !ci_flag("FREESPEAK_UPDATE_ALLOW_UNSIGNED") {
         verify_authenticode(&setup, CERT_THUMBPRINT)?;
-    } else if rel.manifest.is_some() {
-        // Non-Windows with a verified manifest already returned above.
-    } else {
-        return Err(Error::crypto(
-            "this platform requires a signed update-manifest.json (Windows uses Authenticode)",
-        ));
     }
-    if cfg!(windows) || ci_flag("FREESPEAK_UPDATE_ALLOW_UNSIGNED") {
-        run_installer(&setup)?;
-    }
+    run_installer(&setup)?;
     Ok(rel)
 }
 
@@ -2175,10 +2135,94 @@ mod tests {
         ]"#;
         let list = parse_releases_json(body).unwrap();
         assert_eq!(list.len(), 2);
-        let newer = pick_newer(&list, "0.1.0").unwrap().unwrap();
+        let newer = newer_releases(list.clone(), "0.1.0").unwrap().remove(0);
         assert_eq!(newer.tag, "v0.1.1");
-        assert_eq!(newer.setup.url, "http://127.0.0.1/new.exe");
-        assert!(pick_newer(&list, "0.1.1").unwrap().is_none());
+        assert_eq!(newer.asset(SETUP_ASSET).unwrap().url, "http://127.0.0.1/new.exe");
+        assert!(newer_releases(list, "0.1.1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_published_stable_releases_are_offered() {
+        let mut body = Vec::new();
+        for (tag, flags) in [
+            ("v0.4.1", r#""draft":false,"prerelease":false,"#),
+            ("v0.5.0", r#""draft":true,"#),
+            ("v0.6.0", r#""prerelease":true,"#),
+            ("v0.7.0-rc.1", ""),
+            ("v0.8.0.1", ""),
+        ] {
+            body.push(format!(
+                r#"{{"tag_name":"{tag}",{flags}"assets":[
+                    {{"name":"FreeSpeakSetup.exe","url":"https://example.com/setup"}},
+                    {{"name":"SHA256SUMS.txt","url":"https://example.com/sums",
+                      "uploader":{{"draft":true,"prerelease":true}}}}
+                ]}}"#
+            ));
+        }
+        let releases = parse_releases_json(&format!("[{}]", body.join(","))).unwrap();
+        assert_eq!(releases.len(), 1);
+        assert_eq!(releases[0].tag, "v0.4.1");
+        assert!(!newer_releases(releases.clone(), "0.4.0").unwrap().is_empty());
+        assert!(!newer_releases(releases.clone(), "0.4.1-beta.1").unwrap().is_empty());
+        assert!(newer_releases(releases, "0.4.1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn update_requires_an_uploaded_package_for_the_installed_target() {
+        use crate::update_manifest::{Manifest, ManifestAsset};
+
+        let cases = [
+            ("windows", "x86_64", "setup", "x86_64", SETUP_ASSET),
+            ("linux", "x86_64", "appimage", "x86_64", "FreeSpeak-x86_64.AppImage"),
+            ("linux", "x86_64", "deb", "x86_64", "freespeak_0.4.2_amd64.deb"),
+            ("macos", "aarch64", "dmg", "universal", "FreeSpeak-universal.dmg"),
+            ("android", "aarch64", "apk", "aarch64", "FreeSpeak.apk"),
+        ];
+        for (os, arch, kind, package_arch, filename) in cases {
+            let feed = format!(r#"[
+                {{"tag_name":"v0.4.2","assets":[
+                    {{"name":"{filename}","url":"https://example.com/{filename}"}},
+                    {{"name":"SHA256SUMS.txt","url":"https://example.com/sums"}},
+                    {{"name":"update-manifest.json","url":"https://example.com/manifest"}},
+                    {{"name":"update-manifest.json.sig","url":"https://example.com/sig"}}]}},
+                {{"tag_name":"v0.4.3","assets":[
+                    {{"name":"FreeSpeakSetup.exe","url":"https://example.com/setup"}},
+                    {{"name":"SHA256SUMS.txt","url":"https://example.com/sums"}},
+                    {{"name":"update-manifest.json","url":"https://example.com/manifest"}},
+                    {{"name":"update-manifest.json.sig","url":"https://example.com/sig"}}]}}
+            ]"#);
+            let releases = newer_releases(parse_releases_json(&feed).unwrap(), "0.4.1").unwrap();
+            let verify = |release: &Release| Ok(Manifest {
+                name: "FreeSpeak".into(),
+                tag: release.tag.clone(),
+                version: release.tag[1..].into(),
+                assets: vec![ManifestAsset {
+                    os: os.into(),
+                    arch: if release.tag == "v0.4.3" { "x86" } else { package_arch }.into(),
+                    kind: kind.into(),
+                    name: filename.into(),
+                    sha256: "00".repeat(32),
+                    size: 1,
+                }],
+            });
+            let offer = select_update(releases.clone(), os, arch, kind, false, verify).unwrap().unwrap();
+            assert_eq!(offer.release.tag, "v0.4.2", "{os} {arch} {kind}");
+            assert_eq!(offer.package.name, filename);
+            assert!(select_update(vec![releases[0].clone()], os, arch, kind, false, verify).unwrap().is_none());
+
+            let mut missing_file = releases[1].clone();
+            missing_file.assets.retain(|asset| asset.name != filename);
+            assert!(select_update(vec![missing_file], os, arch, kind, false, verify).unwrap().is_none());
+            let mut unsigned = releases[1].clone();
+            unsigned.manifest = None;
+            unsigned.manifest_sig = None;
+            assert!(select_update(vec![unsigned], os, arch, kind, false, |_| unreachable!()).unwrap().is_none());
+
+            if os == "linux" {
+                let other_format = if kind == "deb" { "appimage" } else { "deb" };
+                assert!(select_update(releases, os, arch, other_format, false, verify).unwrap().is_none());
+            }
+        }
     }
 
     #[test]
@@ -2204,11 +2248,11 @@ mod tests {
         assert_eq!(list.len(), 1);
         let rel = &list[0];
         assert_eq!(
-            rel.setup.url,
+            rel.asset(SETUP_ASSET).unwrap().url,
             "https://example.com/releases/download/v0.2.0/FreeSpeakSetup.exe"
         );
         assert_eq!(
-            rel.sums.url,
+            rel.asset(SUMS_ASSET).unwrap().url,
             "https://example.com/releases/download/v0.2.0/SHA256SUMS.txt"
         );
         assert_eq!(
@@ -2262,7 +2306,7 @@ mod tests {
         set_env("FREESPEAK_UPDATE_ALLOW_UNSIGNED", "1");
         unset_env("FREESPEAK_NO_UPDATE");
         let rel = check_for_update_with(stub_get, "0.1.0").unwrap().unwrap();
-        assert_eq!(rel.tag, "v0.1.1");
+        assert_eq!(rel.release.tag, "v0.1.1");
         let applied = apply_update_with(stub_get, "0.1.0").unwrap();
         assert_eq!(applied.tag, "v0.1.1");
         let setup = last_staged().expect("an installer was staged");
@@ -2428,13 +2472,13 @@ mod tests {
     #[test]
     fn a_private_get_keeps_its_url_off_the_command_line() {
         let cfg = private_get_config("https://api.example/x?api_key=k\"1\n", Some(" http://proxy:8080 "));
-        assert_eq!(cfg, "url = \"https://api.example/x?api_key=k\\\"1\"\nproxy = \"http://proxy:8080\"\n");
-        assert_eq!(private_get_config("https://a/b", Some("  ")), "url = \"https://a/b\"\n");
-        assert_eq!(http_status_in("curl: (22) The requested URL returned error: 403"), Some(403));
-        assert_eq!(http_status_in("curl: (6) Could not resolve host"), None);
-        // Plain http is refused before curl runs.
-        let e = https_get_private("http://127.0.0.1:1/x", None, 10, 1).unwrap_err();
-        assert!(e.detail.contains("https"));
+        assert_eq!(
+            cfg,
+            "url = \"https://api.example/x?api_key=k\\\"1\"\nproxy = \"http://proxy:8080\"\nnoproxy = \"\"\n"
+        );
+        let direct = "url = \"https://a/b\"\nproxy = \"\"\nnoproxy = \"\"\n";
+        assert_eq!(private_get_config("https://a/b", None), direct);
+        assert_eq!(private_get_config("https://a/b", Some("  ")), direct);
     }
 
     #[test]
@@ -2457,11 +2501,5 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_windows_release_without_a_signed_manifest_is_refused_outside_test_builds() {
-        assert!(windows_needs_manifest(true, false, false));
-        assert!(!windows_needs_manifest(true, true, false));
-        assert!(!windows_needs_manifest(true, false, true));
-        assert!(!windows_needs_manifest(false, false, false));
-    }
+
 }

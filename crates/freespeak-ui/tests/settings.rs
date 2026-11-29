@@ -381,12 +381,30 @@ fn appearance_saves_the_skin_the_scale_and_the_editor_writes_a_skin_file() {
     assert!(file.is_file(), "{skin_id}");
     assert!(fs.with(|m| m.status.clone()).is_some_and(|s| s.starts_with("Skin saved")));
     assert!(app.find(Role::Radio, &fs.with(|m| m.skin.name.clone())).is_some(), "{:?}", names(&app));
-    // And imported from a file.
-    let other = tmp.0.join("other.fskin");
-    std::fs::copy(&file, &other).expect("copy");
+    assert_ne!(skin_id, "light", "an editor save needs its own ID");
+    let reopened = Model::new(launch(&tmp.0));
+    assert_eq!(reopened.skin.color("bg", freespeak_core::skins::Color::rgb(0, 0, 0)).to_hex(), "#102030");
+
+    // An imported skin and its assets outlive the source files.
+    let source = Temp::new("skin-source");
+    let other = source.0.join("other.fskin");
+    let mut skin = freespeak_core::skins::load_file(&file).expect("saved skin");
+    skin.asset_names.insert("background".to_owned(), "bg.png".to_owned());
+    freespeak_core::skins::save_file(&other, &skin).expect("source skin");
+    std::fs::write(source.0.join("bg.png"), b"first image").expect("source asset");
     fs.act(|m| m.import_skin(&other));
     assert_eq!(saved(&tmp).skin, "other");
     assert_eq!(fs.with(|m| m.status.clone()).as_deref(), Some("Skin imported."));
+
+    std::fs::write(source.0.join("bg.png"), b"second image").expect("different source asset");
+    fs.act(|m| m.import_skin(&other));
+    assert_eq!(saved(&tmp).skin, "other-2");
+    drop(source);
+    let reopened = Model::new(launch(&tmp.0));
+    assert_eq!(reopened.skin.assets["background"], b"second image");
+    assert!(reopened.skin_watcher.is_some());
+    let previous = freespeak_core::skins::resolve(&DataDir::new(tmp.0.clone()).skins(), "other").expect("first import");
+    assert_eq!(previous.assets["background"], b"first image");
 }
 
 #[test]
@@ -509,7 +527,7 @@ fn host_edits_go_to_the_spaces_host_settings_file() {
     flip(&mut app, "Allow screen sharing");
     flip(&mut app, "Log connections");
     assert!(app.press(Role::Tab, "Requested"));
-    step_up(&mut app, "Max uses (0 = no new cap on existing invites)");
+    step_up(&mut app, "Max uses for new invite codes and expiring links (0 = unlimited)");
     step_up(&mut app, "Most people connected at once");
     let h = saved_host(&tmp);
     assert!(!h.screenshare_enabled);

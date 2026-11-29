@@ -32,6 +32,7 @@ pub struct HomeState {
     pub home: Option<Home>,
     /// Live data by block ([`VALUES_BLOCK`]: the values bots publish).
     pub data: HashMap<u64, BlockView>,
+    pub(crate) widgets: RefCell<crate::views::home_board::ScriptCache>,
     /// Bumped when Home itself changed.
     pub rev: u64,
     /// Bumped when a block's data changed, or an act was refused.
@@ -60,6 +61,7 @@ impl HomeState {
             token,
             home: None,
             data: HashMap::new(),
+            widgets: RefCell::default(),
             rev: 0,
             data_rev: 0,
             shown: !dm,

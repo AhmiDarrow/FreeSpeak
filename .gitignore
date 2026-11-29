@@ -11,6 +11,7 @@
 *.jks
 *.keystore
 *.key
+update-key.sk
 .env
 .env.*
 !.env.example

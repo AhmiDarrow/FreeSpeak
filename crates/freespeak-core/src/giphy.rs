@@ -421,7 +421,7 @@ pub fn clear_key(data_dir: &Path) -> Result<()> {
 /// A small JSON reader: enough for GIPHY's responses, with a depth limit
 /// and no recursion past it. Strings are UTF-8 with escapes and surrogate
 /// pairs decoded; numbers keep their text.
-mod json {
+pub(crate) mod json {
     use std::collections::BTreeMap;
 
     const MAX_DEPTH: usize = 32;
