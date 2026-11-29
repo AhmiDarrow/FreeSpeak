@@ -1,7 +1,6 @@
 # Themes: whole ways of presenting FreeSpeak
 
-Status: plan, to start once the RemedyUI port is merged (`remedyui` branch,
-`PORT-CHECKLIST.md`: 429 of 430 ticked; only the macOS check is open).
+See [Making a theme](../themes.md) for the current authoring guide.
 
 ## What a theme is
 
