@@ -64,8 +64,6 @@ jobs:
       - name: Build this version
         env:
           FREESPEAK_AUDIO: "null"
-          FREESPEAK_VERSION_OVERRIDE: "0.3.0"
-          FREESPEAK_VERSION: "0.3.0"
           FREESPEAK_ANDROID_ABIS: "x86_64,arm64-v8a"
         run: |
           mkdir -p dist/new
@@ -77,8 +75,6 @@ jobs:
       - name: Build the test variant for the emulator smoke
         env:
           FREESPEAK_AUDIO: "null"
-          FREESPEAK_VERSION_OVERRIDE: "0.3.0"
-          FREESPEAK_VERSION: "0.3.0"
           FREESPEAK_ANDROID_ABIS: "x86_64"
           FREESPEAK_CARGO_FEATURES: "ci-hooks"
         run: |

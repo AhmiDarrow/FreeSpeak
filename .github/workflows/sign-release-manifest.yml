@@ -9,7 +9,6 @@ on:
       tag:
         description: Release tag
         required: true
-        default: v0.3.0
         type: string
 
 permissions:
@@ -59,7 +58,7 @@ jobs:
           tag="$INPUT_TAG"
           case "$tag" in
             v[0-9]*) ;;
-            *) echo "tag must look like v0.2.0"; exit 1 ;;
+            *) echo "tag must start with v followed by the release version"; exit 1 ;;
           esac
           mkdir -p dist
           gh release download "$tag" -R "${{ github.repository }}" -D dist \

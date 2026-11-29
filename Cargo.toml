@@ -26,19 +26,18 @@ repository = "https://github.com/AhmiDarrow/FreeSpeak"
 authors = ["Ahmi Darrow"]
 
 [workspace.dependencies]
-# The workspace's own crates. The version keeps cargo deny from counting
-# them as wildcard dependencies.
-freespeak-proto = { path = "crates/freespeak-proto", version = "0.4.2" }
-freespeak-audio = { path = "crates/freespeak-audio", version = "0.4.2", default-features = false }
-freespeak-core = { path = "crates/freespeak-core", version = "0.4.2", default-features = false }
-freespeak-server = { path = "crates/freespeak-server", version = "0.4.2" }
-freespeak-bot = { path = "crates/freespeak-bot", version = "0.4.2" }
-freespeak-opus = { path = "crates/freespeak-opus", version = "0.4.2" }
-freespeak-lua = { path = "crates/freespeak-lua", version = "0.4.2" }
-freespeak-hostbots = { path = "crates/freespeak-hostbots", version = "0.4.2" }
-freespeak-store = { path = "crates/freespeak-store", version = "0.4.2" }
-freespeak-art = { path = "crates/freespeak-art", version = "0.4.2" }
-freespeak-video = { path = "crates/freespeak-video", version = "0.4.2" }
+# Internal crates use path dependencies and inherit the workspace version.
+freespeak-proto = { path = "crates/freespeak-proto" }
+freespeak-audio = { path = "crates/freespeak-audio", default-features = false }
+freespeak-core = { path = "crates/freespeak-core", default-features = false }
+freespeak-server = { path = "crates/freespeak-server" }
+freespeak-bot = { path = "crates/freespeak-bot" }
+freespeak-opus = { path = "crates/freespeak-opus" }
+freespeak-lua = { path = "crates/freespeak-lua" }
+freespeak-hostbots = { path = "crates/freespeak-hostbots" }
+freespeak-store = { path = "crates/freespeak-store" }
+freespeak-art = { path = "crates/freespeak-art" }
+freespeak-video = { path = "crates/freespeak-video" }
 openmls = { version = "=0.9.2", default-features = false, features = ["openmls_rust_crypto"] }
 openmls_rust_crypto = "=0.6.0"
 openmls_basic_credential = "=0.6.0"

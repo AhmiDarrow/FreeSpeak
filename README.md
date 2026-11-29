@@ -8,11 +8,11 @@
 
 [![Powered by RemedyUI](https://img.shields.io/badge/Powered%20by-RemedyUI-22c7b8?style=for-the-badge)](https://github.com/AhmiDarrow/RemedyUI) [![License](https://img.shields.io/badge/License-AGPL--3.0--or--later-fdb85b?style=for-the-badge)](LICENSE) [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-f06a52?style=for-the-badge&logo=rust)](Cargo.toml)
 
-[**Download 0.4.2**](https://github.com/AhmiDarrow/FreeSpeak/releases/tag/v0.4.2) · [Theme gallery](docs/theme-gallery.md) · [Get started](#get-started) · [Documentation](#documentation)
+[**Download FreeSpeak**](https://github.com/AhmiDarrow/FreeSpeak/releases/latest) · [Theme gallery](docs/theme-gallery.md) · [Get started](#get-started) · [Documentation](#documentation)
 
 </div>
 
-![FreeSpeak in the Traditional theme with voice rooms and chat](docs/screenshots/0.4.0/themes/traditional.webp)
+![FreeSpeak in the Traditional theme with voice rooms and chat](docs/screenshots/showcase/themes/traditional.webp)
 
 ## Run a hub on your own machine
 
@@ -28,11 +28,11 @@ Create a hub, invite your group, and start talking. FreeSpeak makes device keys 
 
 | Treehouse | Tabletop |
 | --- | --- |
-| [![Treehouse theme](docs/screenshots/0.4.0/themes/treehouse.webp)](docs/screenshots/0.4.0/themes/treehouse.webp) | [![Tabletop theme](docs/screenshots/0.4.0/themes/tabletop.webp)](docs/screenshots/0.4.0/themes/tabletop.webp) |
+| [![Treehouse theme](docs/screenshots/showcase/themes/treehouse.webp)](docs/screenshots/showcase/themes/treehouse.webp) | [![Tabletop theme](docs/screenshots/showcase/themes/tabletop.webp)](docs/screenshots/showcase/themes/tabletop.webp) |
 
 | Terrarium | Constellation |
 | --- | --- |
-| [![Terrarium theme](docs/screenshots/0.4.0/themes/terrarium.webp)](docs/screenshots/0.4.0/themes/terrarium.webp) | [![Constellation theme](docs/screenshots/0.4.0/themes/constellation.webp)](docs/screenshots/0.4.0/themes/constellation.webp) |
+| [![Terrarium theme](docs/screenshots/showcase/themes/terrarium.webp)](docs/screenshots/showcase/themes/terrarium.webp) | [![Constellation theme](docs/screenshots/showcase/themes/constellation.webp)](docs/screenshots/showcase/themes/constellation.webp) |
 
 [See all thirteen themes](docs/theme-gallery.md).
 
@@ -40,15 +40,15 @@ Create a hub, invite your group, and start talking. FreeSpeak makes device keys 
 
 | Widget library | Hub Home |
 | --- | --- |
-| ![The RemedyLua library with previews and filters](docs/screenshots/0.4.0/widget-library.webp) | ![A populated Home board with configurable RemedyLua widgets](docs/screenshots/0.4.0/widget-board.webp) |
+| ![The RemedyLua library with previews and filters](docs/screenshots/showcase/widget-library.webp) | ![A populated Home board with configurable RemedyLua widgets](docs/screenshots/showcase/widget-board.webp) |
 
-[See the widget configuration panel](docs/screenshots/0.4.0/widget-configuration.webp).
+[See the widget configuration panel](docs/screenshots/showcase/widget-configuration.webp).
 
 **Bots** join your hub as members with the scopes you grant them. Build welcome bots, polls, moderation tools, and more with Rust, Python, or JavaScript. [Read the bot API](docs/bot-api.md).
 
 | Screen sharing | Chat and original emoji |
 | --- | --- |
-| ![Watching a shared display in FreeSpeak](docs/screenshots/screen-share.png) | ![The emoji picker beside a chat in FreeSpeak](docs/screenshots/0.4.0/chat-and-emoji.webp) |
+| ![Watching a shared display in FreeSpeak](docs/screenshots/screen-share.png) | ![The emoji picker beside a chat in FreeSpeak](docs/screenshots/showcase/chat-and-emoji.webp) |
 
 ## Privacy and security
 
@@ -58,7 +58,7 @@ FreeSpeak has had an internal review and still awaits an independent audit.
 
 ## Get started
 
-Get a signed installer from [FreeSpeak 0.4.2](https://github.com/AhmiDarrow/FreeSpeak/releases/tag/v0.4.2). You can also build from source below.
+Get a signed installer from [the latest FreeSpeak release](https://github.com/AhmiDarrow/FreeSpeak/releases/latest). You can also build from source below.
 
 | Platform | Package format |
 | --- | --- |

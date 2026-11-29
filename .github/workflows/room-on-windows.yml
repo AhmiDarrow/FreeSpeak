@@ -55,8 +55,6 @@ jobs:
           gradle-version: "8.10.2"
       - name: Build x86_64 APK
         env:
-          FREESPEAK_VERSION_OVERRIDE: "0.3.0"
-          FREESPEAK_VERSION: "0.3.0"
           FREESPEAK_ANDROID_ABIS: "x86_64"
           # This APK is only for the room test, which drives it with intent extras.
           FREESPEAK_CARGO_FEATURES: "ci-hooks"

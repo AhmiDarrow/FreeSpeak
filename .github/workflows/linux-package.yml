@@ -90,21 +90,20 @@ jobs:
       - name: Build this version
         env:
           FREESPEAK_AUDIO: "null"
-          FREESPEAK_VERSION_OVERRIDE: "0.3.0"
         run: |
           cargo build --locked --offline --release -p freespeak-cli
           mkdir -p dist/new
-          FREESPEAK_VERSION=0.3.0 pack/linux/build.sh target/release/freespeak dist/new
+          pack/linux/build.sh target/release/freespeak dist/new
           cp target/release/freespeak dist/new/freespeak
 
       - name: Sign the test manifest with a key made for this run
         run: |
           mkdir -p dist/e2e
-          python3 pack/write-update-manifest.py dist/e2e/update-manifest.json 0.3.0 v0.3.0 \
+          python3 pack/write-update-manifest.py dist/e2e/update-manifest.json "$FREESPEAK_VERSION" "v$FREESPEAK_VERSION" \
             linux x86_64 appimage dist/new/FreeSpeak-x86_64.AppImage \
-            linux x86_64 deb dist/new/freespeak_0.3.0_amd64.deb
+            linux x86_64 deb "dist/new/freespeak_${FREESPEAK_VERSION}_amd64.deb"
           pack/ci-sign-test-manifest.sh dist/new/freespeak dist/e2e/update-manifest.json
-          (cd dist/new && sha256sum FreeSpeak-x86_64.AppImage freespeak_0.3.0_amd64.deb > SHA256SUMS.txt)
+          (cd dist/new && sha256sum FreeSpeak-x86_64.AppImage "freespeak_${FREESPEAK_VERSION}_amd64.deb" > SHA256SUMS.txt)
 
       - name: Install-check and smoke (.deb + AppImage)
         env:
@@ -120,7 +119,7 @@ jobs:
             dist/new/FreeSpeak-x86_64.AppImage \
             dist/e2e/update-manifest.json \
             dist/e2e/update-manifest.json.sig \
-            0.3.0
+            "$FREESPEAK_VERSION"
 
       - name: Upload Linux packages
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

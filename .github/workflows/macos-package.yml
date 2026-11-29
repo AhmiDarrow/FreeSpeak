@@ -37,6 +37,12 @@ jobs:
           toolchain: stable
           targets: aarch64-apple-darwin, x86_64-apple-darwin
 
+      - name: Read package version
+        run: |
+          ver=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+          test -n "$ver"
+          echo "FREESPEAK_VERSION=$ver" >> "$GITHUB_ENV"
+
       # The old app of the update test is a test build that trusts a key made
       # for this run; the real update key never enters this job.
       - name: Build baseline 0.1.4 (for update E2E)
@@ -52,8 +58,6 @@ jobs:
       - name: Build this version
         env:
           FREESPEAK_AUDIO: "null"
-          FREESPEAK_VERSION_OVERRIDE: "0.3.0"
-          FREESPEAK_VERSION: "0.3.0"
         run: |
           mkdir -p dist/new
           pack/macos/build.sh dist/new
@@ -73,7 +77,7 @@ jobs:
           esac
           echo "FREESPEAK_TEST_DMG=$DMG" >> "$GITHUB_ENV"
           mkdir -p dist/e2e
-          python3 pack/write-update-manifest.py dist/e2e/update-manifest.json 0.3.0 v0.3.0 \
+          python3 pack/write-update-manifest.py dist/e2e/update-manifest.json "$FREESPEAK_VERSION" "v$FREESPEAK_VERSION" \
             macos "$ARCH" dmg "$DMG"
           pack/ci-sign-test-manifest.sh dist/new/FreeSpeak.app/Contents/MacOS/freespeak dist/e2e/update-manifest.json
           (cd dist/new && shasum -a 256 FreeSpeak-*.dmg > SHA256SUMS.txt)
@@ -105,7 +109,7 @@ jobs:
             "$FREESPEAK_TEST_DMG" \
             dist/e2e/update-manifest.json \
             dist/e2e/update-manifest.json.sig \
-            0.3.0
+            "$FREESPEAK_VERSION"
 
       - name: Upload macOS packages
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

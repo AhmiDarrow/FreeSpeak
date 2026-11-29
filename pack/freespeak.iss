@@ -1,18 +1,18 @@
 #define MyAppName "FreeSpeak"
-#ifndef MyAppVersion
-  #define MyAppVersion "0.4.2"
-#endif
-#ifndef MyAppVersionInfo
-  #define MyAppVersionInfo "0.4.2"
-#endif
-; The folder the payload comes from. CI builds a second, test installer
-; (the update test's baseline) from another folder.
+#define MyAppExeName "FreeSpeak.exe"
+; CI can package a test baseline from a different payload directory.
 #ifndef PayloadDir
   #define PayloadDir "..\dist\FreeSpeak"
 #endif
+#define PayloadExe AddBackslash(AddBackslash(SourcePath) + PayloadDir) + MyAppExeName
+#ifndef MyAppVersion
+  #define MyAppVersion GetStringFileInfo(PayloadExe, "ProductVersion")
+#endif
+#ifndef MyAppVersionInfo
+  #define MyAppVersionInfo GetVersionNumbersString(PayloadExe)
+#endif
 #define MyAppPublisher "Ahmi Darrow"
 #define MyAppURL "https://github.com/AhmiDarrow/FreeSpeak"
-#define MyAppExeName "FreeSpeak.exe"
 
 [Setup]
 ; New AppId; do not reuse the Hearth GUID.
