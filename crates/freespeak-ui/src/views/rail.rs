@@ -82,10 +82,14 @@ pub fn rail(ui: &Ui, fs: &Fs) -> El {
         let unread = tile_.unread;
         let tip = if unread > 0 { tf!("{}, {} unread", name, unread) } else { name.clone() };
         let round = matches!(place, Place::Friend(_));
-        let letters = w::text(&u, crate::views::initials(&name)).variant("rail-letters");
+        let letters = match place {
+            Place::Space(id) => super::hub_icon::mark(&u, &fs6, id, &name, 36.0),
+            Place::Friend(_) => w::text(&u, crate::views::initials(&name)).variant("rail-letters"),
+        };
         let here_place = place.clone();
         
-        tile(&u, letters, move || tip.clone(), move || {
+        let place_menu = place.clone();
+        let el = tile(&u, letters, move || tip.clone(), move || {
             let id = match &here_place {
                 Place::Space(id) | Place::Friend(id) => *id,
             };
@@ -110,7 +114,20 @@ pub fn rail(ui: &Ui, fs: &Fs) -> El {
                     _ => {}
                 }
             });
-        })
+        });
+        if let Place::Space(id) = place_menu {
+            let f = fs6.clone();
+            let tile = w::context_menu(&el, move || super::home::hub_menu(&f, id));
+            let (f, ui) = (fs6.clone(), u.clone());
+            let more = remedy_ui::show(&u, move || current.get() == Some(id), move || {
+                let anchor = w::button(&ui, t("More"), || {}).variant("quiet");
+                let (button, ui, f) = (anchor.clone(), ui.clone(), f.clone());
+                anchor.on_click(move || { w::menu(&ui, &button, super::home::hub_menu(&f, id)); })
+            }).el();
+            w::column(&u).align(Align::Center).child(tile).child(more)
+        } else {
+            el
+        }
     });
     let line = w::divider(ui, false).width(unit * 9.0);
     let f_jump = fs.clone();
@@ -142,6 +159,22 @@ pub fn rail(ui: &Ui, fs: &Fs) -> El {
         screen.get();
         f_find.with(crate::model::Model::screen_kind) != 3
     });
+    let (screen, f_nodes) = (fs.revs.screen, fs.clone());
+    let detached = fs.nodes_detached;
+    let drawer = fs.rooms_open;
+    let nodes = tile(ui, w::icon(ui, w::Icon::External, 20.0),
+        move || if detached.get() { t("Dock node sidebar") } else { t("Pop out node sidebar") }.to_owned(),
+        move || detached.get(), false, None, move || {
+            drawer.set_if_changed(false);
+            detached.update(|v| *v = !*v);
+        });
+    let settings_rev = fs.revs.settings;
+    let nodes = crate::settings::hide_when(nodes, move || {
+        screen.get();
+        settings_rev.get();
+        !super::session::can_detach_nodes() || !f_nodes.with(|m| m.session_ref().is_some_and(|s| !s.is_dm)
+            && (detached.get() || crate::themes::current(m).id != crate::themes::TRADITIONAL))
+    });
     // A tile for each plugin panel.
     let panels = w::column(ui).gap(unit * 2.0).align(Align::Center);
     let (p2, u, f_pl, rev) = (panels.clone(), ui.clone(), fs.clone(), fs.revs.plugins);
@@ -166,7 +199,7 @@ pub fn rail(ui: &Ui, fs: &Fs) -> El {
             }
         });
     });
-    let foot = w::column(ui).gap(unit * 2.0).align(Align::Center).child(panels).child(find).child(help).child(settings);
+    let foot = w::column(ui).gap(unit * 2.0).align(Align::Center).child(panels).child(nodes).child(find).child(help).child(settings);
     w::column(ui)
         .width(60.0)
         .layout(|l| l.shrink = 0.0)

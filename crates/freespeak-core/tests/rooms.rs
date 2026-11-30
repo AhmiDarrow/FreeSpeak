@@ -80,6 +80,7 @@ fn rooms_sync_and_text_isolation() {
     });
     assert!(alice_state.room(GENERAL_TEXT_ROOM_ID).is_some());
     assert!(alice_state.room(GENERAL_VOICE_ROOM_ID).is_some());
+    assert!(alice_state.occupancy.is_empty(), "opening a hub must not seat anyone in voice");
 
     // Host creates a second text room; members see it.
     host.apply_room_op(RoomOp::Create {
@@ -191,7 +192,8 @@ fn voice_rooms_do_not_bleed() {
         })
     });
 
-    // talk_a stays in General voice; talk_b and listen move to Stage.
+    // Each device chooses its voice room.
+    talk_a.join_room(GENERAL_VOICE_ROOM_ID).expect("a joins General");
     talk_b.join_room(stage).expect("b joins stage");
     listen.join_room(stage).expect("listener joins stage");
     let b_leaf_join = talk_b.snapshot().unwrap().leaf;

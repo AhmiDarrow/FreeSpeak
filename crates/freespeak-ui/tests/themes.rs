@@ -105,6 +105,7 @@ fn check_theme(app: &mut TestApp, fs: &Fs, id: &str, size: &str) {
         assert!(has(app, part), "{what}: a control named like {part:?}; names: {:?}", names(app));
     }
     assert!(message_box(app).is_some(), "{what}: a message box");
+    assert!(has(app, "chat panel options"), "{what}: chat placement controls");
     if share {
         let can_pick = freespeak_video::system_picker()
             || freespeak_video::list_gpus().expect("list graphics cards").iter().any(|g| !g.displays.is_empty());
@@ -134,7 +135,12 @@ fn check_theme(app: &mut TestApp, fs: &Fs, id: &str, size: &str) {
         settle(app, 4);
     }
 
-    // The microphone and Deafen do what they say.
+    // Voice is opt-in. Choose a node before checking its audio controls.
+    if let Some(voice) = rooms.iter().find(|r| r.voice) {
+        freespeak_ui::stage::join_voice(fs, voice.id);
+        settle(app, 5);
+        assert!(fs.with(|m| m.in_voice()), "{what}: the chosen voice node joined");
+    }
     let before = session(fs, |s| s.muted);
     assert!(press_named(app, "mic"), "{what}: press the microphone");
     settle(app, 2);
@@ -219,6 +225,8 @@ fn every_theme(size: &str) {
     }
     assert!(fs.with(|m| matches!(m.screen, Screen::Session(_))), "{size}: the hub started");
     settle(&mut app, 10);
+    assert!(session(&fs, |s| !s.voice_on && s.rooms.voice_room_of(s.own_leaf).is_none()));
+    assert!(has(&app, "not in voice"));
     let only = std::env::var("FREESPEAK_THEME").ok();
     for info in freespeak_ui::themes::all() {
         // Finished themes, or the one FREESPEAK_THEME names (a draft's author checking it).

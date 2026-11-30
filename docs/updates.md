@@ -35,8 +35,7 @@ Rust FFI (`extern "system"`), so pointers are the width of the process.
 - From a desktop terminal, run `freespeak --check-update` or `freespeak --apply-update`
   (`FreeSpeak.exe` on Windows).
 - To inspect a Windows installer, run `FreeSpeak.exe --verify-authenticode PATH`.
-- For a private or custom feed, open Settings → About → **Advanced** to configure its
-  URL and an optional GitHub token. Settings are encrypted on this device.
+- Shipping builds check the official FreeSpeak GitHub releases and offer **Install update** when a verified package is available for the device.
 
 Checks are skipped when `FREESPEAK_NO_UPDATE` is set to `1`, `true`, `yes`, or `on`.
 
@@ -44,8 +43,7 @@ Checks are skipped when `FREESPEAK_NO_UPDATE` is set to `1`, `true`, `yes`, or `
 
 | Variable | Purpose |
 | --- | --- |
-| `FREESPEAK_RELEASES_URL` | Override the GitHub Releases API URL (a local HTTP server in CI, or any source you host). |
-| `FREESPEAK_GITHUB_TOKEN` | Optional token so checks against the private GitHub repo can see Releases. |
+| `FREESPEAK_RELEASES_URL` | Fixture feed for builds compiled with `ci-hooks`. Shipping builds use the official GitHub repository. |
 | `FREESPEAK_NO_UPDATE` | Disable checks. |
 | `FREESPEAK_UPDATE_SKIP_OPEN` | Verify and stage the installer without launching it. |
 | `FREESPEAK_UPDATE_ALLOW_UNSIGNED` | Test helper: skip Authenticode after a SHA-256 match. Never set this in production. |

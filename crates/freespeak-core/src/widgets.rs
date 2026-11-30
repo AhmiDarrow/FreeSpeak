@@ -263,6 +263,10 @@ pub(crate) fn field(v: &Value) -> Option<ScriptField> {
 
 /// A Lua element table as an [`Element`].
 pub(crate) fn element(v: &Value, depth: usize) -> Result<Element> {
+    panel_element(v, depth, &|_| false)
+}
+
+pub(crate) fn panel_element(v: &Value, depth: usize, allowed: &dyn Fn(widget::NativeControl) -> bool) -> Result<Element> {
     if depth > widget::MAX_DEPTH {
         return Err(Error::protocol("a widget is nested too deeply"));
     }
@@ -286,11 +290,35 @@ pub(crate) fn element(v: &Value, depth: usize) -> Result<Element> {
         let Value::Table(pairs) = v else { return Ok(Vec::new()) };
         let mut kids: Vec<(i64, &Value)> = pairs.iter().filter_map(|(k, x)| k.as_i64().map(|i| (i, x))).collect();
         kids.sort_by_key(|(i, _)| *i);
-        kids.into_iter().filter(|(_, x)| matches!(x, Value::Table(_))).map(|(_, x)| element(x, depth + 1)).collect()
+        kids.into_iter().filter(|(_, x)| matches!(x, Value::Table(_))).map(|(_, x)| panel_element(x, depth + 1, allowed)).collect()
     };
     let colour = || s("colour").map(|c| widget::parse_colour(&c)).transpose().map(Option::unwrap_or_default);
     let gap = || s("gap").map(|g| widget::parse_gap(&g)).transpose().map(Option::unwrap_or_default);
     Ok(match kind {
+        "component" => {
+            let name = s("__control").unwrap_or_default();
+            let control = widget::NativeControl::parse(&name).ok_or_else(|| Error::protocol("unknown FreeSpeak component"))?;
+            if !allowed(control) { return Err(Error::protocol(format!("permission required for component {name}"))); }
+            let mut props = widget::ControlProps::new();
+            if let Value::Table(pairs) = v {
+                for (key, val) in pairs {
+                    let Some(key) = key.as_str() else { continue };
+                    if key.starts_with("__") { continue; }
+                    let value = match val {
+                        Value::Bool(b) => b.to_string(),
+                        Value::Str(s) => s.clone(),
+                        Value::Int(n) => n.to_string(),
+                        Value::Num(n) if n.is_finite() => n.to_string(),
+                        _ => return Err(Error::protocol("component properties must be text, numbers or switches")),
+                    };
+                    if key.len() > 48 || value.len() > widget::MAX_TEXT || props.len() >= 24 {
+                        return Err(Error::protocol("component properties are too large"));
+                    }
+                    props.insert(key.to_owned(), value);
+                }
+            }
+            Element::Native { kind: control, props, children: children()? }
+        }
         "column" => Element::Column { gap: gap()?, children: children()? },
         "row" => Element::Row { gap: gap()?, children: children()? },
         "grid" => Element::Grid { columns: s("columns").and_then(|c| c.parse().ok()).unwrap_or(2), children: children()? },

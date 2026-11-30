@@ -164,9 +164,10 @@ pub fn peers(w: &mut World, list: &[(&str, Option<u32>, Option<&str>)], text_roo
         });
     }
     let want = start + list.len();
-    let in_rooms = list.iter().filter(|p| p.1.is_some()).count();
     until(w, 30, move |m| match &m.screen {
-        Screen::Session(s) => s.members.len() >= want && s.members.iter().filter(|x| s.rooms.voice_room_of(x.leaf).is_some()).count() >= in_rooms,
+        Screen::Session(s) => s.members.len() >= want && list.iter().all(|(name, voice, _)| {
+            s.members.iter().any(|m| m.name == *name && voice.is_none_or(|id| s.rooms.voice_room_of(m.leaf) == Some(id)))
+        }),
         _ => false,
     });
 }

@@ -144,7 +144,9 @@ fn every_hub_of_one_host_shares_its_relay_for_chat_and_voice() {
         echo_cancellation: false,
         quality: VoiceQuality::good(),
     };
+    a.join_room(freespeak_core::rooms::GENERAL_VOICE_ROOM_ID).expect("join voice");
     a.start_voice(cfg.clone()).expect("host voice");
+    phone.join_room(freespeak_core::rooms::GENERAL_VOICE_ROOM_ID).expect("join voice");
     phone.start_voice(cfg).expect("phone voice");
     let mut phase = 0.0f64;
     let start = Instant::now();
@@ -363,7 +365,9 @@ fn a_host_reachable_only_through_a_relay_is_joined_and_heard() {
         echo_cancellation: false,
         quality: VoiceQuality::good(),
     };
+    alice.join_room(freespeak_core::rooms::GENERAL_VOICE_ROOM_ID).expect("join voice");
     alice.start_voice(cfg.clone()).expect("alice voice");
+    bob.join_room(freespeak_core::rooms::GENERAL_VOICE_ROOM_ID).expect("join voice");
     bob.start_voice(cfg).expect("bob voice");
     let mut phase = 0.0f64;
     let start = Instant::now();

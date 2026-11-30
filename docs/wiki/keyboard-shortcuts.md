@@ -9,7 +9,7 @@ These are the keys FreeSpeak understands. Most can be changed in Settings → Ge
 - **Ctrl and −**: make everything smaller.
 - **Ctrl and 0**: put the size back to 100%.
 - **Tab** and **Shift + Tab**: move between buttons and boxes.
-- **Hub** or **Enter**: press the button in focus.
+- **Space** or **Enter**: press the button in focus.
 
 - **Ctrl + K** (**Command + K** on macOS): open the quick switcher for hubs, friends, and nodes in the open hub. Enter opens the first match.
 - **Ctrl + Shift + K** (**Command + Shift + K** on macOS): open Catch up.
@@ -23,11 +23,19 @@ These are the keys FreeSpeak understands. Most can be changed in Settings → Ge
 - **Esc**: cancel an edit or a reply.
 - **/** at the start: show bot commands.
 
+## Text nodes
+
+- **Alt + Up** switches back to the previous text node.
+- **Alt + Down** opens the next unread text node.
+- **F6** focuses the message box.
+
+Open **Chat panel options → Text nodes** for the node picker, draft and unread indicators, and draft actions.
+
 ## Voice, while FreeSpeak is in front
 
 These work while you are in a voice node, the FreeSpeak window has focus, and you are not typing in a box.
 
-- **Hub**: push to talk (hold it). Only in push-to-talk mode. You can also hold the **Hold to talk** button.
+- **Space**: push to talk (hold it). Only in push-to-talk mode. You can also hold the **Hold to talk** button.
 - **M**: mute or unmute your microphone.
 - **D**: deafen or undeafen.
 
@@ -46,9 +54,9 @@ To change them, open Settings → General → **Keybinds**.
 1. Open Settings → General.
 2. Find **Background and gaming**.
 3. Make sure **Global hotkeys** is on.
-4. Type a key in **Push to talk (hold)**.
+4. Click **Push to talk (hold)**, press the shortcut or mouse button, then choose **Save**.
 
-Examples of keys you can type: `Ctrl+Shift+M`, `Mouse4` (a side mouse button), `F13`, or the backtick key (the one left of 1). Leave a box empty to turn that hotkey off. If FreeSpeak does not understand what you typed, it shows "not a key".
+The recorder accepts combinations such as **Ctrl+Shift+M**, function keys, and middle or side mouse buttons. Choose **Clear binding** and **Save** to turn a shortcut off.
 
 > Global hotkeys never steal a key from your game. The game still gets the key too.
 

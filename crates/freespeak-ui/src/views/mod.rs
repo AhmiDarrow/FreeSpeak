@@ -13,6 +13,7 @@ pub mod host;
 pub mod home;
 pub mod home_board;
 pub mod navigation;
+pub(crate) mod hub_icon;
 pub mod pair;
 pub mod path_prompt;
 pub mod picker;

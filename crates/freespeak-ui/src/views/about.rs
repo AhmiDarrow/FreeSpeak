@@ -18,15 +18,20 @@ use crate::tf;
 /// Looks for a newer version on a worker thread and says what it found in the bands.
 fn check_for_updates(fs: &Fs) {
     let Some(app) = fs.app() else { return };
+    let generation = fs.act(Model::invalidate_update_check);
     let dir = fs.with(|m| m.data_dir.clone());
     let f = fs.clone();
     let _ = app.background(
         move || update::check_for_update(&dir, update::app_version()).map(|r| r.map(|r| r.release.tag)).map_err(|e| e.to_string()),
         move |res| {
-            f.act(move |m| match res {
-                Ok(Some(tag)) => m.status = Some(tf!("Version {} is available (you have {}). Use Install update to apply it.", tag, update::app_version())),
-                Ok(None) => m.status = Some(tf!("FreeSpeak {} is up to date.", update::app_version())),
-                Err(e) => m.error = Some(tf!("update check failed: {}", crate::lang::error(&e))),
+            f.act(move |m| {
+                if generation != m.update_check_generation { return; }
+                m.update_available = matches!(&res, Ok(Some(_)));
+                match res {
+                    Ok(Some(tag)) => m.status = Some(tf!("Version {} is available (you have {}). Use Install update to apply it.", tag, update::app_version())),
+                    Ok(None) => m.status = Some(tf!("FreeSpeak {} is up to date.", update::app_version())),
+                    Err(e) => m.error = Some(tf!("update check failed: {}", crate::lang::error(&e))),
+                }
             });
         },
     );
@@ -53,7 +58,11 @@ fn install(ui: &Ui, fs: &Fs) -> El {
     let f1 = fs.clone();
     let button = {
         let (u, f) = (ui.clone(), f1);
-        s::when(ui, move || state.with(|s| s.is_none()), move || {
+        let availability = f.clone();
+        s::when(ui, move || {
+            rev.get();
+            state.with(|s| s.is_none()) && availability.with(|m| m.update_available)
+        }, move || {
             let f = f.clone();
             w::button(&u, t("Install update"), move || f.act(Model::start_update_job)).variant("quiet")
         })
@@ -63,92 +72,6 @@ fn install(ui: &Ui, fs: &Fs) -> El {
         s::when(ui, move || state.with(|s| s.is_some()), move || w::progress(&u, move || state.with(|s| s.as_ref().map(|s| s.0.clone())).unwrap_or_default(), frac).width(320.0))
     };
     holder.child(button).child(bar)
-}
-
-/// Where updates come from: a URL and a token, kept sealed on this device.
-fn source(ui: &Ui, fs: &Fs) -> El {
-    let unit = ui.theme().spacing.unit;
-    let stored = fs.with(|m| update::load_stored_source(&m.data_dir)).unwrap_or_default();
-    let url = w::text_input(ui, t("Update URL (optional)")).placeholder(t("https://… or leave blank for GitHub"));
-    url.set_value(&stored.releases_url.unwrap_or_default());
-    let token = std::cell::RefCell::new(None::<remedy_ui::TextField>);
-    let token = std::rc::Rc::new(token);
-    let make = |hint: &'static str, slot: std::rc::Rc<std::cell::RefCell<Option<remedy_ui::TextField>>>, u: Ui| {
-        move || {
-            let field = w::secret_input(&u, t("GitHub token (optional, repo scope)")).placeholder(hint);
-            *slot.borrow_mut() = Some(field.clone());
-            field.el()
-        }
-    };
-    let (rev, f0) = (fs.revs.settings, fs.clone());
-    let saved = Memo::new(move || {
-        rev.get();
-        f0.with(|m| m.update_token_saved)
-    });
-    let token_el = remedy_ui::show(
-        ui,
-        move || saved.get(),
-        make(t("Token saved on this device. Paste a new one to replace it."), token.clone(), ui.clone()),
-    )
-    .fallback(make(t("Paste a token so Check for updates can see private Releases"), token.clone(), ui.clone()))
-    .el();
-
-    let (f1, u1, t1) = (fs.clone(), url.clone(), token.clone());
-    let save = w::button(ui, t("Save"), move || {
-        let typed_url = u1.value().trim().to_owned();
-        let typed_token = t1.borrow().as_ref().map(|k| k.take_secret().expose().trim().to_owned()).unwrap_or_default();
-        f1.act(move |m| {
-            // A saved source that cannot be read now is not written over (its token would
-            // be lost); the reason shows instead.
-            let mut stored = match update::load_stored_source(&m.data_dir) {
-                Ok(s) => s,
-                Err(e) => {
-                    m.error = Some(tf!("could not save update source: {}", crate::lang::error(&e)));
-                    return;
-                }
-            };
-            stored.releases_url = if typed_url.is_empty() { None } else { Some(typed_url) };
-            let new_token = !typed_token.is_empty();
-            if new_token {
-                stored.github_token = Some(typed_token);
-            } else if !m.update_token_saved {
-                stored.github_token = None;
-            }
-            match update::save_stored_source(&m.data_dir, &stored) {
-                Ok(()) => {
-                    if new_token {
-                        m.update_token_saved = true;
-                    }
-                    m.status = Some(t("Update source saved on this device.").into());
-                }
-                Err(e) => m.error = Some(tf!("could not save update source: {}", crate::lang::error(&e))),
-            }
-        });
-    })
-    .variant("primary");
-    let (f2, u2, t2) = (fs.clone(), url.clone(), token);
-    let clear = w::button(ui, t("Clear saved source"), move || {
-        if let Some(k) = t2.borrow().as_ref() {
-            let _ = k.take_secret();
-        }
-        u2.set_value("");
-        f2.act(|m| match update::clear_stored_source(&m.data_dir) {
-            Ok(()) => {
-                m.update_token_saved = false;
-                m.status = Some(t("Cleared the saved update source.").into());
-            }
-            Err(e) => m.error = Some(crate::lang::error(&e)),
-        });
-    })
-    .variant("quiet");
-    w::card(ui)
-        .fill_width()
-        .gap(unit * 3.0)
-        .padding(remedy_ui::core::Insets::all(unit * 3.0))
-        .child(s::help(ui, t("Stored on this device only, encrypted with your local identity. Never compiled into the app.")))
-        .child(w::field(ui, t("Update URL (optional)"), url.el()))
-        .child(w::field(ui, t("GitHub token (optional, repo scope)"), token_el))
-        .child(w::wrap(ui).gap(unit * 2.0).child(save).child(clear))
 }
 
 /// The crypto choices FreeSpeak does not let anyone change.
@@ -200,8 +123,8 @@ pub fn tab(ui: &Ui, fs: &Fs, keep: Keep) -> El {
 
     let toggle = w::button(ui, move || if adv.get() { t("Hide Advanced").to_owned() } else { t("Advanced").to_owned() }, move || adv.update(|a| *a = !*a)).variant("quiet");
     let advanced = s::when(ui, move || adv.get(), {
-        let (u, f) = (ui.clone(), fs.clone());
-        move || w::column(&u).fill_width().gap(unit * 6.0).child(source(&u, &f)).child(crypto(&u))
+        let u = ui.clone();
+        move || crypto(&u)
     });
     w::column(ui)
         .fill_width()

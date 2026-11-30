@@ -39,6 +39,15 @@ pub fn default_rgba(fingerprint: &str) -> Vec<u8> {
 /// square, downscale to [`AVATAR_PX`], apply a circular alpha mask, and
 /// re-encode as a fresh PNG. This strips EXIF and other metadata.
 pub fn prepare_custom(src: &[u8]) -> Result<Vec<u8>> {
+    prepare_picture(src, true)
+}
+
+/// A hub icon fills its square rail tile. Decode with a bounded pixel budget.
+pub fn prepare_hub_icon(src: &[u8]) -> Result<Vec<u8>> {
+    prepare_picture(src, false)
+}
+
+fn prepare_picture(src: &[u8], circular: bool) -> Result<Vec<u8>> {
     if src.is_empty() {
         return Err(Error::protocol("avatar file is empty"));
     }
@@ -48,7 +57,7 @@ pub fn prepare_custom(src: &[u8]) -> Result<Vec<u8>> {
             src.len()
         )));
     }
-    let img = image::load_from_memory(src)
+    let img = crate::media::decode_checked(src, 4096, 16_000_000)
         .map_err(|e| Error::protocol(format!("could not decode avatar image: {e}")))?;
     let (w, h) = img.dimensions_safe();
     if w == 0 || h == 0 {
@@ -64,7 +73,7 @@ pub fn prepare_custom(src: &[u8]) -> Result<Vec<u8>> {
         image::imageops::FilterType::Triangle,
     );
     let mut rgba = resized.to_rgba8();
-    apply_circle(rgba.as_mut());
+    if circular { apply_circle(rgba.as_mut()); }
     let png = encode_png(rgba.as_raw(), AVATAR_PX, AVATAR_PX)?;
     if png.len() > MAX_PNG_BYTES {
         return Err(Error::protocol("re-encoded avatar is too large"));

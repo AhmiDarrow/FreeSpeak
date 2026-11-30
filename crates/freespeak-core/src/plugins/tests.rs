@@ -61,7 +61,7 @@ fn the_example_rolls_watches_and_draws_its_panel() {
     // The panel, and its buttons send into the open node.
     let view = p.view(5).unwrap().expect("a panel");
     assert!(format!("{view:?}").contains("Rolls so far: 1"));
-    let out = p.handle(&PluginEvent::Button { id: "d20".into(), room: Some(9) }, 6);
+    let out = p.handle(&PluginEvent::Button { id: "d20".into(), room: Some(9), fields: Default::default() }, 6);
     assert!(matches!(out.first(), Some(Out::Send { room: 9, text }) if text.starts_with("I rolled d20: ")), "{out:?}");
     assert!(format!("{:?}", p.view(7).unwrap()).contains("Rolls so far: 2"));
 }
@@ -245,13 +245,13 @@ fn plugins_run_on_their_own_thread() {
     };
     // Its panel is drawn as it starts.
     wait(&|n| matches!(n, Note::View { view: Some(_), .. }));
-    r.send(Cmd::Event(PluginEvent::Command { command: "roll".into(), args: vec!["d6".into()], room: 2 }));
+    r.send_in(Some([7; 16]), Cmd::Event(PluginEvent::Command { command: "roll".into(), args: vec!["d6".into()], room: 2 }));
     let n = wait(&|n| matches!(n, Note::Out { out: Out::Send { .. }, .. }));
-    assert!(matches!(n, Note::Out { plugin, out: Out::Send { room: 2, text } } if plugin == "dice-and-watchwords" && text.starts_with("I rolled d6: ")));
+    assert!(matches!(n, Note::Out { plugin, hub, out: Out::Send { room: 2, text } } if hub == Some([7; 16]) && plugin == "dice-and-watchwords" && text.starts_with("I rolled d6: ")));
     wait(&|n| matches!(n, Note::View { view: Some(v), .. } if format!("{v:?}").contains("Rolls so far: 1")));
     r.send(Cmd::Event(PluginEvent::Message { room: 2, author: "Kit".into(), text: "raid now".into(), mention: false }));
     wait(&|n| matches!(n, Note::Out { out: Out::Notify { .. }, .. }));
-    r.send(Cmd::Button { plugin: "dice-and-watchwords".into(), id: "2d6".into(), room: Some(5) });
+    r.send(Cmd::Button { plugin: "dice-and-watchwords".into(), id: "2d6".into(), room: Some(5), fields: Default::default() });
     wait(&|n| matches!(n, Note::Out { out: Out::Send { room: 5, .. }, .. }));
     // Its store was saved, and a plugin turned off is not run.
     wait(&|n| matches!(n, Note::View { view: Some(v), .. } if format!("{v:?}").contains("Rolls so far: 2")));
@@ -264,4 +264,24 @@ fn plugins_run_on_their_own_thread() {
     assert!(r.recv_timeout(Duration::from_millis(300)).is_none());
     drop(r);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn native_components_require_declared_and_approved_permissions() {
+    let body = "view = function() return ui.column { ui.component('voice_bar') } end";
+    let src = plugin(body, "'ui.voice', 'ui.share'", "");
+    assert!(load(&src, "ui.voice").view(0).is_err());
+    assert!(load(&plugin(body, "'ui.voice'", ""), "ui.voice ui.share").view(0).is_err());
+    assert!(load(&src, "ui.voice ui.share").view(0).is_ok());
+    for &(kind, name) in crate::widget::NativeControl::ALL {
+        let body = format!("view = function() return ui.component('{name}', {{ label = 'Panel' }}) end");
+        let perm = Permission::for_control(kind).key();
+        let src = plugin(&body, &format!("'{perm}', 'ui.share'"), "");
+        assert!(load(&src, "").view(0).is_err(), "{name}");
+        let Some(Element::Native { kind: got, props, .. }) = load(&src, &format!("{perm} ui.share")).view(0).unwrap() else { panic!("{name}") };
+        assert_eq!(got, kind);
+        assert_eq!(props.get("label").unwrap(), "Panel");
+    }
+    let unknown = plugin("view = function() return ui.component('script') end", "'ui.stage'", "");
+    assert!(load(&unknown, "ui.stage").view(0).is_err());
 }

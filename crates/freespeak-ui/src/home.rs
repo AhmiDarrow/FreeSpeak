@@ -98,9 +98,9 @@ fn with_state<T>(s: &SessionState, f: impl FnOnce(&mut HomeState) -> T) -> T {
     STATES.with(|all| {
         let mut all = all.borrow_mut();
         all.retain(|k, _| *k == key);
-        let h = all.entry(key).or_insert_with(|| HomeState::new(token, s.is_dm));
+        let h = all.entry(key).or_insert_with(|| HomeState::new(token, s.is_dm || s.compose.workspace.has_destination()));
         if h.token != token {
-            *h = HomeState::new(token, s.is_dm);
+            *h = HomeState::new(token, s.is_dm || s.compose.workspace.has_destination());
         }
         f(h)
     })
@@ -120,6 +120,10 @@ pub fn update<T>(m: &mut Model, f: impl FnOnce(&SessionState, &mut HomeState) ->
         Screen::Session(s) => Some(with_state(s, |h| f(s, h))),
         _ => None,
     }
+}
+
+pub fn is_shown(s: &SessionState) -> bool {
+    with_state(s, |h| h.shown)
 }
 
 /// Whether Home is on screen in this session.

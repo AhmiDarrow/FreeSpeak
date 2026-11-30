@@ -34,9 +34,8 @@ const OPUS_SIGNAL_VOICE: i32 = 3001;
 const OPUS_BANDWIDTH_FULLBAND: i32 = 1105;
 const OPUS_FRAMESIZE_20_MS: i32 = 5004;
 
-/// Target VBR bitrate for 48 kHz mono voice. 80 kbit/s is well above the
-/// default and leaves headroom for in-band FEC without sounding thin.
-pub const BITRATE_BPS: i32 = 80_000;
+/// Target VBR bitrate for full-band 48 kHz mono voice, including headroom for in-band FEC.
+pub const BITRATE_BPS: i32 = 96_000;
 
 #[repr(C)]
 struct OpusEncoder {

@@ -116,7 +116,7 @@ impl Default for VoiceConfig {
 }
 
 /// Send bitrate, FEC hint, and jitter depth. The default profile is tuned
-/// for a decent connection (80 kbit/s, 80 ms). Poor connection is opt-in.
+/// for a decent connection (96 kbit/s, 80 ms). Poor connection is opt-in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VoiceQuality {
     pub poor_connection: bool,
@@ -130,12 +130,12 @@ pub struct VoiceQuality {
 }
 
 impl VoiceQuality {
-    /// Good-network defaults: 80 kbit/s, modest FEC, and a playout delay
+    /// Good-network defaults: 96 kbit/s, modest FEC, and a playout delay
     /// that follows the measured jitter from one frame up.
     pub fn good() -> Self {
         Self {
             poor_connection: false,
-            bitrate_bps: 80_000,
+            bitrate_bps: freespeak_opus::BITRATE_BPS as u32,
             fec_loss_pct: 15,
             jitter_target_ms: jitter::DEFAULT_TARGET_MS,
             jitter_min_ms: jitter::MIN_TARGET_MS,

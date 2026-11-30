@@ -245,7 +245,7 @@ fn finish(data_dir: &std::path::Path, d: &Download, path: &std::path::Path) -> R
     if meta.len() != d.size {
         return Err(t("The theme that arrived is not the size the hub announced.").to_owned());
     }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let bytes = super::read_file(path)?;
     let pkg = theme_pkg::verify_download(&bytes, &d.sha, d.size).map_err(|e| e.to_string())?;
     // What the member was asked about is what they get (red team, November 2026).
     let man = &pkg.manifest;

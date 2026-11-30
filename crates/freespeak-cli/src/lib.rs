@@ -470,6 +470,7 @@ fn cmd_voice(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         let fp = freespeak_core::format_fingerprint(&m.signature_key).unwrap_or_default();
         println!("  leaf {:<3}  {}  {fp}", m.leaf, freespeak_core::names::printable(&m.pseudonym));
     }
+    handle.join_room(freespeak_core::rooms::GENERAL_VOICE_ROOM_ID)?;
     handle.start_voice(cfg)?;
     if flag_set(args, "--mute") {
         handle.set_mute(true)?;

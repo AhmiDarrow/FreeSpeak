@@ -18,7 +18,7 @@ pub enum Cmd {
     /// To every plugin that may hear it (a command only to the plugin that has it).
     Event(PluginEvent),
     /// A button on one plugin's panel.
-    Button { plugin: String, id: String, room: Option<u32> },
+    Button { plugin: String, id: String, room: Option<u32>, fields: crate::widget::ControlProps },
     /// The plugins on disk changed (added, removed, turned on or off, settings).
     Reload,
     Stop,
@@ -27,13 +27,13 @@ pub enum Cmd {
 /// What a plugin asked for, for the app to carry out.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Note {
-    Out { plugin: String, out: Out },
+    Out { plugin: String, hub: Option<[u8; 16]>, out: Out },
     /// Its panel as it looks now (`None`: it has none, or it stopped).
     View { plugin: String, view: Option<Element> },
 }
 
 enum Msg {
-    Cmd(Cmd),
+    Cmd(Option<[u8; 16]>, Cmd),
     Web(botweb::Reply),
 }
 
@@ -44,7 +44,7 @@ pub struct Runner {
 
 impl Drop for Runner {
     fn drop(&mut self) {
-        let _ = self.tx.send(Msg::Cmd(Cmd::Stop));
+        let _ = self.tx.send(Msg::Cmd(None, Cmd::Stop));
     }
 }
 
@@ -66,12 +66,14 @@ struct State {
     /// Which plugin is waiting on each web request.
     waiting: std::collections::HashMap<u32, String>,
     next_request: u32,
+    event_hub: Option<[u8; 16]>,
     clock: fn() -> u64,
 }
 
 impl State {
     fn load(&mut self) {
         self.running.clear();
+        self.waiting.clear();
         let now = (self.clock)();
         for p in installed::list(&self.dir).0 {
             if !p.enabled || p.paused.is_some() {
@@ -113,10 +115,10 @@ impl State {
                 Out::Refresh => redraw = true,
                 Out::Paused(why) => {
                     self.mark_paused(&id, &why);
-                    let _ = self.notes.send(Note::Out { plugin: id.clone(), out: Out::Paused(why) });
+                    let _ = self.notes.send(Note::Out { plugin: id.clone(), hub: self.event_hub, out: Out::Paused(why) });
                 }
                 other => {
-                    let _ = self.notes.send(Note::Out { plugin: id.clone(), out: other });
+                    let _ = self.notes.send(Note::Out { plugin: id.clone(), hub: self.event_hub, out: other });
                 }
             }
         }
@@ -126,7 +128,13 @@ impl State {
             self.running[i].saved = store;
         }
         if redraw {
-            let view = self.running[i].plugin.view((self.clock)()).ok().flatten();
+            let view = match self.running[i].plugin.view((self.clock)()) {
+                Ok(view) => view,
+                Err(e) => {
+                    let _ = self.notes.send(Note::Out { plugin: id.clone(), hub: None, out: Out::Error(e.to_string()) });
+                    None
+                }
+            };
             let _ = self.notes.send(Note::View { plugin: id, view });
         }
     }
@@ -180,17 +188,18 @@ impl Runner {
             let web = botweb::Worker::start(move |r| {
                 let _ = web_tx.send(Msg::Web(r));
             });
-            let mut st = State { dir, running: Vec::new(), notes, web, waiting: Default::default(), next_request: 0, clock };
+            let mut st = State { dir, running: Vec::new(), notes, web, waiting: Default::default(), next_request: 0, event_hub: None, clock };
             st.load();
             loop {
                 let wait = st.running.iter().filter_map(|r| r.plugin.next_due()).min().map_or(Duration::from_secs(1), |d| Duration::from_secs(d.saturating_sub(clock()).clamp(0, 1)));
                 match cmd_rx.recv_timeout(wait.max(Duration::from_millis(100))) {
-                    Ok(Msg::Cmd(Cmd::Stop)) | Err(RecvTimeoutError::Disconnected) => break,
-                    Ok(Msg::Cmd(Cmd::Reload)) => st.load(),
-                    Ok(Msg::Cmd(Cmd::Event(ev))) => st.event(&ev),
-                    Ok(Msg::Cmd(Cmd::Button { plugin, id, room })) => {
+                    Ok(Msg::Cmd(_, Cmd::Stop)) | Err(RecvTimeoutError::Disconnected) => break,
+                    Ok(Msg::Cmd(_, Cmd::Reload)) => st.load(),
+                    Ok(Msg::Cmd(hub, Cmd::Event(ev))) => { st.event_hub = hub; st.event(&ev); },
+                    Ok(Msg::Cmd(hub, Cmd::Button { plugin, id, room, fields })) => {
+                        st.event_hub = hub;
                         if let Some(i) = st.running.iter().position(|r| r.id == plugin) {
-                            let outs = st.running[i].plugin.handle(&PluginEvent::Button { id, room }, clock());
+                            let outs = st.running[i].plugin.handle(&PluginEvent::Button { id, room, fields }, clock());
                             st.after(i, outs, false);
                         }
                     }
@@ -204,6 +213,7 @@ impl Runner {
                     }
                     Err(RecvTimeoutError::Timeout) => {}
                 }
+                st.event_hub = None;
                 st.tick();
             }
         })?;
@@ -211,7 +221,11 @@ impl Runner {
     }
 
     pub fn send(&self, cmd: Cmd) {
-        let _ = self.tx.send(Msg::Cmd(cmd));
+        self.send_in(None, cmd);
+    }
+
+    pub fn send_in(&self, hub: Option<[u8; 16]>, cmd: Cmd) {
+        let _ = self.tx.send(Msg::Cmd(hub, cmd));
     }
 
     /// What the plugins asked for since the last look.

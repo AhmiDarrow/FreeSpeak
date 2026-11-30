@@ -1006,14 +1006,19 @@ fn read_dir_into(dir: &Path, prefix: &str, depth: usize, files: &mut BTreeMap<St
             if meta.len() > kind.cap() as u64 {
                 return Err(bad(format!("{path} is larger than that kind of file may be")));
             }
-            *total += meta.len();
-            if *total > MAX_PACKAGE_BYTES || files.len() >= MAX_FILES {
+            let budget = (MAX_PACKAGE_BYTES - *total).min(kind.cap() as u64);
+            if meta.len() > budget || files.len() >= MAX_FILES {
                 return Err(bad("the theme folder is larger than a theme may be"));
             }
-            let bytes = std::fs::read(ent.path()).map_err(|e| Error::storage(format!("{path}: {e}")))?;
-            if bytes.len() > kind.cap() {
+            use std::io::Read as _;
+            let mut bytes = Vec::new();
+            std::fs::File::open(ent.path())
+                .and_then(|file| file.take(budget + 1).read_to_end(&mut bytes))
+                .map_err(|e| Error::storage(format!("{path}: {e}")))?;
+            if bytes.len() as u64 > budget {
                 return Err(bad(format!("{path} grew past its limit while being read")));
             }
+            *total += bytes.len() as u64;
             files.insert(path, bytes);
         }
     }

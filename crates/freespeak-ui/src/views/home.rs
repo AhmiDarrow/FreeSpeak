@@ -3,7 +3,6 @@
 //! adding a friend, renaming, removing, the friend invite and a friend's safety number.
 
 use freespeak_core::friend;
-use freespeak_core::host_settings::HostSettings;
 use freespeak_core::roster::{self, FriendRecord, Roster, SpaceRecord};
 use remedy_ui::core::Insets;
 use remedy_ui::layout::{Align, Length};
@@ -47,8 +46,10 @@ pub fn screen(ui: &Ui, fs: &Fs) -> El {
     .variant("muted");
     let title = w::column(ui).grow(1.0).gap(unit).child(w::heading(ui, 1, t("Home"))).child(me);
     let (f2, f3, f4) = (fs.clone(), fs.clone(), fs.clone());
+    let customize = Signal::new(false);
     let actions = w::wrap(ui)
         .gap(unit * 2.0)
+        .child(w::toggle_button(ui, t("Customize Home"), customize))
         .child(w::button(ui, t("Add friend"), move || f2.act(Model::start_friend_offer)).variant("quiet"))
         .child(w::button(ui, t("Join with invite"), move || f3.act(|m| m.open_paste(false))).variant("quiet"))
         .child(w::button(ui, t("Host a hub"), move || f4.act(host_setup)).variant("primary"));
@@ -103,6 +104,8 @@ pub fn screen(ui: &Ui, fs: &Fs) -> El {
         let _ = w::for_each(&list, cards, Card::key, move |c| card(&u, &f, c));
         let _ = body.clone().child(header.padding(crate::views::ins(unit * 4.0, 0.0, 0.0, 0.0))).child(none).child(list);
     }
+    let (u, f) = (ui.clone(), fs.clone());
+    let options = show(ui, customize, move || customization(&u, &f)).el();
     let page = w::column(ui)
         .fill_width()
         .gap(unit * 4.0)
@@ -112,25 +115,101 @@ pub fn screen(ui: &Ui, fs: &Fs) -> El {
             l.min_width = Length::Px(0.0);
         })
         .child(head)
+        .child(options)
         .child(body);
-    let modal = modals(ui, fs);
+
     // Home shrinks to the window beside the rail (a phone's width included); what does not
     // fit scrolls rather than running past the window's edge.
     let zero = |l: &mut remedy_ui::layout::LayoutStyle| {
         l.min_width = Length::Px(0.0);
         l.min_height = Length::Px(0.0);
     };
-    w::column(ui).grow(1.0).fill_width().layout(zero).child(w::scroll(ui).grow(1.0).fill_width().layout(zero).child(page)).child(modal)
+    let f = fs.clone();
+    let wallpaper = Memo::new(move || {
+        settings_rev.get();
+        f.with(|m| {
+            if m.settings.stronger_contrast {
+                String::new()
+            } else {
+                m.settings.home_wallpaper.clone()
+            }
+        })
+    });
+    let layer = ui.el("home_wallpaper").pass_through().layout(|l| {
+        l.position = remedy_ui::layout::Position::Absolute;
+        l.inset = Insets::all(0.0);
+    });
+    let (el, u) = (layer.clone(), ui.clone());
+    let layer = layer.bind(move || {
+        let path = wallpaper.get();
+        el.clear();
+        if !path.is_empty() {
+            let image = remedy_ui::image::image(&u, remedy_ui::image::Source::File(path.into()), "", remedy_ui::image::Fit::Cover);
+            let _ = el.clone().child(image.fill_width().grow(1.0).pass_through()
+                .style(remedy_ui::style::StylePatch::new().opacity(0.24)));
+        }
+    });
+    let f = fs.clone();
+    let music = Memo::new(move || {
+        settings_rev.get();
+        f.with(|m| (m.settings.home_music && m.settings.sounds && m.settings.sound_volume > 0)
+            .then(|| (m.settings.speaker_device.clone(), m.settings.sound_volume)))
+    });
+    let layer = layer.bind(move || {
+        if let Some((speaker, volume)) = music.get() {
+            let stop = crate::sounds::home_music(speaker, volume);
+            remedy_ui::reactive::on_cleanup(move || stop.store(true, std::sync::atomic::Ordering::Relaxed));
+        }
+    });
+    w::column(ui).grow(1.0).fill_width().layout(zero)
+        .layout(|l| l.position = remedy_ui::layout::Position::Relative)
+        .child(layer).child(w::scroll(ui).grow(1.0).fill_width().layout(zero).child(page))
+}
+
+fn customization(ui: &Ui, fs: &Fs) -> El {
+    let (choose, clear, drop_target) = (fs.clone(), fs.clone(), fs.clone());
+    let pick = w::button(ui, t("Choose background image"), move || {
+        let mut dialog = remedy_ui::host::FileDialog::default();
+        dialog.title = t("Choose background image").into();
+        dialog.filters = vec![(t("Picture").into(), ["png", "jpg", "jpeg", "webp"].map(String::from).to_vec())];
+        super::path_prompt::ask_path(&choose, dialog, set_wallpaper, |_| {});
+    });
+    let rev = fs.revs.settings;
+    let f = fs.clone();
+    let reset = w::button(ui, t("Remove background image"), move || clear.act(|m| m.change_settings(|s| s.home_wallpaper.clear())))
+        .disabled(move || { rev.get(); f.with(|m| m.settings.home_wallpaper.is_empty()) });
+    let music = crate::settings::setting(fs, |s| s.home_music, |s, v| s.home_music = v);
+    w::card(ui).fill_width().padding(Insets::all(ui.theme().spacing.unit * 3.0))
+        .child(w::wrap(ui).gap(ui.theme().spacing.unit * 2.0).child(pick).child(reset))
+        .child(w::switch(ui, t("Play theme music on Home"), music))
+        .child(w::text(ui, t("Drop a picture here to use it as your background.")).variant("muted"))
+        .on_drop(|d, _| if d.data.files.len() == 1 { remedy_ui::host::DropEffect::Copy } else { remedy_ui::host::DropEffect::None },
+            move |d, _, _| { if let [path] = d.data.files.as_slice() { set_wallpaper(&drop_target, path.clone()); } })
+}
+
+fn set_wallpaper(fs: &Fs, path: std::path::PathBuf) {
+    let supported = path.extension().and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ["png", "jpg", "jpeg", "webp"].iter().any(|kind| ext.eq_ignore_ascii_case(kind)));
+    fs.act(move |m| {
+        if supported && path.is_file() {
+            m.change_settings(|s| s.home_wallpaper = path.to_string_lossy().into_owned());
+        } else {
+            m.error = Some(t("Choose a PNG, JPEG or WebP image.").into());
+        }
+    });
 }
 
 /// Host a space: the first run's host step, with the listen address.
 fn host_setup(m: &mut Model) {
+    if m.editing_host_dir != m.data_dir {
+        if let Err(e) = m.load_host_settings(m.data_dir.clone()) { m.error = Some(crate::lang::error(&e)); return; }
+    }
     m.screen = Screen::FirstRun(FirstRunState {
         step: FirstStep::Host,
         name_draft: m.settings.display_name.clone(),
         invite_draft: String::new(),
         bind: if m.host_settings.bind.trim().is_empty() { logic::bind_default() } else { m.host_settings.bind.clone() },
-        friends: false,
+        friends: m.host_settings.relay_here,
     });
 }
 
@@ -195,7 +274,7 @@ fn card(ui: &Ui, fs: &Fs, c: &Card) -> El {
                 fp,
                 *online,
                 format!("{state}  {}", roster::format_activity(f.last_activity)),
-                t("Open"),
+                t("Message"),
                 !f.blocked && !f.peer_fingerprint.is_empty(),
             )
         }
@@ -230,7 +309,6 @@ fn card(ui: &Ui, fs: &Fs, c: &Card) -> El {
     let dot = ui.el("presence").width(8.0).height(8.0).layout(|l| l.shrink = 0.0).variant(if online { "online" } else { "offline" });
     let status = w::row(ui).gap(unit * 2.0).align(Align::Center).child(dot).child(w::text(ui, line2).variant("muted"));
     let words = w::column(ui).grow(1.0).gap(unit).child(title).child(status);
-    let id = c.key();
     let f1 = fs.clone();
     let c1 = c.clone();
     let open = w::button(ui, open_label, move || {
@@ -240,11 +318,10 @@ fn card(ui: &Ui, fs: &Fs, c: &Card) -> El {
             Card::Space(s, _, _) => m.open_space(s.id),
         });
     })
-    .variant("quiet")
+    .variant("primary")
     .disabled(!can_open);
-    let menu = w::menu_button(ui, "\u{00b7}\u{00b7}\u{00b7}", menu_items(fs, c));
+    let menu = w::menu_button(ui, t("More"), menu_items(fs, c));
     w::tooltip(&menu, t("More"));
-    let _ = id;
     // Who or what, and its buttons; on a narrow window the buttons go below rather than
     // squeezing the name and status into a sliver.
     let who = w::row(ui)
@@ -255,10 +332,18 @@ fn card(ui: &Ui, fs: &Fs, c: &Card) -> El {
         .child(pic.layout(|l| l.shrink = 0.0))
         .child(words);
     let buttons = w::row(ui).gap(unit * 2.0).align(Align::Center).child(open).child(menu);
-    w::card(ui)
+    let card = w::card(ui)
         .fill_width()
         .padding(Insets::symmetric(unit * 3.0, unit * 4.0))
-        .child(w::wrap(ui).fill_width().gap(unit * 3.0).align(Align::Center).child(who).child(buttons))
+        .child(w::wrap(ui).fill_width().gap(unit * 3.0).align(Align::Center).child(who).child(buttons));
+    let (f, c) = (fs.clone(), c.clone());
+    w::context_menu(&card, move || menu_items(&f, &c))
+}
+
+pub(super) fn hub_menu(fs: &Fs, id: [u8; 16]) -> Vec<MenuItem> {
+    let Some(space) = fs.with(|m| m.roster.space(&id).cloned()) else { return Vec::new() };
+    let hosted = space.role == roster::SpaceRole::Host;
+    menu_items(fs, &Card::Space(space, hosted, false))
 }
 
 /// The card menu: rename, safety number, block, remove for a friend; rename, host
@@ -313,22 +398,13 @@ fn menu_items(fs: &Fs, c: &Card) -> Vec<MenuItem> {
                 let name = name.clone();
                 f1.act(move |m| m.home_modal = HomeModal::Rename { id, is_friend: false, draft: name });
             }));
-            if hosted {
-                let f2 = fs.clone();
-                items.push(MenuItem::new(t("Host settings"), move || {
-                    f2.act(move |m| {
-                        if let Some(s) = m.roster.space(&id).cloned() {
-                            if m.load_host_settings(s.dir(&m.data_dir)).is_err() {
-                                m.editing_host_dir = s.dir(&m.data_dir);
-                                m.host_settings = HostSettings::default();
-                                m.host_settings_base = HostSettings::default();
-                            }
-                            m.settings_tab = Some(logic::SettingsTab::Host);
-                        }
-                    });
-                    f2.overlay.set(Overlay::Settings);
-                }));
+            if fs.with(|m| m.session_ref().is_some_and(|s| s.roster_id == Some(id) && !s.is_dm)
+                && super::session::side_view(m).is_some_and(|v| v.can_create)) {
+                let f = fs.clone();
+                items.push(MenuItem::new(t("Add a node"), move || f.act(|m| m.home_modal = HomeModal::CreateNode { id })));
             }
+            let f = fs.clone();
+            items.push(MenuItem::new(t("Hub settings"), move || f.overlay.set(Overlay::HubSettings(id))));
             let f3 = fs.clone();
             items.push(
                 MenuItem::new(if hosted { t("Stop hosting") } else { t("Leave") }, move || {
@@ -342,7 +418,7 @@ fn menu_items(fs: &Fs, c: &Card) -> Vec<MenuItem> {
 }
 
 /// The dialog over Home, as the model says.
-fn modals(ui: &Ui, fs: &Fs) -> El {
+pub fn modals(ui: &Ui, fs: &Fs) -> El {
     let rev = fs.revs.home;
     let screen_rev = fs.revs.screen;
     let fs1 = fs.clone();
@@ -396,6 +472,25 @@ fn open_modal(ui: &Ui, fs: &Fs, modal: &HomeModal) -> Option<w::Modal> {
     let buttons = |primary: El, cancel: El| w::row(ui).gap(unit * 2.0).child(primary).child(cancel);
     let (title, content): (String, El) = match modal.clone() {
         HomeModal::None => return None,
+        HomeModal::CreateNode { id } => {
+            let (f, rooms, screen) = (fs.clone(), fs.revs.rooms, fs.revs.screen);
+            let view = Memo::new(move || {
+                rooms.get();
+                screen.get();
+                f.with(|m| super::session::side_view(m).filter(|v| v.can_create && m.session_ref().is_some_and(|s| s.roster_id == Some(id))))
+            });
+            let cancel = fs.clone();
+            let body = w::column(ui).width(320.0).layout(narrow_dialog)
+                .child(super::session::add_room(ui, fs, view))
+                .child(w::button(ui, t("Cancel"), move || close(&cancel)));
+            let f = fs.clone();
+            let body = body.bind(move || {
+                if view.get().is_none() {
+                    remedy_ui::reactive::untrack(|| close(&f));
+                }
+            });
+            (t("Add a node").into(), body)
+        }
         HomeModal::Join | HomeModal::PasteFriend => {
             let space = *modal == HomeModal::Join;
             let field = w::text_area(ui, if space { t("Paste a hub invite.") } else { t("Paste a freespeak-friend: invite.") });
@@ -496,6 +591,9 @@ fn open_modal(ui: &Ui, fs: &Fs, modal: &HomeModal) -> Option<w::Modal> {
             let (f1, f2) = (fs.clone(), fs.clone());
             let yes = w::button(ui, t("Remove"), move || {
                 f1.act(move |m| {
+                    if m.session_ref().is_some_and(|s| s.roster_id == Some(id)) {
+                        m.leave_session();
+                    }
                     if let Some(h) = m.bg_hosts.remove(&id) {
                         h.shutdown();
                     }

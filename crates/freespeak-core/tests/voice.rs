@@ -61,7 +61,9 @@ fn start_pair(
         echo_cancellation: false,
         quality: VoiceQuality::good(),
     };
+    alice.join_room(freespeak_core::rooms::GENERAL_VOICE_ROOM_ID).expect("join voice");
     alice.start_voice(cfg.clone()).expect("alice voice");
+    bob.join_room(freespeak_core::rooms::GENERAL_VOICE_ROOM_ID).expect("join voice");
     bob.start_voice(cfg).expect("bob voice");
     // Each voice key reaches the others in the room as a group message once
     // both have announced, a few round trips. Until then nothing is heard,
@@ -254,6 +256,7 @@ fn a_member_who_leaves_the_room_cannot_open_what_is_said_after() {
     client::join(carol_dir.clone(), &token, Some("carol".into())).expect("carol join");
     let (carol, _) = client::chat(carol_dir).expect("carol chat");
     std::thread::sleep(Duration::from_millis(300));
+    carol.join_room(freespeak_core::rooms::GENERAL_VOICE_ROOM_ID).expect("carol joins voice");
     carol
         .start_voice(VoiceConfig {
             backend: AudioBackendKind::Synthetic,

@@ -145,6 +145,39 @@ fn a_member_sees_every_block_votes_and_reacts() {
     let mut app = window(&member);
     // A space opens on Home, with every block.
     until(&mut app, "Home's blocks", |a| has(a, "Welcome to the test hub"));
+    let icon = freespeak_core::avatar::default_png("AB12 CD34").unwrap();
+    let host_icon = icon.clone();
+    let publish_icon = |icon| host.act(|m| {
+        let Some(s) = m.session_ref() else { panic!("hosting") };
+        let Live::Host(h) = &s.live else { panic!("the hub is hosted") };
+        let path = freespeak_core::paths::DataDir::new(s.session_dir.clone()).host_settings();
+        let mut policy = freespeak_core::host_settings::HostSettings::load(&path).unwrap();
+        policy.hub_icon = icon;
+        h.apply_host_settings(policy).unwrap();
+    });
+    publish_icon(host_icon);
+    let cache = member.with(|m| m.session_ref().unwrap().session_dir.join("hub-icon.png"));
+    until(&mut app, "the host's hub icon", |_| std::fs::read(&cache).is_ok_and(|png| png == icon));
+    publish_icon(Vec::new());
+    until(&mut app, "the host's icon resetting to initials", |_| !cache.exists());
+    let text_node = member.with(|m| m.session_ref().unwrap().current_text_room);
+    assert!(member.with(|m| {
+        let s = m.session_ref().unwrap();
+        !s.voice_on && s.rooms.voice_room_of(s.own_leaf).is_none()
+    }), "member opened text without joining voice");
+    assert!(!has(&app, "Leave voice"));
+    assert!(host.with(|m| !m.in_voice()), "host opened text too");
+    assert!(app.press(Role::ListItem, "General"), "choose the General voice node");
+    until(&mut app, "a seat in voice", |a| has(a, "Leave voice"));
+    assert!(app.press(Role::Button, "Leave voice"));
+    until(&mut app, "leaving the voice node", |_| member.with(|m| {
+        m.session_ref().is_some_and(|s| s.current_text_room == text_node
+            && s.rooms.voice_room_of(s.own_leaf).is_none() && !s.voice_on)
+    }));
+    publish_icon(icon);
+    until(&mut app, "the host's policy after leaving voice", |_| cache.exists());
+    assert!(member.with(|m| m.session_ref().is_some_and(|s| s.rooms.voice_room_of(s.own_leaf).is_none())));
+    publish_icon(Vec::new());
     for name in ["Glad you came.", "Lunch?", "Updates", "Rules", "Nodes", "Pizza", "Soup", "What is this?", "Launch", "Site"] {
         assert!(names(&app).iter().any(|n| n == name), "no {name}: {:?}", names(&app));
     }
@@ -168,6 +201,14 @@ fn a_member_sees_every_block_votes_and_reacts() {
         let post = h.home_data(102).expect("feed");
         assert_eq!(post.items[0].reactions, vec![("👍".to_string(), 1, false)]);
     });
+    let hub = member.with(|m| m.session_ref().unwrap().roster_id.unwrap());
+    freespeak_ui::stage::open_text(&member, text_node);
+    member.act(|m| if let Screen::Session(s) = &mut m.screen { s.draft = "A member's private draft".into(); });
+    member.act(|m| { m.leave_session(); m.open_space(hub); });
+    until(&mut app, "the joined hub's draft", |_| member.with(|m| m.session_ref().is_some_and(|s| {
+        s.roster_id == Some(hub) && s.current_text_room == text_node && s.draft == "A member's private draft"
+    })));
+    assert!(!member.with(freespeak_ui::home::shown));
 }
 
 /// The host's own window, on Home once it is there.
@@ -536,4 +577,99 @@ fn widget_library_filters_installs_and_configures_a_shared_remedylua_script() {
     assert_eq!(home.scripts.len(), 3, "each installed RemedyLua template is stored once");
     press_button(&mut app, "Edit Home");
     capture_populated_board(&fs, &mut app, &window);
+}
+
+#[test]
+fn right_clicking_the_hosted_hub_can_create_a_text_node() {
+    use remedy_ui::input::{Buttons, PointerEvent, PointerPhase};
+    let tmp = Temp::new("hub-menu");
+    let (fs, mut app) = host_window(&tmp.0);
+    let name = fs.with(|m| m.roster.hosted()[0].name.clone());
+    let tile = app.find(Role::Button, &name).expect("hub tile");
+    let bounds = tile.bounds().expect("tile bounds");
+    let at = remedy_ui::core::Point::new(bounds.min.x + bounds.width() / 2.0, bounds.min.y + bounds.height() / 2.0);
+    let ui = app.ui().unwrap();
+    ui.pointer(&PointerEvent::new(PointerPhase::Down, at).with_buttons(Buttons::SECONDARY));
+    app.frames(2);
+    ui.pointer(&PointerEvent::new(PointerPhase::Up, at));
+    app.frames(2);
+    assert!(app.press(Role::MenuItem, "Add a node"), "{:?}", names(&app));
+    app.frames(2);
+    let field = app.find(Role::TextInput, "Node name").expect("node name");
+    field.focus();
+    app.type_text("Planning");
+    app.frames(2);
+    assert!(app.press(Role::Button, "Add chat"));
+    until(&mut app, "new text node", |_| fs.with(|m| m.session_ref().unwrap().rooms.rooms.iter().any(|r| r.name == "Planning")));
+    assert!(app.find(Role::Dialog, "Add a node").is_none());
+}
+
+#[test]
+fn editing_a_background_hub_leaves_the_foreground_host_and_defaults_alone() {
+    use freespeak_core::{host_settings::HostSettings, paths::DataDir};
+    use freespeak_ui::fs::Overlay;
+    let tmp = Temp::new("host-scope");
+    let fs = host(&tmp.0);
+    let (first, dir_a) = fs.with(|m| (m.session_ref().unwrap().roster_id.unwrap(), m.editing_host_dir.clone()));
+    fs.act(|m| { m.leave_session(); m.start_host(); });
+    let dir_b = fs.with(|m| m.session_ref().unwrap().session_dir.clone());
+    let mut app = window(&fs);
+    app.frames(3);
+    fs.act(|m| {
+        let path = m.data_dir.join("example.lua");
+        std::fs::write(&path, include_str!("../../../docs/plugins/dice-and-watchwords.lua")).unwrap();
+        m.plugin_open_file(&path);
+        m.plugin_approve();
+    });
+    fs.overlay.set(Overlay::HubSettings(first));
+    app.frames(3);
+    assert_eq!(fs.with(|m| m.editing_host_dir.clone()), dir_a);
+    assert!(app.press(Role::Tab, "Plugins"), "{:?}", names(&app));
+    app.frames(2);
+    assert!(app.find(Role::Heading(2), "Hub plugins").is_some());
+    assert!(app.press(Role::Button, "Install Dice keeper in this hub"));
+    app.frames(3);
+    assert!(app.press(Role::Button, "Disable Dice keeper"));
+    app.frames(3);
+    assert!(app.find(Role::Button, "Enable Dice keeper").is_some());
+    fs.with(|m| {
+        for h in m.hosted() {
+            let bots = h.host_bots().unwrap();
+            if h.data_dir == dir_a {
+                assert_eq!(bots.len(), 1);
+                assert!(!bots[0].config.enabled);
+            } else {
+                assert!(bots.is_empty());
+            }
+        }
+    });
+    let ttl = |dir: &Path| HostSettings::load(&DataDir::new(dir.to_owned()).host_settings()).unwrap().invite_ttl_secs;
+    let (defaults, second) = (ttl(&tmp.0), ttl(&dir_b));
+    fs.act(|m| { m.host_settings.invite_ttl_secs = 12345; m.persist_host(); });
+    assert_eq!(ttl(&dir_a), 12345);
+    assert_eq!(ttl(&dir_b), second);
+    assert_eq!(ttl(&tmp.0), defaults);
+    assert!(app.press(Role::Button, "Done"));
+    app.frames(3);
+    assert_eq!(fs.with(|m| m.editing_host_dir.clone()), dir_b);
+    fs.overlay.set(Overlay::Settings);
+    app.frames(3);
+    assert_eq!(fs.with(|m| m.editing_host_dir.clone()), tmp.0);
+
+    fs.overlay.set(Overlay::None);
+    let second = fs.with(|m| m.session_ref().unwrap().roster_id.unwrap());
+    let general = freespeak_core::rooms::GENERAL_TEXT_ROOM_ID;
+    let room_ready = |_: &TestApp| fs.with(|m| m.session_ref().is_some_and(|s| s.rooms.room(general).is_some()));
+    until(&mut app, "second hub's room list", room_ready);
+    freespeak_ui::stage::open_text(&fs, general);
+    fs.act(|m| if let Screen::Session(s) = &mut m.screen { s.draft = "Second hub draft".into(); });
+    fs.act(|m| { m.leave_session(); m.open_space(first); });
+    until(&mut app, "first hub's room list", room_ready);
+    assert!(fs.with(|m| m.session_ref().unwrap().draft.is_empty()));
+    freespeak_ui::stage::open_text(&fs, general);
+    fs.act(|m| if let Screen::Session(s) = &mut m.screen { s.draft = "First hub draft".into(); });
+    fs.act(|m| { m.leave_session(); m.open_space(second); });
+    until(&mut app, "second hub's own draft", |_| fs.with(|m| {
+        m.session_ref().is_some_and(|s| s.roster_id == Some(second) && s.draft == "Second hub draft")
+    }));
 }

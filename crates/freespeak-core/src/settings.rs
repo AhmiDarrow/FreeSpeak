@@ -17,6 +17,43 @@ pub const MAX_PERSON_VOLUME: u16 = 200;
 /// People whose volume or Mute for me is kept; past this the one set longest ago goes.
 pub const PEOPLE_KEPT: usize = 500;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PanelDock {
+    #[default]
+    Theme,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PanelPlacement {
+    pub dock: PanelDock,
+    pub floating: bool,
+}
+
+impl PanelPlacement {
+    fn parse(text: &str) -> Self {
+        let (dock, mode) = text.trim().split_once(',').unwrap_or((text.trim(), ""));
+        Self {
+            dock: match dock {
+                "left" => PanelDock::Left,
+                "right" => PanelDock::Right,
+                _ => PanelDock::Theme,
+            },
+            floating: mode == "window",
+        }
+    }
+
+    fn store(self) -> String {
+        let dock = match self.dock {
+            PanelDock::Theme => "theme",
+            PanelDock::Left => "left",
+            PanelDock::Right => "right",
+        };
+        if self.floating { format!("{dock},window") } else { dock.to_owned() }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     /// Local display name, shown after first-run and editable in Settings.
@@ -99,6 +136,11 @@ pub struct Settings {
     pub animate_gifs: bool,
     /// Hold animated pictures on their first frame.
     pub reduced_motion: bool,
+    pub stronger_contrast: bool,
+    pub lightweight_graphics: bool,
+    /// Local image shown behind the personal Home screen.
+    pub home_wallpaper: String,
+    pub home_music: bool,
     /// How much a theme's background moves (Settings → Appearance → Animated backgrounds).
     /// Reduce motion still wins.
     pub animated_backgrounds: AnimatedBackgrounds,
@@ -111,6 +153,11 @@ pub struct Settings {
     /// Recently used emoji names, newest first.
     pub emoji_recent: Vec<String>,
     pub skin: String,
+    pub navigation_right: bool,
+    pub nodes_right: bool,
+    pub share_left: bool,
+    pub chat_panel: PanelPlacement,
+    pub share_panel: PanelPlacement,
     /// The theme: the whole way FreeSpeak is presented (docs/design/themes.md).
     /// `traditional` is the interface FreeSpeak has always had.
     pub ui_theme: String,
@@ -233,12 +280,21 @@ impl Default for Settings {
             auto_receive: "pictures".into(),
             animate_gifs: true,
             reduced_motion: false,
+            stronger_contrast: false,
+            lightweight_graphics: false,
+            home_wallpaper: String::new(),
+            home_music: false,
             animated_backgrounds: AnimatedBackgrounds::Full,
             backgrounds_slow_unfocused: true,
             backgrounds_still_on_battery: false,
             emoji_tone: 0,
             emoji_recent: Vec::new(),
-            skin: "forest".into(),
+            skin: "mecha".into(),
+            navigation_right: false,
+            nodes_right: false,
+            share_left: false,
+            chat_panel: PanelPlacement::default(),
+            share_panel: PanelPlacement::default(),
             ui_theme: "traditional".into(),
             own_theme_in: Vec::new(),
             person_volumes: Vec::new(),
@@ -390,6 +446,10 @@ impl Settings {
                 "auto_receive" => s.auto_receive = crate::transfer::AutoReceive::from_name(v).name().into(),
                 "animate_gifs" => s.animate_gifs = parse_bool(v),
                 "reduced_motion" => s.reduced_motion = parse_bool(v),
+                "stronger_contrast" => s.stronger_contrast = parse_bool(v),
+                "lightweight_graphics" => s.lightweight_graphics = parse_bool(v),
+                "home_wallpaper" => s.home_wallpaper = v.to_owned(),
+                "home_music" => s.home_music = parse_bool(v),
                 "animated_backgrounds" => s.animated_backgrounds = AnimatedBackgrounds::parse(v),
                 "backgrounds_slow_unfocused" => s.backgrounds_slow_unfocused = parse_bool(v),
                 "backgrounds_still_on_battery" => s.backgrounds_still_on_battery = parse_bool(v),
@@ -403,11 +463,15 @@ impl Settings {
                         .map(str::to_string)
                         .collect();
                 }
-                // `freespeak` was the lime skin's id while it was the default;
-                // it now reads as the default, Dark Forest. Lime is still a choice.
+                "navigation_right" => s.navigation_right = parse_bool(v),
+                "nodes_right" => s.nodes_right = parse_bool(v),
+                "share_left" => s.share_left = parse_bool(v),
+                "chat_panel" => s.chat_panel = PanelPlacement::parse(v),
+                "share_panel" => s.share_panel = PanelPlacement::parse(v),
+                // The legacy default id follows the current default skin.
                 "skin" => {
                     let v = unquote(v);
-                    s.skin = if v == "freespeak" { "forest".into() } else { v };
+                    s.skin = if v == "freespeak" { "mecha".into() } else { v };
                 }
                 "ui_theme" => {
                     let v = unquote(v);
@@ -569,12 +633,15 @@ impl Settings {
         out.push_str(&format!("auto_receive={}\n", self.auto_receive));
         out.push_str(&format!("animate_gifs={}\n", u8::from(self.animate_gifs)));
         out.push_str(&format!("reduced_motion={}\n", u8::from(self.reduced_motion)));
+        out.push_str(&format!("stronger_contrast={}\n", u8::from(self.stronger_contrast)));
+        out.push_str(&format!("lightweight_graphics={}\n", u8::from(self.lightweight_graphics)));
+        out.push_str(&format!("home_wallpaper={}\nhome_music={}\n", escape(&self.home_wallpaper), self.home_music));
         out.push_str(&format!("animated_backgrounds={}\n", self.animated_backgrounds.as_str()));
         out.push_str(&format!("backgrounds_slow_unfocused={}\n", u8::from(self.backgrounds_slow_unfocused)));
         out.push_str(&format!("backgrounds_still_on_battery={}\n", u8::from(self.backgrounds_still_on_battery)));
         out.push_str(&format!("emoji_tone={}\n", self.emoji_tone));
         out.push_str(&format!("emoji_recent={}\n", self.emoji_recent.join(",")));
-        out.push_str(&format!("skin={}\n", escape(&self.skin)));
+        out.push_str(&format!("skin={}\nnavigation_right={}\nnodes_right={}\nshare_left={}\n", escape(&self.skin), u8::from(self.navigation_right), u8::from(self.nodes_right), u8::from(self.share_left)));
         out.push_str(&format!("ui_theme={}\n", escape(&self.ui_theme)));
         out.push_str(&format!("own_theme_in={}\n", self.own_theme_in.join(",")));
         let vols: Vec<String> = self.person_volumes.iter().map(|(fp, pct)| format!("{fp}:{pct}")).collect();
@@ -622,6 +689,7 @@ impl Settings {
         out.push_str(&format!("vsync={}\n", u8::from(self.vsync)));
         out.push_str(&format!("fps_cap={}\n", self.fps_cap));
         out.push_str(&format!("hw_decode={}\n", u8::from(self.hw_decode)));
+        out.push_str(&format!("chat_panel={}\nshare_panel={}\n", self.chat_panel.store(), self.share_panel.store()));
         out.push_str(&format!("ui_scale={}\n", self.ui_scale));
         out.push_str(&format!("markdown={}\n", u8::from(self.markdown)));
         out.push_str(&format!("sounds={}\n", u8::from(self.sounds)));
@@ -679,7 +747,7 @@ impl Settings {
 
     /// Quality profile for the local encoder and jitter buffers.
     ///
-    /// The default (good) path is 80 kbit/s with the chosen playout delay
+    /// The default (good) path is 96 kbit/s with the chosen playout delay
     /// preset. Poor connection is opt-in; the host forwards ciphertext and
     /// cannot re-encode other talkers for a single listener.
     pub fn voice_quality(&self) -> VoiceQuality {
@@ -773,9 +841,13 @@ mod tests {
         a.fps_cap = 60;
         a.hw_decode = false;
         a.ui_scale = 130;
+        a.stronger_contrast = true;
+        a.lightweight_graphics = true;
         a.markdown = false;
         a.sounds = false;
         a.sound_volume = 20;
+        a.home_music = true;
+        a.home_wallpaper = r"C:\new pictures\dusk=blue.png".into();
         a.sound_message = true;
         a.echo_cancellation = false;
         a.notify_show_text = true;
@@ -874,12 +946,13 @@ mod extra_tests {
         let s = Settings::default();
         assert!(!s.gif_search_enabled);
         assert_eq!(s.link_previews, crate::links::LinkPreviewMode::Off);
-        assert_eq!(s.skin, "forest");
+        assert_eq!(s.skin, "mecha");
         let p = Settings::parse(&s.to_text());
         assert_eq!(p.ptt_key, "Space");
-        assert_eq!(p.skin, "forest");
-        assert_eq!(Settings::parse("skin=freespeak").skin, "forest", "the old default reads as the new one");
+        assert_eq!(p.skin, "mecha");
+        assert_eq!(Settings::parse("skin=freespeak").skin, "mecha", "the old default reads as the new one");
         assert_eq!(Settings::parse("skin=lime").skin, "lime");
+        assert_eq!(Settings::parse("skin=forest").skin, "forest");
     }
 
     #[test]
@@ -931,7 +1004,7 @@ mod extra_tests {
         assert_eq!(p.voice_fec_loss_pct, 30);
         assert_eq!(p.voice_jitter_ms, 200);
         assert!(!s.voice_quality().poor_connection);
-        assert_eq!(s.voice_quality().bitrate_bps, 80_000);
+        assert_eq!(s.voice_quality().bitrate_bps, 96_000);
         let mut poor = s;
         poor.poor_connection = true;
         let q = poor.voice_quality();

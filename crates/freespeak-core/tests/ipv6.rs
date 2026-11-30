@@ -75,7 +75,9 @@ fn members_join_chat_and_talk_over_ipv6_past_a_dead_route() {
         echo_cancellation: false,
         quality: VoiceQuality::good(),
     };
+    alice.join_room(freespeak_core::rooms::GENERAL_VOICE_ROOM_ID).expect("join voice");
     alice.start_voice(cfg.clone()).expect("alice voice");
+    bob.join_room(freespeak_core::rooms::GENERAL_VOICE_ROOM_ID).expect("join voice");
     bob.start_voice(cfg).expect("bob voice");
     let mut phase = 0.0f64;
     let start = Instant::now();

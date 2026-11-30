@@ -92,6 +92,8 @@ pub struct HostSettings {
     /// `custom:<id>` for a package from the host's themes folder (with
     /// `theme_sha256` and the rest below), or empty for none.
     pub theme: String,
+    /// The host's square rail icon, normalized to a small PNG before publishing.
+    pub hub_icon: Vec<u8>,
     /// A custom theme's package: its SHA-256 (64 hex digits), size in bytes,
     /// name, author, version and theme API, as the host announces them.
     /// Members fetch the package from the host and check the hash and size
@@ -217,6 +219,7 @@ impl Default for HostSettings {
             relay_here: false,
             relay: String::new(),
             theme: String::new(),
+            hub_icon: Vec::new(),
             theme_sha256: String::new(),
             theme_size: 0,
             theme_name: String::new(),
@@ -443,6 +446,7 @@ impl HostSettings {
                 }
                 "theme_policy" => s.theme_policy = ThemePolicy::parse(&v),
                 "theme_fallback" => s.theme_fallback = parse_bool(&v),
+                "hub_icon" => s.hub_icon = decode_hub_icon(&v).unwrap_or_default(),
                 "host_reads" => s.host_reads = parse_bool(&v),
                 "room_bot" => {
                     if let Some((r, b)) = v.split_once(',') {
@@ -657,6 +661,9 @@ impl HostSettings {
         }
         pair("theme_policy", self.theme_policy.as_str());
         pair("theme_fallback", if self.theme_fallback { "1" } else { "0" });
+        if !self.hub_icon.is_empty() {
+            pair("hub_icon", &crate::theme_pkg::hex(&self.hub_icon));
+        }
         pair("host_reads", if self.host_reads { "1" } else { "0" });
         for (room, bot) in &self.room_bots {
             pair("room_bot", &format!("{room},{bot}"));
@@ -892,6 +899,17 @@ fn shown_line(v: &str, max: usize) -> String {
         .to_owned()
 }
 
+fn decode_hub_icon(text: &str) -> Option<Vec<u8>> {
+    if text.len() > 2 * crate::avatar::MAX_PNG_BYTES || !text.len().is_multiple_of(2) {
+        return None;
+    }
+    let digit = |b: u8| char::from(b).to_digit(16).map(|n| n as u8);
+    let bytes: Vec<u8> = text.as_bytes().chunks_exact(2)
+        .map(|b| Some(digit(b[0])? * 16 + digit(b[1])?))
+        .collect::<Option<_>>()?;
+    crate::avatar::acceptable_received(&bytes).then_some(bytes)
+}
+
 fn parse_bool(v: &str) -> bool {
     matches!(
         v.trim().to_ascii_lowercase().as_str(),
@@ -911,6 +929,18 @@ fn unquote(v: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hub_icon_is_carried_in_member_policy() {
+        let source = crate::avatar::encode_png(&[255; 4 * 12 * 6], 12, 6).unwrap();
+        let icon = crate::avatar::prepare_hub_icon(&source).unwrap();
+        assert!(crate::avatar::acceptable_received(&icon));
+        let host = HostSettings { hub_icon: icon.clone(), ..HostSettings::default() };
+        let policy = crate::space::for_members(&host);
+        assert_eq!(HostSettings::parse(&policy.to_text()).hub_icon, icon);
+        assert!(HostSettings::parse("hub_icon=abcd").hub_icon.is_empty());
+        assert!(HostSettings::parse("hub_icon=invalid").hub_icon.is_empty());
+    }
 
     #[test]
     fn roles_from_before_0_3_keep_what_they_could_do() {

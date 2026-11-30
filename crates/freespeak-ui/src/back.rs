@@ -35,7 +35,6 @@ pub fn close_overlay(fs: &Fs) -> bool {
         fs.act(|m| {
             m.persist();
             m.apply_settings_to_session();
-            m.persist_host();
         });
     }
     fs.overlay.set(Overlay::None);

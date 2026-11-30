@@ -560,6 +560,7 @@ enum Event {
         room_id: u32,
         reply: Sender<Result<WireFrame>>,
     },
+    LocalHistory { room: u32, before: u64, limit: u16 },
     SendPayload {
         payload: Vec<u8>,
         reply: Sender<Result<WireFrame>>,
@@ -1430,6 +1431,12 @@ pub struct Reachability {
 }
 
 impl HostHandle {
+    /// Queue a page for the local host member, through the same room history and keys
+    /// a remote reader uses. The reply arrives as a space event.
+    pub fn request_history(&self, room: u32, before: u64, limit: u16) -> Result<()> {
+        self.ev_tx.send(Event::LocalHistory { room, before, limit: limit.min(100) }).map_err(|_| Error::Closed)
+    }
+
     /// How this host can be reached right now: the router, the relay, and
     /// the routes new invites carry.
     pub fn reachability(&self) -> Reachability {
@@ -1809,6 +1816,13 @@ impl HostHandle {
             .map_err(|_| Error::Timeout)?
     }
 
+    /// Read the current catalog and seats without relying on previously queued updates.
+    pub fn room_snapshot(&self) -> Result<RoomState> {
+        let (tx, rx) = unbounded();
+        self.ev_tx.send(Event::RoomSnapshot { reply: tx }).map_err(|_| Error::Closed)?;
+        rx.recv_timeout(Duration::from_secs(5)).map_err(|_| Error::Timeout)
+    }
+
     pub fn snapshot(&self) -> Result<HostSnapshot> {
         let (tx, rx) = unbounded();
         self.ev_tx
@@ -1816,15 +1830,6 @@ impl HostHandle {
             .map_err(|_| Error::Closed)?;
         rx.recv_timeout(Duration::from_secs(10))
             .map_err(|_| Error::Timeout)?
-    }
-
-    /// The current rooms and seats for a host UI returning to a running hub.
-    pub fn room_snapshot(&self) -> Result<RoomState> {
-        let (tx, rx) = unbounded();
-        self.ev_tx
-            .send(Event::RoomSnapshot { reply: tx })
-            .map_err(|_| Error::Closed)?;
-        rx.recv_timeout(Duration::from_secs(10)).map_err(|_| Error::Timeout)
     }
 
     /// Close every client TCP socket without shutting the host down.
@@ -2446,7 +2451,6 @@ impl HostCore {
             self.udp_cookies.remove(&id);
         }
         self.close_older_sessions(id, conn_id);
-        self.ensure_leaf_voice_room(id);
         self.log_connection(id, "connected");
         self.send_control(conn_id, &Control::AuthOk2 { space_id: self.space_id.clone(), your_id: id })?;
         // Who is here, to this device only; then the space's state. In a
@@ -2901,25 +2905,62 @@ impl HostCore {
         let allowed = self.host_settings.room(room).is_some_and(|r| r.history && r.kind == RoomKind::Text)
             && (member == self.self_id || self.host_settings.roles.has(&fp, Some(room), PERM_VIEW));
         let Some(&conn) = self.leaf_to_conn.get(&member) else { return };
-        let (items, more) = if allowed {
-            match self.chat_store.before(room.into(), before, limit as usize) {
-                Ok((msgs, more)) => (
-                    self.as_now(room, msgs)
-                        .into_iter()
-                        .map(|m| protocol::HistoryItem { seq: m.seq, author: m.author, at: m.at, payload: m.payload })
-                        .collect(),
-                    more,
-                ),
-                Err(e) => {
-                    self.note_problem(&format!("history could not be read: {e}"));
-                    (Vec::new(), false)
+        let (page, more) = if allowed { self.kept_history(room, before, limit) } else { (Vec::new(), false) };
+        let items: Vec<_> = page.into_iter()
+            .map(|m| protocol::HistoryItem { seq: m.seq, author: m.author, at: m.at, payload: m.payload })
+            .collect();
+        self.send_to_conn(conn, protocol::encode_app_history(room, &items, more));
+    }
+
+    fn kept_history(&mut self, room: u32, before: u64, limit: u16) -> (Vec<crate::chatstore::Stored>, bool) {
+        match self.chat_store.before(room.into(), before, limit as usize) {
+            Ok((msgs, more)) => (self.as_now(room, msgs), more),
+            Err(e) => {
+                self.note_problem(&format!("history could not be read: {e}"));
+                (Vec::new(), false)
+            }
+        }
+    }
+
+    fn local_history(&mut self, room: u32, before: u64, limit: u16) {
+        let allowed = self.host_settings.room(room).is_some_and(|r| r.history && r.kind == RoomKind::Text)
+            && self.reads(room, self.self_id);
+        let (page, more) = if allowed { self.kept_history(room, before, limit) } else { (Vec::new(), false) };
+        let mut items: Vec<_> = page.into_iter().filter_map(|m| self.local_history_entry(room, m)).collect();
+        space::merge_edits(&mut items);
+        let _ = self.space_tx.try_send(SpaceEvent::History { room, items, more });
+    }
+
+    fn local_history_entry(&mut self, room: u32, stored: crate::chatstore::Stored) -> Option<space::HistoryEntry> {
+        let (author, seq, at) = (stored.author, stored.seq, stored.at);
+        let (pseudonym, fingerprint) = self.lookup_member(author);
+        let base = ChatMessage { sender_leaf: author, pseudonym, fingerprint, is_bot: self.member_is_bot(author), ..Default::default() };
+        let (payload, id) = if stored.payload.get(4) == Some(&protocol::APP_SEALED) {
+            let env = crate::sealed::Envelope::decode(&stored.payload).ok()?;
+            let (id, kind, target, ts) = (env.msg_id, env.kind, env.target, env.ts_ms);
+            if env.room != room {
+                return None;
+            }
+            match with_lookup!(self, who, self.keys.open_history(author, env, &who)) {
+                Ok(Some(m)) => {
+                    if kind == crate::sealed::KIND_EDIT && self.keys.author_of(room, &target) != Some(author) {
+                        return None;
+                    }
+                    (protocol::decode_app_payload(&m.inner).ok()?, Some(id))
                 }
+                Ok(None) if kind == crate::sealed::KIND_POST => {
+                    let chat = ChatMessage { room_id: room, ts, msg_id: id, locked: true, ..base };
+                    let payload = protocol::AppPayload::Unknown { typ: protocol::APP_SEALED, ts };
+                    return Some(space::HistoryEntry { seq, at, chat: Some(chat), payload });
+                }
+                _ => return None,
             }
         } else {
-            // Nothing, said plainly: an empty answer, not silence.
-            (Vec::new(), false)
+            (protocol::decode_app_payload(self.plain_from(author, &stored.payload)?).ok()?, None)
         };
-        self.send_to_conn(conn, protocol::encode_app_history(room, &items, more));
+        let chat = space::history_chat(base, &payload, id)
+            .filter(|c| c.room_id == room || (c.room_id == 0 && room == GENERAL_TEXT_ROOM_ID));
+        Some(space::HistoryEntry { seq, at, chat, payload })
     }
 
     fn send_chat(&mut self, text: String, room_id: u32) -> Result<WireFrame> {
@@ -4605,81 +4646,18 @@ impl HostCore {
         }
     }
 
-    fn default_voice_id(&self) -> Option<u32> {
-        self.host_settings
-            .rooms
-            .iter()
-            .find(|r| r.kind == RoomKind::Voice)
-            .map(|r| r.id)
-    }
-
-    fn ensure_leaf_voice_room(&mut self, leaf: u32) {
-        if self.leaf_room.contains_key(&leaf) {
-            return;
-        }
-        let Some(id) = self.default_voice_id() else {
-            return;
-        };
-        // The host is always placed. A member is placed only in a room they
-        // may see and join; otherwise they are in no voice room until they
-        // pick one they are allowed in.
-        // A bot is never seated in voice unless it was granted the voice scope.
-        let allowed = leaf == self.self_id || {
-            let fp = self.fingerprint_of(leaf);
-            self.host_settings.roles.has(&fp, Some(id), PERM_VIEW)
-                && self.host_settings.roles.has(&fp, Some(id), PERM_JOIN)
-                && (!self.host_settings.roles.is_bot(&fp)
-                    || self.host_settings.roles.bot_has_scope(&fp, crate::bots::SCOPE_VOICE))
-        };
-        // A full room seats no one more (counted among those connected).
-        let max = self.host_settings.room(id).map_or(0, |r| r.max_users) as usize;
-        let full = max > 0
-            && self.leaf_room.iter().filter(|(l, r)| **r == id && (**l == self.self_id || self.leaf_to_conn.contains_key(l))).take(max).count() >= max;
-        if allowed && !full {
-            self.leaf_room.insert(leaf, id);
-        }
-    }
-
     fn current_room_state(&self) -> RoomState {
-        let own = self.self_id;
-        let mut occupancy = Vec::new();
-        let mut push = |leaf: u32| {
-            // Only the host falls back to the default room. Anyone else is
-            // shown where they were really seated, or nowhere: voice is
-            // passed on by the same map, and the list must not say otherwise.
-            let seated = self.leaf_room.get(&leaf).copied();
-            let room = if leaf == own { seated.or_else(|| self.default_voice_id()) } else { seated };
-            if let Some(id) = room {
-                if self
-                    .host_settings
-                    .room(id)
-                    .is_some_and(|r| r.kind == RoomKind::Voice)
-                    && occupancy.iter().all(|(l, _)| *l != leaf)
-                {
-                    occupancy.push((leaf, id));
-                }
-            }
+        let connected = std::iter::once(self.self_id)
+            .chain(self.leaf_to_conn.keys().copied().filter(|leaf| *leaf != self.self_id));
+        let seats = |rooms: &HashMap<u32, u32>, kind| {
+            connected.clone().filter_map(move |leaf| {
+                let id = *rooms.get(&leaf)?;
+                self.host_settings.room(id).filter(|room| room.kind == kind)?;
+                Some((leaf, id))
+            }).collect::<Vec<_>>()
         };
-        push(own);
-        for leaf in self.leaf_to_conn.keys() {
-            push(*leaf);
-        }
-        let mut push_text = |leaf: u32| {
-            if let Some(id) = self.leaf_text.get(&leaf).copied() {
-                if self
-                    .host_settings
-                    .room(id)
-                    .is_some_and(|r| r.kind == RoomKind::Text)
-                    && occupancy.iter().all(|(l, r)| !(*l == leaf && *r == id))
-                {
-                    occupancy.push((leaf, id));
-                }
-            }
-        };
-        push_text(own);
-        for leaf in self.leaf_to_conn.keys() {
-            push_text(*leaf);
-        }
+        let mut occupancy = seats(&self.leaf_room, RoomKind::Voice);
+        occupancy.extend(seats(&self.leaf_text, RoomKind::Text));
         RoomState {
             rooms: self.host_settings.rooms.clone(),
             occupancy,
@@ -4736,7 +4714,6 @@ impl HostCore {
     /// hears just that this member is here (a seat change).
     fn send_space_snapshot(&mut self, conn_id: u64) -> Result<()> {
         self.host_settings.ensure_rooms();
-        self.ensure_leaf_voice_room(self.self_id);
         self.send_to_conn(conn_id, space::policy_payload(&self.host_settings, &self.advertise));
         if self.host_settings.game_files_enabled || self.node.allows_game_files() {
             self.send_to_conn(conn_id, space::game_payload(&self.game));
@@ -4750,7 +4727,16 @@ impl HostCore {
     }
 
     fn assign_voice_room(&mut self, leaf: u32, room_id: u32) -> Result<()> {
-        self.assign_room(leaf, room_id)
+        if room_id != crate::rooms::NO_VOICE_ROOM_ID {
+            return self.assign_room(leaf, room_id);
+        }
+        let Some(old) = self.leaf_room.remove(&leaf) else { return Ok(()) };
+        let res = self.publish_rooms();
+        if !self.hostbots.is_empty() {
+            let member = self.member_ref(leaf);
+            self.hostbot_event(crate::hostbots::Event::Voice { room: old, member, joined: false });
+        }
+        res
     }
 
     fn assign_room(&mut self, leaf: u32, room_id: u32) -> Result<()> {
@@ -4826,15 +4812,8 @@ impl HostCore {
             }
             self.chat_store.drop_room(id.into());
             self.room_changes.remove(&id);
-            if let Some(fallback) = self.default_voice_id() {
-                for r in self.leaf_room.values_mut() {
-                    if *r == id {
-                        *r = fallback;
-                    }
-                }
-            } else {
-                self.leaf_room.retain(|_, r| *r != id);
-            }
+            self.leaf_room.retain(|_, r| *r != id);
+            self.leaf_text.retain(|_, r| *r != id);
         }
 
         self.publish_rooms()?;
@@ -4949,6 +4928,10 @@ impl HostCore {
                 m.flags & transfer::FLAG_THEME == 0 && self.file_allowed(&fp, m.room_id, &m.name)
             }
             Ok(protocol::AppPayload::RoomJoin { room_id }) => {
+                // Leaving only removes the sender's seat and never needs join permission.
+                if room_id == crate::rooms::NO_VOICE_ROOM_ID {
+                    return true;
+                }
                 // Joining a room is how a member gets into voice.
                 if !self.bot_scope_ok(&fp, crate::bots::SCOPE_VOICE, "voice") {
                     return false;
@@ -5502,7 +5485,6 @@ impl HostCore {
 
     fn broadcast_space(&mut self) -> Result<()> {
         self.host_settings.ensure_rooms();
-        self.ensure_leaf_voice_room(self.self_id);
         // Every part is attempted. The first failure is reported after the rest
         // have gone out, so a bad game index cannot keep rooms and roles from a joiner.
         let mut first: Result<()> = Ok(());
@@ -5575,21 +5557,8 @@ impl HostCore {
         self.node = settings.node;
         self.xfer.max_bytes = settings.max_attachment_bytes;
         (self.xfer.keep_bytes, self.xfer.keep_days) = (settings.received_files_max_bytes, settings.received_files_days);
-        let known: std::collections::HashSet<u32> = settings.rooms.iter().map(|r| r.id).collect();
-        if let Some(fallback) = settings
-            .rooms
-            .iter()
-            .find(|r| r.kind == RoomKind::Voice)
-            .map(|r| r.id)
-        {
-            for r in self.leaf_room.values_mut() {
-                if !known.contains(r) {
-                    *r = fallback;
-                }
-            }
-        } else {
-            self.leaf_room.retain(|_, r| known.contains(r));
-        }
+        self.leaf_room.retain(|_, id| settings.room(*id).is_some_and(|room| room.kind == RoomKind::Voice));
+        self.leaf_text.retain(|_, id| settings.room(*id).is_some_and(|room| room.kind == RoomKind::Text));
         settings.save(&self.dir.host_settings())?;
         let _ = crate::node::save_node_kind(&self.dir.node_kind(), settings.node);
         self.conn_live.set_max(settings.max_connections);
@@ -6469,6 +6438,10 @@ fn run_core(
             Event::Remove { leaf, reply } => {
                 let _ = reply.send(core.remove_leaf(leaf));
             }
+            Event::RoomSnapshot { reply } => {
+                let _ = reply.send(core.current_room_state());
+            }
+            Event::LocalHistory { room, before, limit } => core.local_history(room, before, limit),
             Event::Snapshot { reply } => {
                 let res = (|| {
                     Ok(HostSnapshot {
@@ -6482,9 +6455,6 @@ fn run_core(
                     })
                 })();
                 let _ = reply.send(res);
-            }
-            Event::RoomSnapshot { reply } => {
-                let _ = reply.send(core.current_room_state());
             }
             Event::OfferTransfer {
                 path,

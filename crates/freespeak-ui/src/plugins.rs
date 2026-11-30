@@ -25,8 +25,12 @@ pub struct Plugins {
     pub pending: Option<(String, Manifest)>,
     /// The plugin whose panel is open.
     pub open: Option<String>,
+    /// Management summaries for the joined hub which answered the last bot-list request.
+    pub(crate) hub_bots: Option<([u8; 16], Vec<freespeak_core::hostbots::BotConfig>)>,
     runner: Option<Runner>,
     read: bool,
+    voice_hub: Option<[u8; 16]>,
+    voice_members: BTreeMap<u32, (u32, String, bool)>,
 }
 
 impl Plugins {
@@ -70,6 +74,10 @@ impl Plugins {
         self.list.iter().filter(|p| p.enabled && p.paused.is_none()).filter_map(|p| p.manifest.panel.clone().map(|t| (p.manifest.id.clone(), t))).collect()
     }
 
+    fn send_in(&self, hub: Option<[u8; 16]>, cmd: Cmd) {
+        if let Some(r) = &self.runner { r.send_in(hub, cmd); }
+    }
+
     pub fn send(&self, cmd: Cmd) {
         if let Some(r) = &self.runner {
             r.send(cmd);
@@ -81,6 +89,39 @@ impl Plugins {
         if self.list.iter().any(|p| p.enabled && p.grant.has(freespeak_core::plugins::Permission::Messages)) {
             self.send(Cmd::Event(PluginEvent::Message { room, author: author.to_owned(), text: text.to_owned(), mention }));
         }
+    }
+
+    /// Publish only changes in voice nodes visible to the member in the open hub.
+    pub(crate) fn voice_changed(&mut self, session: &crate::model::SessionState) {
+        use freespeak_core::plugins::{Permission, VoiceChange};
+        let active = !session.is_dm && self.list.iter().any(|p| p.enabled && p.paused.is_none() && p.grant.has(Permission::Voice));
+        let hub = session.roster_id.filter(|_| active);
+        if hub != self.voice_hub {
+            self.voice_members.clear();
+            self.voice_hub = hub;
+        }
+        if hub.is_none() { return; }
+        let mut now = BTreeMap::new();
+        for m in &session.members {
+            let Some(room) = session.rooms.voice_room_of(m.leaf) else { continue };
+            if !session.is_host && !session.role_state.has(&session.own_fp, Some(room), freespeak_core::roles::PERM_VIEW) { continue; }
+            let talking = session.last_spoke.get(&m.leaf).is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(400));
+            now.insert(m.leaf, (room, m.name.clone(), talking));
+        }
+        let send = |room, name: &str, what| {
+            self.send_in(hub, Cmd::Event(PluginEvent::Voice { room, member: name.to_owned(), what }));
+        };
+        for (leaf, (room, name, _)) in &self.voice_members {
+            if now.get(leaf).is_none_or(|v| v.0 != *room) { send(*room, name, VoiceChange::Left); }
+        }
+        for (leaf, (room, name, talking)) in &now {
+            let previous = self.voice_members.get(leaf).filter(|v| v.0 == *room);
+            if previous.is_none() { send(*room, name, VoiceChange::Joined); }
+            if *talking != previous.is_some_and(|v| v.2) {
+                send(*room, name, if *talking { VoiceChange::Talking } else { VoiceChange::Quiet });
+            }
+        }
+        self.voice_members = now;
     }
 
     fn drain(&mut self) -> Vec<Note> {
@@ -95,6 +136,16 @@ pub fn asks(m: &Manifest) -> Vec<String> {
     out
 }
 
+pub(crate) fn read_plugin(path: &Path) -> Result<(String, Manifest), String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| crate::lang::error(&e))?;
+    let mut source = String::new();
+    file.take((512 << 10) + 1).read_to_string(&mut source).map_err(|e| crate::lang::error(&e))?;
+    if source.len() > 512 << 10 { return Err(t("That plugin file is too large.").into()); }
+    let manifest = Manifest::read(&source).map_err(|e| crate::lang::error(&e))?;
+    Ok((source, manifest))
+}
+
 impl Model {
     /// Read the plugins the first time they are needed.
     pub fn plugins_ready(&mut self) {
@@ -106,20 +157,9 @@ impl Model {
 
     /// Read a plugin file; what it asks for waits for the person's yes.
     pub fn plugin_open_file(&mut self, path: &Path) {
-        let source = match std::fs::read_to_string(path) {
-            Ok(s) if s.len() <= 512 << 10 => s,
-            Ok(_) => {
-                self.error = Some(t("That plugin file is too large.").into());
-                return;
-            }
-            Err(e) => {
-                self.error = Some(crate::lang::error(&e));
-                return;
-            }
-        };
-        match Manifest::read(&source) {
-            Ok(m) => self.plugins.pending = Some((source, m)),
-            Err(e) => self.error = Some(crate::lang::error(&e)),
+        match read_plugin(path) {
+            Ok(plugin) => self.plugins.pending = Some(plugin),
+            Err(why) => self.error = Some(why),
         }
         self.dirty |= dirty::SETTINGS | dirty::PLUGINS;
     }
@@ -166,6 +206,24 @@ impl Model {
         });
     }
 
+    pub fn plugin_permission(&mut self, id: &str, permission: freespeak_core::plugins::Permission, allow: bool) {
+        self.plugins.errors.remove(id);
+        self.plugin_change(id, |p| {
+            p.grant.permissions.retain(|v| *v != permission);
+            if allow && p.manifest.permissions.contains(&permission) {
+                p.grant.permissions.push(permission);
+                p.grant.permissions.sort();
+            }
+        });
+    }
+
+    pub fn plugin_web_permission(&mut self, id: &str, host: &str, allow: bool) {
+        self.plugin_change(id, |p| {
+            p.grant.web.retain(|v| v != host);
+            if allow && p.manifest.web.iter().any(|v| v == host) { p.grant.web.push(host.to_owned()); }
+        });
+    }
+
     pub fn plugin_setting(&mut self, id: &str, key: &str, value: String) {
         let k = key.to_owned();
         self.plugin_change(id, move |p| match p.settings.iter_mut().find(|(x, _)| *x == k) {
@@ -191,11 +249,15 @@ impl Model {
 
     /// A button on a plugin's panel, with the text node open now.
     pub fn plugin_button(&mut self, id: &str, button: &str) {
+        self.plugin_form(id, button, Default::default());
+    }
+
+    pub fn plugin_form(&mut self, id: &str, button: &str, fields: freespeak_core::widget::ControlProps) {
         let room = match &self.screen {
             Screen::Session(s) if !s.is_dm => Some(s.current_text_room),
             _ => None,
         };
-        self.plugins.send(Cmd::Button { plugin: id.to_owned(), id: button.to_owned(), room });
+        self.plugins.send_in(self.session_ref().filter(|s| !s.is_dm).and_then(|s| s.roster_id), Cmd::Button { plugin: id.to_owned(), id: button.to_owned(), room, fields });
     }
 
     /// When the typed text is one of a plugin's commands, it goes to the plugin, not the node.
@@ -209,7 +271,7 @@ impl Model {
             Screen::Session(s) if !s.is_dm => s.current_text_room,
             _ => return false,
         };
-        self.plugins.send(Cmd::Event(PluginEvent::Command { command: name, args, room }));
+        self.plugins.send_in(self.session_ref().and_then(|s| s.roster_id), Cmd::Event(PluginEvent::Command { command: name, args, room }));
         true
     }
 
@@ -224,13 +286,14 @@ impl Model {
                     };
                     self.dirty |= dirty::PLUGINS;
                 }
-                Note::Out { plugin, out } => self.plugin_out(&plugin, out),
+                Note::Out { plugin, hub, out } => self.plugin_out(&plugin, hub, out),
             }
         }
     }
 
-    fn plugin_out(&mut self, plugin: &str, out: Out) {
-        let name = self.plugins.name(plugin);
+    fn plugin_out(&mut self, plugin: &str, hub: Option<[u8; 16]>, out: Out) {
+        let Some(p) = self.plugins.list.iter().find(|p| p.manifest.id == plugin && p.enabled) else { return };
+        let name = p.manifest.name.clone();
         match out {
             Out::Say(text) => {
                 if let Screen::Session(s) = &mut self.screen {
@@ -241,10 +304,13 @@ impl Model {
                 }
             }
             Out::Notify { title, text } => {
-                self.notices.push((tf!("{}: {}", name, title), text));
+                if p.grant.has(freespeak_core::plugins::Permission::Notify) { self.notices.push((tf!("{}: {}", name, title), text)); }
             }
             Out::Send { room, text } => {
-                self.send_text_in(&text, room);
+                if p.grant.has(freespeak_core::plugins::Permission::Send) && hub.is_some()
+                    && self.session_ref().is_some_and(|s| !s.is_dm && s.roster_id == hub) {
+                    self.send_text_in(&text, room);
+                }
             }
             Out::Error(why) => {
                 self.plugins.errors.insert(plugin.to_owned(), why);
@@ -271,11 +337,16 @@ pub fn granted(g: &Grant) -> Vec<String> {
 /// The permissions' words as the interface shows them, written out so the language template
 /// lists each one ([`asks`] looks them up from `Permission::describe`).
 #[allow(dead_code)]
-fn permission_words() -> [&'static str; 4] {
+fn permission_words() -> [&'static str; 9] {
     [
         t("Read messages in the hub nodes you can see"),
         t("Send messages as you, when you use its commands or buttons"),
         t("Show you notifications"),
         t("See who is in voice and who is talking"),
+        t("Place FreeSpeak chat and composer controls in its panel"),
+        t("Place FreeSpeak microphone and voice controls in its panel"),
+        t("Place FreeSpeak screen sharing controls in its panel"),
+        t("Place FreeSpeak stage widgets and theme art in its panel"),
+        t("Place FreeSpeak hub navigation and settings controls in its panel"),
     ]
 }

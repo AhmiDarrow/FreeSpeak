@@ -253,7 +253,7 @@ struct RingView {
 
 fn ring_view(m: &Model) -> Option<RingView> {
     let Screen::Session(s) = &m.screen else { return None };
-    let room = s.rooms.voice_room_of(s.own_leaf)?;
+    let room = s.voice_room()?;
     let labels = model::space_view_labels(&s.members);
     let bots = s.role_state.bots().to_vec();
     let sharers = s.share.sharers(s.own_leaf);
@@ -293,7 +293,8 @@ pub fn ring_area(ui: &Ui, fs: &Fs) -> El {
         // Leave room for the chat composer when the phone's keyboard reduces the viewport.
         // The ring also steps aside while the invite or safety numbers need the same space.
         let height = room.get();
-        let crowded = short_room(height)
+        let narrow = f1.width.get() < 800.0;
+        let crowded = short_room(height) || (narrow && height > 0.0 && height < 560.0)
             || (panels.get() > 0.0 && height - panels.get() - 110.0 < 300.0);
         !crowded && f1.with(|m| !m.settings.ring_hidden && m.in_voice() && !with_session(m, |s| s.share.wants_side()))
     });

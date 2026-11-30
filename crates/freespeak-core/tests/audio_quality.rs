@@ -161,9 +161,11 @@ fn run() -> Result<(), String> {
         quality: quality.clone(),
     };
     for (i, t) in talkers.iter().enumerate() {
+        t.join_room(freespeak_core::rooms::GENERAL_VOICE_ROOM_ID).map_err(|e| format!("join talker {i}: {e}"))?;
         t.start_voice(cfg.clone())
             .map_err(|e| format!("start_voice talker {i}: {e}"))?;
     }
+    listener.join_room(freespeak_core::rooms::GENERAL_VOICE_ROOM_ID).map_err(|e| format!("join listener: {e}"))?;
     listener
         .start_voice(cfg)
         .map_err(|e| format!("start_voice listener: {e}"))?;

@@ -129,6 +129,22 @@ pub fn preview(settings: &Settings, chime: Chime) {
     });
 }
 
+/// A quiet repeating Home melody. Removing Home or switching music off drops its stream.
+pub fn home_music(speaker: Option<String>, volume: u8) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    use std::sync::{Arc, atomic::AtomicBool};
+    let stop = Arc::new(AtomicBool::new(false));
+    let cancelled = stop.clone();
+    let _ = std::thread::Builder::new().name("fs-home-music".into()).spawn(move || {
+        let melody = [(261.63, 0, 1400), (392.0, 750, 1150), (329.63, 1500, 1400),
+            (293.66, 3000, 1400), (440.0, 3750, 1150), (349.23, 4500, 1400),
+            (261.63, 6000, 1700), (392.0, 7000, 1400), (329.63, 8000, 2000)];
+        let mut track = notes(&melody, f32::from(volume) / 300.0);
+        track.resize(48_000 * 12, 0);
+        let _ = audio::play_loop(speaker.as_deref(), &track, &cancelled);
+    });
+    stop
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

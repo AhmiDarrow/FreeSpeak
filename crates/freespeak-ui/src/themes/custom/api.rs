@@ -342,7 +342,7 @@ impl Props for LuaProps<'_> {
 pub struct Cx {
     pub fs: Fs,
     pub win: Window,
-    pub entry: Rc<Entry>,
+    pub entry: Option<Rc<Entry>>,
     pub art: Rc<Art>,
     pub rooms: Memo<Vec<Room>>,
     pub people: Memo<Vec<Person>>,
@@ -354,7 +354,7 @@ pub struct Cx {
 }
 
 impl Cx {
-    pub fn new(fs: &Fs, win: &Window, entry: Rc<Entry>, art: Rc<Art>) -> Cx {
+    pub fn new(fs: &Fs, win: &Window, entry: Option<Rc<Entry>>, art: Rc<Art>) -> Cx {
         let (s, r, f) = (fs.revs.settings, fs.revs.rooms, fs.clone());
         let room_art = Memo::new(move || {
             s.get();
@@ -377,7 +377,7 @@ impl Cx {
             Some(id) => ["pixel", "sheet", "png", "webp", "gif", "jpg", "svg"]
                 .iter()
                 .map(|ext| format!("art/rooms/{id}.{ext}"))
-                .find(|p| self.entry.pkg.file(p).is_some())
+                .find(|p| self.entry.as_ref().is_some_and(|e| e.pkg.file(p).is_some()))
                 .or(fallback),
             None => fallback,
         }

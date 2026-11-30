@@ -49,10 +49,26 @@ pub enum Permission {
     Send,
     Notify,
     Voice,
+    ChatControls,
+    VoiceControls,
+    ShareControls,
+    HubControls,
+    StageControls,
 }
 
 impl Permission {
-    pub const ALL: [Permission; 4] = [Permission::Messages, Permission::Send, Permission::Notify, Permission::Voice];
+    pub const ALL: [Permission; 9] = [Permission::Messages, Permission::Send, Permission::Notify, Permission::Voice, Self::ChatControls, Self::VoiceControls, Self::ShareControls, Self::HubControls, Self::StageControls];
+
+    pub fn for_control(control: crate::widget::NativeControl) -> Self {
+        use crate::widget::NativeControl::*;
+        match control {
+            Markup | Image | Sprite | Scene | Orbit | Path | BigButton | BigToggle | Display => Self::StageControls,
+            Composer | Chat | Timeline => Self::ChatControls,
+            VoiceBar | Mic | Deafen | TalkMode | HoldToTalk | Clock | Fader | Knob | Tuner => Self::VoiceControls,
+            ShareControls | ShareStage => Self::ShareControls,
+            Settings | Hub | Trust | Rooms | Room | People | Seat | Avatar => Self::HubControls,
+        }
+    }
 
     pub fn key(self) -> &'static str {
         match self {
@@ -60,6 +76,11 @@ impl Permission {
             Permission::Send => "send",
             Permission::Notify => "notify",
             Permission::Voice => "voice",
+            Self::ChatControls => "ui.chat",
+            Self::VoiceControls => "ui.voice",
+            Self::ShareControls => "ui.share",
+            Self::HubControls => "ui.hub",
+            Self::StageControls => "ui.stage",
         }
     }
 
@@ -74,6 +95,11 @@ impl Permission {
             Permission::Send => "Send messages as you, when you use its commands or buttons",
             Permission::Notify => "Show you notifications",
             Permission::Voice => "See who is in voice and who is talking",
+            Self::ChatControls => "Place FreeSpeak chat and composer controls in its panel",
+            Self::VoiceControls => "Place FreeSpeak microphone and voice controls in its panel",
+            Self::ShareControls => "Place FreeSpeak screen sharing controls in its panel",
+            Self::StageControls => "Place FreeSpeak stage widgets and theme art in its panel",
+            Self::HubControls => "Place FreeSpeak hub navigation and settings controls in its panel",
         }
     }
 }
@@ -86,6 +112,10 @@ pub struct Grant {
 }
 
 impl Grant {
+    pub fn allows_control(&self, control: crate::widget::NativeControl) -> bool {
+        self.has(Permission::for_control(control)) &&
+            (control != crate::widget::NativeControl::VoiceBar || self.has(Permission::ShareControls))
+    }
     pub fn is_empty(&self) -> bool {
         self.permissions.is_empty() && self.web.is_empty()
     }
@@ -362,7 +392,7 @@ pub enum PluginEvent {
     Message { room: u32, author: String, text: String, mention: bool },
     Voice { room: u32, member: String, what: VoiceChange },
     /// A button on its panel; `room` is the node open at the time.
-    Button { id: String, room: Option<u32> },
+    Button { id: String, room: Option<u32>, fields: crate::widget::ControlProps },
     /// The member changed one of its settings.
     Settings,
 }
@@ -685,6 +715,7 @@ impl Plugin {
         let ctx = Arc::new(Mutex::new(Ctx { limits, ..Ctx::default() }));
         register(&mut sb, &ctx).map_err(lua_err)?;
         sb.run(widgets::PRELUDE, "ui").map_err(lua_err)?;
+        sb.run("function ui.component(name, props) local t = props or {}; t.__kind = 'component'; t.__control = name; return t end; function ui.markup(source, bindings) local t = bindings or {}; t.source = source; return ui.component('markup', t) end", "components").map_err(lua_err)?;
         sb.set_time_limit(Some((watchdog(Duration::from_millis(limits.cpu_ms.into()), Duration::from_millis(limits.wall_ms.into())), Duration::from_millis(limits.cpu_ms.into()))));
         sb.load_module(MODULE, source).map_err(lua_err)?;
         let meta = sb.run(&format!("if type({MODULE}) ~= 'table' then error('a plugin returns a table', 0) end {READ} return data({MODULE}, 0), type({MODULE}.view) == 'function'"), "meta").map_err(lua_err)?;
@@ -836,8 +867,9 @@ impl Plugin {
                 }
                 ("on_voice", vec![t(vec![("room", Value::Int(*room as i64)), ("member", Value::str(member.clone())), ("what", Value::str(what.key()))])], None)
             }
-            PluginEvent::Button { id, room } => {
-                let ev = t(vec![("room", room.map_or(Value::Nil, |r| Value::Int(r as i64)))]);
+            PluginEvent::Button { id, room, fields } => {
+                let fields = Value::Table(fields.iter().map(|(k, v)| (Value::str(k.clone()), Value::str(v.clone()))).collect());
+                let ev = t(vec![("room", room.map_or(Value::Nil, |r| Value::Int(r as i64))), ("fields", fields)]);
                 ("on_button", vec![Value::str(id.clone()), ev], *room)
             }
             PluginEvent::Settings => ("on_settings", Vec::new(), None),
@@ -914,7 +946,7 @@ impl Plugin {
         };
         self.take();
         let e = match out.first() {
-            Some(v @ Value::Table(_)) => widgets::element(v, 0)?,
+            Some(v @ Value::Table(_)) => widgets::panel_element(v, 0, &|c| self.grant().allows_control(c))?,
             _ => Element::Spacer,
         };
         e.check()?;

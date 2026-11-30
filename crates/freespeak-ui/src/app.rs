@@ -40,6 +40,7 @@ pub fn theme_for(m: &Model) -> remedy_ui::style::Theme {
         theme.type_scale.body *= k;
         theme.type_scale.title *= k;
     }
+    crate::style::apply_preferences(&mut theme, &m.settings);
     theme
 }
 
@@ -53,7 +54,7 @@ pub fn theme_for_dir(dir: &std::path::Path, skin: &str) -> remedy_ui::style::The
 /// The app's configuration: its name, and its skin as the theme with FreeSpeak's sheet.
 pub fn config(fs: &Fs) -> AppConfig {
     let (renderer, vsync) = fs.with(|m| (m.settings.renderer.clone(), m.settings.vsync));
-    let config = crate::fonts::ship(AppConfig::new("FreeSpeak")).theme(fs.with(theme_for), crate::style::sheet).vsync(vsync);
+    let config = crate::fonts::ship(AppConfig::new("FreeSpeak").data_dir(fs.with(|m| m.data_dir.clone()))).theme(fs.with(theme_for), crate::style::sheet).vsync(vsync);
     // Settings → Graphics → Renderer, read at start as before: the graphics card (falling
     // back to the processor when it cannot draw), or the processor only.
     match renderer.as_str() {
@@ -178,6 +179,13 @@ pub fn open_with(app: &App, fs: &Fs, start_hidden: bool) -> Window {
         ui.root().child(root);
         way_back_key(ui, &fs2);
         follow_model(&app2, &fs2, win, ui);
+        let save = fs2.clone();
+        win.on_close_request(move |_| {
+            save.act_on(0, |m| m.checkpoint_text_workspace(true));
+            true
+        });
+        follow_node_window(&app2, &fs2, win, ui);
+        crate::panels::follow_windows(&app2, &fs2, win, ui);
         notifications(&app2, &fs2, win, ui, ptt);
         if start_hidden {
             start_in_tray(&app2, win, ui);
@@ -204,10 +212,10 @@ pub fn ambient_policy(s: &freespeak_core::settings::Settings) -> remedy_ui::view
     use freespeak_core::settings::AnimatedBackgrounds as Ab;
     use remedy_ui::view::{AmbientMode, AmbientPolicy};
     let mut p = AmbientPolicy::default();
-    p.mode = match s.animated_backgrounds {
-        Ab::Full => AmbientMode::Full,
-        Ab::Light => AmbientMode::Light,
-        Ab::Still => AmbientMode::Off,
+    p.mode = match (s.lightweight_graphics, s.animated_backgrounds) {
+        (true, _) | (_, Ab::Still) => AmbientMode::Off,
+        (false, Ab::Full) => AmbientMode::Full,
+        (false, Ab::Light) => AmbientMode::Light,
     };
     if !s.backgrounds_slow_unfocused {
         p.unfocused_fps = p.fps;
@@ -304,6 +312,7 @@ fn notifications(app: &App, fs: &Fs, win: &Window, ui: &Ui, ptt: ForegroundPtt) 
 /// changes, coming to the front, quitting.
 fn follow_model(app: &App, fs: &Fs, win: &Window, ui: &Ui) {
     let (fs2, app2, win2) = (fs.clone(), app.clone(), win.clone());
+    let applied_theme = std::cell::RefCell::new(fs.with(theme_for));
     let settings = fs.revs.settings;
     let screen = fs.revs.screen;
     let _ = ui.root().bind(move || {
@@ -317,7 +326,10 @@ fn follow_model(app: &App, fs: &Fs, win: &Window, ui: &Ui) {
             ui.set_text_rendering(fs2.with(|m| text_rendering(&m.settings)));
         }
         let (theme, zoom, hide) = fs2.with(|m| (theme_for(m), f32::from(m.settings.ui_scale.clamp(50, 300)) / 100.0, m.settings.close_to_tray));
-        app2.set_theme(theme);
+        if *applied_theme.borrow() != theme {
+            *applied_theme.borrow_mut() = theme.clone();
+            app2.set_theme(theme);
+        }
         // A right-to-left language lays the window out mirrored, and the engine's own
         // words, dates and numbers follow the language picked.
         let (rtl, code) = (crate::lang::is_rtl(), fs2.with(|m| m.settings.language.clone()));
@@ -456,12 +468,20 @@ fn shell(ui: &Ui, fs: &Fs, win: &Window, ptt: &ForegroundPtt) -> El {
     let rail = views::rail::rail(ui, fs);
     // Screens taller than the window scroll inside it: nothing here grows past it.
     let root = w::row(ui)
+        .variant("workspace")
         .grow(1.0)
         .fill_width()
         .layout(|l| l.min_height = remedy_ui::layout::Length::Px(0.0))
         .align(Align::Stretch)
         .child(rail)
         .child(main);
+    let workspace = root.clone();
+    let (rev, f) = (fs.revs.settings, fs.clone());
+    let root = root.bind(move || {
+        rev.get();
+        let reverse = f.with(|m| m.settings.navigation_right) != crate::lang::is_rtl();
+        let _ = workspace.clone().layout(|l| l.reverse = reverse);
+    });
     // On the window itself, so they work when nothing has focus too.
     keys(fs, &ui.root(), ptt);
     // Everything that can be used says what it does when the pointer rests on it.
@@ -480,19 +500,85 @@ fn shell(ui: &Ui, fs: &Fs, win: &Window, ptt: &ForegroundPtt) -> El {
     })
 }
 
+/// The node window follows the main session and redocks on native close.
+fn follow_node_window(app: &App, fs: &Fs, main: &Window, ui: &Ui) {
+    let (app, f, main) = (app.clone(), fs.clone(), main.clone());
+    let open = fs.nodes_detached;
+    let screen = fs.revs.screen;
+    let window = std::rc::Rc::new(std::cell::RefCell::new(None::<Window>));
+    let main_panel = window.clone();
+    main.on_closed(move || {
+        if let Some(panel) = main_panel.borrow_mut().take() {
+            panel.close();
+        }
+        open.set_if_changed(false);
+    });
+    let _ = ui.root().bind(move || {
+        screen.get();
+        let active = f.with(|m| m.session_ref().is_some_and(|s| !s.is_dm));
+        if !open.get() || !active {
+            if let Some(panel) = window.borrow_mut().take() {
+                panel.close();
+            }
+            if !active {
+                open.set_if_changed(false);
+            }
+            return;
+        }
+        if window.borrow().is_some() {
+            return;
+        }
+        let current = f.clone();
+        let panel = app.open(WindowSpec::new(t("Nodes and people")).size(320.0, 680.0).min_size(280.0, 380.0), move |ui, win| {
+            let unit = ui.theme().spacing.unit;
+            let dock = w::icon_button(ui, w::Icon::Restore, t("Dock node sidebar"), move || open.set_if_changed(false));
+            let header = w::row(ui).fill_width().align(Align::Center).gap(unit * 2.0)
+                .variant("conversation-header").padding(Insets::all(unit * 2.0))
+                .child(w::heading(ui, 3, t("Nodes and people")).grow(1.0)).child(dock);
+            let sidebar = views::session::node_panel(ui, &current).grow(1.0).fill_width();
+            let root = ui.root();
+            let layout = root.clone();
+            let settings = current.revs.settings;
+            let (child_window, child_ui) = (win.clone(), ui.clone());
+            root.child(w::column(ui).grow(1.0).fill_width().child(header).child(sidebar)).bind(move || {
+                settings.get();
+                let _ = layout.clone().layout(|l| l.direction = if crate::lang::is_rtl() {
+                    remedy_ui::layout::Direction::Rtl
+                } else {
+                    remedy_ui::layout::Direction::Ltr
+                });
+                let zoom = current.with(|m| f32::from(m.settings.ui_scale.clamp(50, 300)) / 100.0);
+                if (child_window.zoom() - zoom).abs() > f32::EPSILON {
+                    child_window.set_zoom(zoom);
+                }
+                child_ui.set_text_rendering(current.with(|m| text_rendering(&m.settings)));
+            });
+            crate::tooltips::enable(ui);
+        });
+        let slot = std::rc::Rc::downgrade(&window);
+        let closing = panel.clone();
+        panel.on_closed(move || {
+            if slot.upgrade().is_some_and(|slot| slot.borrow().as_ref() == Some(&closing)) {
+                open.set_if_changed(false);
+            }
+        });
+        *window.borrow_mut() = Some(panel);
+    });
+}
+
 /// Ctrl+Shift+T, the way back to Traditional (docs/design/themes.md), on the window
 /// itself: seen before a focused field (the capture phase) and when nothing has focus.
 fn way_back_key(ui: &Ui, fs: &Fs) {
     let (f1, f2) = (fs.clone(), fs.clone());
     let _ = ui.root().on_key_capture(move |e| {
-        if is_way_back(e) {
+        if is_way_back(e) && !crate::background::bridge().recording() {
             f1.act(crate::themes::way_back);
             return true;
         }
         navigation_key(e, &f1)
     });
     let _ = ui.root().on_key(move |e| {
-        if is_way_back(e) {
+        if is_way_back(e) && !crate::background::bridge().recording() {
             f2.act(crate::themes::way_back);
             return true;
         }
@@ -559,6 +645,7 @@ fn keys(fs: &Fs, root: &El, ptt: &ForegroundPtt) {
         }
         let before = held.replace(e.buttons);
         let released = mouse_ptt.release_if(&fm, |input| input.releases_mouse(e));
+        if crate::background::bridge().recording() { return released; }
         let (in_session, ptt_on, ptt, mute, deafen) = fm.with(|m| {
             (
                 matches!(m.screen, crate::model::Screen::Session(_)),
@@ -594,7 +681,7 @@ fn keys(fs: &Fs, root: &El, ptt: &ForegroundPtt) {
     let (capture_fs, capture_ptt) = (fs.clone(), ptt.clone());
     let _ = root.clone().on_key_capture(move |e| {
         capture_ptt.release_if(&capture_fs, |input| input.releases_key(e));
-        false
+        crate::text_workspace::shortcut(&capture_fs, e)
     });
     let (fs, ptt_hold) = (fs.clone(), ptt.clone());
     let _ = root.clone().on_key(move |e| {
@@ -604,6 +691,7 @@ fn keys(fs: &Fs, root: &El, ptt: &ForegroundPtt) {
         if navigation_key(e, &fs) {
             return true;
         }
+        if crate::background::bridge().recording() { return false; }
         // Settings → General's keys while FreeSpeak has focus and no field took the key:
         // push to talk (held), mute and deafen.
         let (in_session, ptt, mute, deafen) = fs.with(|m| {
@@ -806,13 +894,16 @@ fn screen(ui: &Ui, fs: &Fs, win: &Window) -> El {
         let (f1, f2, f3, f4, f5, f6, f7, f8) = (fs.clone(), fs.clone(), fs.clone(), fs.clone(), fs.clone(), fs.clone(), fs.clone(), fs.clone());
         let (u9, u10, f9, f10) = (ui.clone(), ui.clone(), fs.clone(), fs.clone());
         let win = win.clone();
+        let plugin_window = win.clone();
+        let (uh, fh) = (ui.clone(), fs.clone());
         vec![
+            (Box::new(move || matches!(overlay.get(), Overlay::HubSettings(_))), Box::new(move || crate::settings::hub_screen(&uh, &fh))),
             (Box::new(move || overlay.get() == Overlay::Help), Box::new(move || views::help::screen(&u1, &f1))),
             (Box::new(move || overlay.get() == Overlay::Settings), Box::new(move || crate::settings::screen(&u2, &f2))),
             (Box::new(move || overlay.get() == Overlay::Find), Box::new(move || views::find::screen(&u7, &f7))),
             (Box::new(move || overlay.get() == Overlay::QuickSwitch), Box::new(move || views::navigation::screen(&u9, &f9, false))),
             (Box::new(move || overlay.get() == Overlay::CatchUp), Box::new(move || views::navigation::screen(&u10, &f10, true))),
-            (Box::new(move || overlay.get() == Overlay::Plugin), Box::new(move || views::plugins::panel(&u8, &f8))),
+                (Box::new(move || overlay.get() == Overlay::Plugin), Box::new(move || views::plugins::panel(&u8, &f8, &plugin_window))),
             (
                 Box::new(move || overlay.get() == Overlay::None && kind.get() == 0),
                 Box::new(move || views::first_run::screen(&u3, &f3)),
@@ -821,7 +912,15 @@ fn screen(ui: &Ui, fs: &Fs, win: &Window) -> El {
             (Box::new(move || overlay.get() == Overlay::None && kind.get() == 2), Box::new(move || views::connecting(&u5, &f5))),
             (
                 Box::new(move || overlay.get() == Overlay::None && kind.get() == 3),
-                Box::new(move || crate::themes::session_screen(&u6, &f6, &win)),
+                Box::new(move || {
+                    f6.act_on(0, |m| {
+                        let dir = m.session_ref().filter(|s| s.is_host && !s.is_dm).map(|s| s.session_dir.clone()).unwrap_or_else(|| m.data_dir.clone());
+                        if m.editing_host_dir != dir {
+                            if let Err(e) = m.load_host_settings(dir) { m.error = Some(crate::lang::error(&e)); }
+                        }
+                    });
+                    crate::themes::session_screen(&u6, &f6, &win)
+                }),
             ),
         ]
     };
@@ -841,7 +940,7 @@ fn screen(ui: &Ui, fs: &Fs, win: &Window) -> El {
         });
         let _ = body.clone().child(part);
     }
-    body
+    body.child(views::home::modals(ui, fs))
 }
 
 /// Where the window keeps its data: the data directory it was opened on.
@@ -871,6 +970,9 @@ mod ambient_tests {
         let p = super::ambient_policy(&s);
         assert_eq!((p.mode, p.unfocused_fps, p.power_saving_fps), (AmbientMode::Light, p.fps, Some(0)));
         s.animated_backgrounds = AnimatedBackgrounds::Still;
+        assert_eq!(super::ambient_policy(&s).mode, AmbientMode::Off);
+        s.animated_backgrounds = AnimatedBackgrounds::Full;
+        s.lightweight_graphics = true;
         assert_eq!(super::ambient_policy(&s).mode, AmbientMode::Off);
     }
 }

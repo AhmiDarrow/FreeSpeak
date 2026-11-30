@@ -40,6 +40,7 @@ pub struct Bridge {
     state: Mutex<BgState>,
     control: Mutex<Option<VoiceControl>>,
     keys: Mutex<HotkeyConfig>,
+    recording: AtomicBool,
     hidden: AtomicBool,
     quitting: AtomicBool,
     /// Bumped whenever the hotkey thread changed the state, so the UI can follow.
@@ -296,6 +297,7 @@ pub fn bridge() -> Arc<Bridge> {
                 state: Mutex::new(BgState::default()),
                 control: Mutex::new(None),
                 keys: Mutex::new(HotkeyConfig::default()),
+                recording: AtomicBool::new(false),
                 hidden: AtomicBool::new(false),
                 quitting: AtomicBool::new(false),
                 changes: AtomicU64::new(0),
@@ -385,6 +387,14 @@ impl Bridge {
             st.deafened = deafened;
         }
         platform_changed(self);
+    }
+
+    pub fn set_recording(&self, on: bool) {
+        self.recording.store(on, Ordering::Relaxed);
+    }
+
+    pub fn recording(&self) -> bool {
+        self.recording.load(Ordering::Relaxed)
     }
 
     pub fn set_hotkeys(&self, cfg: HotkeyConfig) {
@@ -552,7 +562,7 @@ fn hotkey_loop(b: Arc<Bridge>) {
     loop {
         let cfg = b.keys.lock().map(|k| k.clone()).unwrap_or_default();
         let in_voice = b.state.lock().map(|s| s.in_voice).unwrap_or(false);
-        if !cfg.enabled || !in_voice {
+        if !cfg.enabled || !in_voice || b.recording() {
             if ptt_was {
                 b.set_ptt(false);
                 ptt_was = false;

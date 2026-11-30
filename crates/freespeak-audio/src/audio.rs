@@ -221,6 +221,16 @@ pub fn play_clip(output_name: Option<&str>, pcm: &[Sample]) -> Result<()> {
     }
 }
 
+/// Plays a repeating 48 kHz mono track on the speaker until the owner signals stop.
+pub fn play_loop(output_name: Option<&str>, pcm: &[Sample], stop: &AtomicBool) -> Result<()> {
+    #[cfg(feature = "devices")]
+    if !pcm.is_empty() && AudioBackendKind::Auto.resolve() == AudioBackendKind::Cpal {
+        return device::play_loop(output_name, pcm, stop);
+    }
+    let _ = (output_name, pcm, stop);
+    Ok(())
+}
+
 /// What a microphone test heard.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MicTestResult {

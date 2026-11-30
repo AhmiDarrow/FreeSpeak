@@ -340,3 +340,20 @@ pub(super) fn play_clip(output_name: Option<&str>, pcm: &[Sample]) -> Result<()>
     thread::sleep(Duration::from_millis(pcm.len() as u64 * 1000 / 48_000 + 120));
     Ok(())
 }
+
+pub(super) fn play_loop(output_name: Option<&str>, pcm: &[Sample], stop: &AtomicBool) -> Result<()> {
+    let device = pick_device(&cpal::default_host(), output_name, false)?;
+    let (mut producer, consumer) = HeapRb::<Sample>::new(RING_CAPACITY / 4).split();
+    let lost = Arc::new(AtomicBool::new(false));
+    let stream = build_output(&device, consumer, &lost)?;
+    let mut at = producer.push_slice(pcm) % pcm.len();
+    stream.play().map_err(|e| Error::protocol(format!("audio output play: {e}")))?;
+    while !stop.load(Ordering::Relaxed) && !lost.load(Ordering::Relaxed) {
+        let written = producer.push_slice(&pcm[at..]);
+        at = (at + written) % pcm.len();
+        if written == 0 {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    Ok(())
+}

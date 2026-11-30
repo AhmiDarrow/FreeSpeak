@@ -204,18 +204,27 @@ fn general_saves_name_keys_and_switches() {
     flip(&mut app, "Start minimized to the tray");
     flip(&mut app, "Write a diagnostic log file");
     flip(&mut app, "Global hotkeys (work while a game or another app has focus)");
-    type_into(&mut app, Role::TextInput, "Push to talk (hold)", "F13");
-    type_into(&mut app, Role::TextInput, "Push to talk", "Space");
+    for (action, key) in [("Push to talk (hold)", Key::F(13)), ("Push to talk", Key::Space)] {
+        let name = names(&app).into_iter().find(|n| n.starts_with(&format!("{action}  ·  "))).unwrap();
+        assert!(app.press(Role::Button, &name));
+        app.frames(2);
+        app.key(KeyEvent::press(key));
+        app.frames(2);
+        assert!(app.press(Role::Button, "Save"));
+        app.frames(2);
+    }
     let s = saved(&tmp);
     assert_eq!(s.start_minimized, !tray);
     assert_eq!(s.log_to_file, !log);
     assert_eq!(s.global_hotkeys, !hot);
     assert_eq!(s.global_ptt_key, "F13");
     assert_eq!(s.ptt_key, "Space");
-    // A word that is not a key is said so, and still kept as typed.
-    type_into(&mut app, Role::TextInput, "Deafen", "banana");
-    assert!(names(&app).iter().any(|n| n == "Not a key FreeSpeak knows"), "{:?}", names(&app));
-    assert_eq!(saved(&tmp).deafen_key, "banana");
+    assert!(app.press(Role::Button, "Push to talk  ·  Space"));
+    app.frames(2);
+    assert!(app.press(Role::Button, "Clear binding"));
+    assert!(app.press(Role::Button, "Cancel"));
+    app.frames(2);
+    assert_eq!(saved(&tmp).ptt_key, "Space");
     // Done leaves Settings.
     assert!(app.press(Role::Button, "Done"));
     app.frames(2);
@@ -438,13 +447,16 @@ fn graphics_saves_the_renderer_the_frame_limit_and_sharing() {
 }
 
 #[test]
-fn about_keeps_the_update_source_sealed_and_shows_the_crypto_choices() {
-    let (tmp, mut app, fs) = open_settings("about", None);
+fn about_offers_install_only_after_a_check_and_has_no_source_controls() {
+    let (_tmp, mut app, fs) = open_settings("about", None);
     go_tab(&mut app, "About");
     let all = names(&app);
     assert!(all.iter().any(|n| n.starts_with("Version")), "{all:?}");
     assert!(all.iter().any(|n| n == freespeak_ui::logic::ABOUT_SIGN_OFF));
     assert!(app.find(Role::Button, "Check for updates").is_some());
+    assert!(app.find(Role::Button, "Install update").is_none());
+    fs.act(|m| m.update_available = true);
+    app.frames(2);
     assert!(app.find(Role::Button, "Install update").is_some());
     assert!(app.find(Role::Button, "Open releases page").is_some());
     assert!(!names(&app).iter().any(|n| n == "Connection to the host"));
@@ -453,20 +465,11 @@ fn about_keeps_the_update_source_sealed_and_shows_the_crypto_choices() {
     unfold_all(&mut app);
     assert!(app.find(Role::Button, "Hide Advanced").is_some());
     assert!(names(&app).iter().any(|n| n == "Connection to the host"), "the crypto choices show, read-only");
-    type_into(&mut app, Role::TextInput, "Update URL (optional)", "http://u.test/r");
-    type_into(&mut app, Role::PasswordInput, "GitHub token (optional, repo scope)", "ghptoken1");
-    assert!(app.press(Role::Button, "Save"));
+    assert!(app.find(Role::TextInput, "Update URL (optional)").is_none());
+    assert!(app.find(Role::PasswordInput, "GitHub token (optional, repo scope)").is_none());
+    fs.act(|m| { m.invalidate_update_check(); });
     app.frames(2);
-    let stored = freespeak_core::update::load_stored_source(&tmp.0).expect("stored source");
-    assert_eq!(stored.releases_url.as_deref(), Some("http://u.test/r"));
-    assert_eq!(stored.github_token.as_deref(), Some("ghptoken1"));
-    assert!(fs.with(|m| m.update_token_saved));
-    assert_eq!(fs.with(|m| m.status.clone()).as_deref(), Some("Update source saved on this device."));
-    assert!(app.press(Role::Button, "Clear saved source"));
-    app.frames(2);
-    let stored = freespeak_core::update::load_stored_source(&tmp.0).expect("stored source");
-    assert!(stored.releases_url.is_none() && stored.github_token.is_none());
-    assert!(!fs.with(|m| m.update_token_saved));
+    assert!(app.find(Role::Button, "Install update").is_none());
     assert!(app.press(Role::Button, "Hide Advanced"));
     app.frames(2);
     assert!(!names(&app).iter().any(|n| n == "Connection to the host"));
@@ -483,9 +486,9 @@ fn click(app: &mut TestApp, el: &remedy_ui::El) {
 }
 
 #[test]
-fn host_edits_go_to_the_spaces_host_settings_file() {
-    let (tmp, mut app, fs) = open_settings("host", Some(SettingsTab::Host));
-    assert!(app.find(Role::Heading(2), "Host settings for this hub").is_some(), "{:?}", names(&app));
+fn global_host_edits_save_the_defaults_for_new_hubs() {
+    let (tmp, mut app, _fs) = open_settings("host", Some(SettingsTab::Host));
+    assert!(app.find(Role::Heading(2), "Default host settings").is_some(), "{:?}", names(&app));
     // Simple: the node, the listen address, the largest attachment, rooms, invite lifetime.
     go_tab(&mut app, "Simple");
     assert!(app.press(Role::Tab, "chat"));
@@ -535,13 +538,7 @@ fn host_edits_go_to_the_spaces_host_settings_file() {
     assert_eq!(h.scan_policy, freespeak_core::host_settings::ScanPolicy::Requested);
     assert!(h.invite_max_uses > HostSettings::default().invite_max_uses);
     assert!(h.max_connections > HostSettings::default().max_connections);
-    // Bots: nothing to issue an invite from without an open space; the scopes are the invite's.
-    assert!(app.press(Role::Button, "Add bot"));
-    app.frames(2);
-    assert_eq!(fs.with(|m| m.error.clone()).as_deref(), Some("Open the hub, then add a bot from Host settings."));
-    let scope = app.find_all(Role::Check).into_iter().find(|e| e.node_id() != 0 && names_of(&app, e).starts_with("chat  —"));
-    click(&mut app, &scope.expect("scope box"));
-    assert_eq!(fs.with(|m| m.pending_bot_scopes), freespeak_core::SCOPE_CHAT);
+    assert!(app.find(Role::Button, "Add bot").is_none());
 }
 
 fn names_of(app: &TestApp, el: &remedy_ui::El) -> String {
@@ -653,7 +650,7 @@ fn settings_start_simple_with_parts_folded_and_search_finds_advanced_ones() {
     assert!(all.iter().any(|n| n == "Reroll"), "the first part is open: {all:?}");
     assert!(all.iter().any(|n| n == "Backup"), "{all:?}");
     assert!(!all.iter().any(|n| n == "Back up identity…"), "later parts start folded: {all:?}");
-    assert!(!all.iter().any(|n| n == "Keybinds"), "Advanced parts are hidden in Simple: {all:?}");
+    assert!(all.iter().any(|n| n == "Keybinds"));
     assert!(app.find(Role::Tab, "Graphics").is_none(), "Graphics is for Advanced");
     // A part opens and folds by its title.
     assert!(app.press(Role::Button, "Backup"));
@@ -709,4 +706,17 @@ fn animated_backgrounds_save_and_set_the_ambient_budget() {
     let p = policy(&app);
     assert_eq!(p.unfocused_fps, p.fps, "no slower in the background");
     assert!(p.follow_reduced_motion, "Reduce motion still holds it still");
+    flip(&mut app, "Lightweight graphics");
+    assert!(saved(&tmp).lightweight_graphics);
+    assert_eq!(policy(&app).mode, AmbientMode::Off);
+    flip(&mut app, "Lightweight graphics");
+    assert_eq!(policy(&app).mode, AmbientMode::Light);
+    flip(&mut app, "Stronger contrast");
+    assert!(saved(&tmp).stronger_contrast);
+    flip(&mut app, "Navigation rail on the right");
+    flip(&mut app, "Node sidebar on the right");
+    flip(&mut app, "Screen sharing panel on the left");
+    let layout = saved(&tmp);
+    assert!(layout.navigation_right && layout.nodes_right && layout.share_left);
+
 }

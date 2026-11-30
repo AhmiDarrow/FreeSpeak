@@ -15,15 +15,16 @@ use remedy_ui::widgets as w;
 use remedy_ui::{El, Ui};
 
 /// One package's decoded art.
+#[derive(Default)]
 pub struct Art {
-    pkg: Arc<Package>,
+    pkg: Option<Arc<Package>>,
     images: RefCell<HashMap<String, Option<Image>>>,
     sources: RefCell<HashMap<String, Option<st::SpriteSource>>>,
 }
 
 impl std::fmt::Debug for Art {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Art").field("theme", &self.pkg.manifest.id).finish_non_exhaustive()
+        f.debug_struct("Art").field("theme", &self.pkg.as_ref().map(|p| &p.manifest.id)).finish_non_exhaustive()
     }
 }
 
@@ -53,7 +54,7 @@ pub fn ink(name: &str) -> st::Ink {
 
 impl Art {
     pub fn new(pkg: Arc<Package>) -> Art {
-        Art { pkg, images: RefCell::default(), sources: RefCell::default() }
+        Art { pkg: Some(pkg), images: RefCell::default(), sources: RefCell::default() }
     }
 
     /// The picture at `path`, decoded (the package checked its size before).
@@ -61,7 +62,7 @@ impl Art {
         if let Some(i) = self.images.borrow().get(path) {
             return i.clone();
         }
-        let bytes = self.pkg.file(path)?;
+        let bytes = self.pkg.as_ref()?.file(path)?;
         // shortcut: SVG art is accepted in packages but shown by its description until
         // FreeSpeak's build carries RemedyUI's SVG renderer (resvg is not vendored yet).
         let img = if path.ends_with(".svg") {
@@ -79,7 +80,7 @@ impl Art {
             return s.clone();
         }
         let made = if path.ends_with(".pixel") {
-            self.pkg.text(path).and_then(|t| theme_pkg::parse_pixel(path, t).ok()).map(|p| {
+            self.pkg.as_ref()?.text(path).and_then(|t| theme_pkg::parse_pixel(path, t).ok()).map(|p| {
                 let mut art = st::PixelArt::new(p.palette.iter().map(|(c, i)| (*c, ink(i))));
                 for (name, fps, frames) in &p.states {
                     let rows: Vec<Vec<&str>> = frames.iter().map(|f| f.iter().map(String::as_str).collect()).collect();
@@ -89,7 +90,7 @@ impl Art {
                 st::SpriteSource::from(art)
             })
         } else if path.ends_with(".sheet") {
-            self.pkg.text(path).and_then(|t| theme_pkg::parse_sheet(path, t).ok()).and_then(|s| {
+            self.pkg.as_ref()?.text(path).and_then(|t| theme_pkg::parse_sheet(path, t).ok()).and_then(|s| {
                 let img = self.image(&s.image)?;
                 let mut sheet = st::SpriteSheet::new(img, s.cell.0, s.cell.1);
                 for (name, cells, fps) in s.states {
@@ -149,13 +150,14 @@ impl Art {
         thread_local! {
             static DONE: RefCell<std::collections::HashSet<String>> = RefCell::default();
         }
-        let key = format!("{:p}:{}", Arc::as_ptr(&self.pkg), self.pkg.sha_hex());
+        let Some(pkg) = &self.pkg else { return };
+        let key = format!("{:p}:{}", Arc::as_ptr(pkg), pkg.sha_hex());
         if DONE.with(|d| !d.borrow_mut().insert(key)) {
             return;
         }
-        let fonts: Vec<String> = self.pkg.paths().filter(|p| p.starts_with("fonts/")).map(str::to_owned).collect();
+        let fonts: Vec<String> = pkg.paths().filter(|p| p.starts_with("fonts/")).map(str::to_owned).collect();
         for p in fonts {
-            if let Some(b) = self.pkg.file(&p) {
+            if let Some(b) = pkg.file(&p) {
                 // A face goes to the whole window, and stays: one named like a font the window
                 // already has would redraw FreeSpeak's own text (safety numbers, the link
                 // warning) in the theme's letters. Only new family names are taken.

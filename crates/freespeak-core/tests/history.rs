@@ -33,6 +33,18 @@ fn texts(items: &[HistoryEntry]) -> Vec<String> {
     items.iter().filter_map(|e| e.chat.as_ref().map(|c| c.text.clone())).collect()
 }
 
+fn local_history(host: &host::HostHandle) -> Vec<HistoryEntry> {
+    host.request_history(1, 0, 50).unwrap();
+    let start = Instant::now();
+    loop {
+        if let Some(SpaceEvent::History { room: 1, items, .. }) = host.try_recv_space() {
+            return items;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "no local history answer");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn history_is_kept_and_given_only_where_the_host_allows() {
     let root = tmp("rooms");
@@ -84,6 +96,11 @@ fn history_is_kept_and_given_only_where_the_host_allows() {
     ben.apply_room_op(RoomOp::SetHistory { id: 1, on: false }).ok();
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(history(&ben, 1, 0).0.len(), 5, "still on");
+
+    let retained = texts(&local_history(&host));
+    assert_eq!(retained, texts(&items));
+    host.apply_room_op(RoomOp::SetHistory { id: 1, on: false }).unwrap();
+    assert!(local_history(&host).is_empty());
 
     drop((ann, ben));
     host.shutdown();

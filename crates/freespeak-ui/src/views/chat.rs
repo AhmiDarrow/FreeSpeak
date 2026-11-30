@@ -4,16 +4,19 @@
 //! files, transfers with their pictures and GIFs, bot cards and buttons; the hover toolbar
 //! on each message; and the message box with `:name` completion and slash commands.
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::rc::Rc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use freespeak_core::art;
 use freespeak_core::bots::{ButtonStyle, Callback, CallbackKind, Component, MessageId, RichMessage};
 use freespeak_core::link_safety::{self, is_executable_name};
 use freespeak_core::scan::{FlagAction, ScanStatus};
 use freespeak_core::transfer::{self, ControlKind, TransferId};
-use remedy_ui::a11y::{Role, Semantics};
-use remedy_ui::core::Insets;
+use remedy_ui::a11y::{Live as A11yLive, Role, Semantics};
+use remedy_ui::core::{Insets, Vec2};
 use remedy_ui::host::FileDialog;
 use remedy_ui::input::{Key, Modifiers};
 use remedy_ui::layout::{Align, Justify, Length};
@@ -252,6 +255,36 @@ fn day_of(line: &Line) -> String {
 
 /// The chat and the message box.
 pub fn chat(ui: &Ui, fs: &Fs) -> El {
+    // Each text node gets its own virtual list, including its independent follow position.
+    let f = fs.clone();
+    let node = Memo::new(move || {
+        f.revs.screen.get();
+        f.revs.rooms.get();
+        f.revs.compose.get();
+        f.with(|m| m.session_ref().filter(|s| !s.compose.workspace.is_restoring())
+            .map(|s| (s.compose.workspace.visit, s.current_text_room)))
+    });
+    let holder = w::column(ui).grow(1.0).fill_width().layout(|l| l.min_height = Length::Px(48.0));
+    let (panel, u, f) = (holder.clone(), ui.clone(), fs.clone());
+    let transcript = holder.bind(move || {
+        let node = node.get();
+        remedy_ui::reactive::untrack(|| {
+            panel.clear();
+            if let Some((visit, room)) = node {
+                let _ = panel.clone().child(chat_node(&u, &f, visit, room));
+            }
+        });
+    });
+    let unit = ui.theme().spacing.unit;
+    w::column(ui).grow(1.0).fill_width().layout(|l| l.min_height = Length::Px(120.0))
+        .padding(Insets::symmetric(unit * 2.0, unit * 4.0)).gap(unit * 2.0)
+        .child(game_files(ui, fs)).child(transcript).child(composer(ui, fs))
+}
+
+const CHAT_ROW_ESTIMATE: f32 = 56.0;
+type MountedRows = Rc<RefCell<HashMap<String, El>>>;
+
+fn chat_node(ui: &Ui, fs: &Fs, visit: Option<std::time::Instant>, room: u32) -> El {
     let unit = ui.theme().spacing.unit;
     let (rev, compose, settings, members) = (fs.revs.chat, fs.revs.compose, fs.revs.settings, fs.revs.members);
     let f1 = fs.clone();
@@ -263,45 +296,203 @@ pub fn chat(ui: &Ui, fs: &Fs) -> El {
         f1.with(lines)
     });
     let items: Signal<Vec<Line>> = Signal::new(Vec::new());
-    let _ = remedy_ui::reactive::Effect::new(move || items.set(all.get()));
     let state = remedy_ui::data::ChatState::new();
     let f2 = fs.clone();
+    let rows: MountedRows = Rc::default();
+    let mounted = rows.clone();
     let list = remedy_ui::data::chat_list(
         ui,
         t("Messages"),
         items,
         Line::key,
         day_of,
-        56.0,
+        CHAT_ROW_ESTIMATE,
         // The list keeps a row while its key stays; the row follows its line (reactions,
         // edits, deletion, the delete question, transfer progress) and redraws when it changes.
-        move |ui, line| live_row(ui, &f2, all, line),
+        move |ui, line| {
+            let key = line.key();
+            let row = live_row(ui, &f2, all, line);
+            mounted.borrow_mut().insert(key.clone(), row.clone());
+            let mounted = mounted.clone();
+            row.on_removed(move || { mounted.borrow_mut().remove(&key); })
+        },
         &state,
         || {},
-    );
-    // The list's "Jump to latest" floats over the newest messages' words; it goes under them
-    // instead, taking a line of its own while it shows.
-    // shortcut: found by its widget name among the list's own parts; upgrade when RemedyUI's
-    // chat list can place it itself.
+    ).bind(move || items.set_if_changed(all.get()));
+    let mut jump = ui.el("chat_jump_placeholder");
     for part in list.child_elements() {
         if part.info().is_some_and(|i| i.widget == "button") {
-            let _ = part.layout(|l| {
-                l.position = remedy_ui::layout::Position::Relative;
-                l.inset = Insets::all(0.0);
-                l.margin.top = 8.0;
-            });
+            let _ = part.remove();
+        } else if part.info().is_some_and(|i| i.widget == "scroll") {
+            jump = reading_controls(ui, fs, &part, state, all, rows.clone(), visit, room);
         }
     }
     w::column(ui)
         .grow(1.0)
         .fill_width()
-        .layout(|l| l.min_height = Length::Px(120.0))
-        .padding(Insets::symmetric(unit * 2.0, unit * 4.0))
-        .gap(unit * 2.0)
-        .child(game_files(ui, fs))
-        // The list has its own "Jump to latest" button.
+        .layout(|l| l.min_height = Length::Px(0.0))
+        .gap(unit)
         .child(list.grow(1.0))
-        .child(composer(ui, fs))
+        .child(jump)
+}
+
+/// The virtual list supplies follow-on-append. Keep the top visible message as the bookmark,
+/// and restore it by estimating the scroll to its row and correcting after it is mounted.
+fn reading_controls(ui: &Ui, fs: &Fs, scroll: &El, state: remedy_ui::data::ChatState,
+    all: Memo<Vec<Line>>, rows: MountedRows, visit: Option<std::time::Instant>, room: u32) -> El {
+    let bookmark = fs.with(|m| m.session_ref().and_then(|s| s.compose.workspace.anchors.get(&room).cloned()));
+    let resume = Rc::new(RefCell::new(bookmark));
+    let waiting = Signal::new(resume.borrow().is_some());
+    let f = fs.clone();
+    let clear = resume.clone();
+    let jump = move || {
+        clear.borrow_mut().take();
+        waiting.set_if_changed(false);
+        state.jump_to_latest();
+        crate::text_workspace::read_position(&f, room, None);
+    };
+    let button = w::button(ui, t("Jump to latest"), jump.clone()).variant("primary");
+    let _ = scroll.parent().map(|el| el.on_key_capture(move |event| {
+        if event.pressed && event.key == Key::End && event.modifiers.ctrl {
+            jump();
+            return true;
+        }
+        false
+    }));
+    let label = w::text(ui, "").variant("muted");
+    let (badge, f) = (label.clone(), fs.clone());
+    let unread = Memo::new(move || {
+        f.revs.rooms.get();
+        f.with(|m| m.session_ref().and_then(|s| s.unread.get(&room).copied()).unwrap_or_default())
+    });
+    let bar = w::wrap(ui).fill_width().gap(ui.theme().spacing.unit * 2.0).align(Align::Center)
+        .child(button.clone()).child(label);
+    let controls = bar.clone();
+    let _ = bar.clone().bind(move || {
+        let count = unread.get();
+        let visible = waiting.get() || !state.at_end.get() || count > 0;
+        let _ = controls.clone().hidden(!visible);
+        let _ = button.clone().hidden(!visible);
+        let caption = tf!("{} unread", count);
+        let _ = badge.clone().hidden(count == 0).text(caption.clone())
+            .semantics(Semantics::new(Role::Status).label(caption).live(A11yLive::Polite));
+    });
+    let tracker = Reader { ui: ui.clone(), fs: fs.clone(), scroll: scroll.clone(), state, all, rows,
+        resume, waiting, visit, room, started: Cell::new(false), requested: Cell::new(None) };
+    Rc::new(tracker).sample_later();
+    bar
+}
+
+struct Reader {
+    ui: Ui,
+    fs: Fs,
+    scroll: El,
+    state: remedy_ui::data::ChatState,
+    all: Memo<Vec<Line>>,
+    rows: MountedRows,
+    resume: Rc<RefCell<Option<String>>>,
+    waiting: Signal<bool>,
+    visit: Option<std::time::Instant>,
+    room: u32,
+    started: Cell<bool>,
+    requested: Cell<Option<(Option<u64>, std::time::Instant)>>,
+}
+
+impl Reader {
+    fn sample_later(self: Rc<Self>) {
+        let ui = self.ui.clone();
+        let _ = ui.after(Duration::from_millis(120), move || {
+            if self.scroll.info().is_some() {
+                self.sample();
+                self.sample_later();
+            }
+        });
+    }
+
+    fn sample(&self) {
+        let active = self.fs.with(|m| m.focused && !crate::background::bridge().is_hidden() && m.session_ref().is_some_and(|s| {
+            s.compose.workspace.visit == self.visit && s.current_text_room == self.room
+                && (!crate::home::is_shown(s) || m.settings.chat_panel.floating)
+        }));
+        let Some(view) = self.scroll.bounds().filter(|r| r.height() > 0.0 && r.width() > 0.0) else { return };
+        if !active || self.fs.overlay.get_untracked().ok() != Some(crate::fs::Overlay::None) { return; }
+        let resume = self.resume.borrow().clone();
+        if let Some(key) = resume {
+            let y = self.ui.scroll_offset(self.scroll.id()).y;
+            let delta = self.rows.borrow().get(&key).and_then(El::bounds).map(|row| row.min.y - view.min.y);
+            if let Some(delta) = delta {
+                if delta.abs() > 2.0 {
+                    self.scroll.scroll_to_exact(Vec2::new(0.0, (y + delta).max(0.0)));
+                }
+                // A saved row may be so close to the end that it cannot be aligned at the top.
+                self.resume.borrow_mut().take();
+                self.waiting.set_if_changed(false);
+                self.started.set(true);
+            } else if let Some(target) = self.all.with(|lines| lines.iter().position(|line| line.key() == key)) {
+                let first = self.all.with(|lines| {
+                    let rows = self.rows.borrow();
+                    lines.iter().enumerate().find_map(|(index, line)| {
+                        let row = rows.get(&line.key())?.bounds()?;
+                        (row.max.y > view.min.y).then_some((index, row.min.y))
+                    })
+                });
+                if let Some((first, top)) = first {
+                    let seek = y + (target as f32 - first as f32) * CHAT_ROW_ESTIMATE + top - view.min.y;
+                    self.scroll.scroll_to_exact(Vec2::new(0.0, seek.max(0.0)));
+                }
+            } else {
+                let _ = self.load_older(false);
+            }
+            return;
+        }
+        if !self.started.get() && self.all.with(|lines| !lines.is_empty()) {
+            self.started.set(true);
+            self.state.jump_to_latest();
+            return;
+        }
+        if self.state.at_end.get_untracked().unwrap_or(true) {
+            if !self.load_older(true) && self.all.with(|lines| lines.iter().any(|line| !matches!(line, Line::System { .. }))) {
+                crate::text_workspace::read_position(&self.fs, self.room, None);
+            }
+            return;
+        }
+        let near_latest = self.all.with(|lines| lines.last().is_some_and(|last| {
+            self.rows.borrow().get(&last.key()).and_then(El::bounds)
+                .is_some_and(|row| row.max.y <= view.max.y + 24.0)
+        }));
+        if near_latest {
+            self.state.jump_to_latest();
+            return;
+        }
+        let top = self.rows.borrow().iter().filter_map(|(key, el)| {
+            let row = el.bounds()?;
+            (row.max.y > view.min.y && row.min.y < view.max.y && key.starts_with('t')
+                && key.as_bytes()[1..].iter().any(|&b| b != b'0')).then_some((row.min.y, key.clone()))
+        }).min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, key)) = top {
+            crate::text_workspace::read_position(&self.fs, self.room, Some(key));
+        }
+        if self.ui.scroll_offset(self.scroll.id()).y < CHAT_ROW_ESTIMATE * 2.0 {
+            let _ = self.load_older(false);
+        }
+    }
+
+    fn load_older(&self, latest_only: bool) -> bool {
+        let page = self.fs.with(|m| m.session_ref().and_then(|s| {
+            let oldest = s.history.oldest.get(&self.room).copied();
+            (s.rooms.room(self.room).is_some_and(|room| room.history) && !s.history.done.contains(&self.room))
+                .then_some(oldest).filter(|oldest| !latest_only || oldest.is_none())
+        }));
+        if let Some(page) = page {
+            if self.requested.get().is_none_or(|(prior, at)| prior != page || at.elapsed() >= model::HISTORY_WAIT)
+                && crate::stage::request_older(&self.fs)
+            {
+                self.requested.set(Some((page, std::time::Instant::now())));
+            }
+            return true;
+        }
+        false
+    }
 }
 
 /// A row that redraws its line whenever the line with its key changes.
@@ -370,7 +561,7 @@ fn with_head(ui: &Ui, fs: &Fs, head: &Head, body: El, text: Option<&TextLine>) -
             .align(Align::Center)
             .grow(1.0)
             .layout(|l| l.min_width = Length::Px(0.0))
-            .child(w::text(ui, head.name.clone()).variant("strong").nowrap().truncate().layout(|l| l.min_width = Length::Px(0.0)));
+            .child(super::session::author_name(ui, fs, &head.name, &head.fp).layout(|l| l.min_width = Length::Px(0.0)));
         if show_ts {
             name_row = name_row.child(w::text(ui, model::format_clock(head.at)).variant("small").nowrap().layout(|l| l.shrink = 0.0));
         }
@@ -1154,7 +1345,7 @@ fn game_files(ui: &Ui, fs: &Fs) -> El {
         rev.get();
         f1.with(|m| {
             with_session(m, |s| {
-                let on = !s.is_dm && (!s.game.entries.is_empty() || m.host_settings.game_files_enabled || s.space_policy.as_ref().is_some_and(|p| p.game_files_enabled));
+                let on = !s.is_dm && (!s.game.entries.is_empty() || m.session_policy().is_some_and(|p| p.game_files_enabled));
                 if !on {
                     return None;
                 }
@@ -1332,7 +1523,8 @@ pub fn composer(ui: &Ui, fs: &Fs) -> El {
         .child(emoji_b.clone())
         .child(attach)
         .child(gifs.clone())
-        .child(send_b);
+        .child(send_b)
+        .child(crate::panels::options(ui, fs, crate::panels::Panel::Chat));
     let row_el = row.clone();
     let row = row.bind(move || {
         let _ = row_el.clone().gap(if narrow.get() { unit } else { unit * 2.0 });
@@ -1356,7 +1548,7 @@ pub fn composer(ui: &Ui, fs: &Fs) -> El {
     let suggestions = suggestions(ui, fs, draft, field.clone());
     let picker = crate::views::picker::picker(ui, fs, &emoji_b, picker_open, field.clone());
     let gif_picker = crate::views::gifs::picker(ui, fs, &gifs, gifs_open);
-    w::column(ui).fill_width().gap(unit).child(banner_el).child(row).child(suggestions).child(picker).child(gif_picker)
+    w::column(ui).fill_width().variant("composer").padding(Insets::all(unit * 2.0)).gap(unit).child(banner_el).child(row).child(suggestions).child(picker).child(gif_picker)
 }
 
 /// The draft with its half-typed `:name` completed by suggestion `pick`.

@@ -114,4 +114,6 @@ fn radio_crowded_rtl_and_phone() {
     phone.shot(&shots_dir().join("radio-phone.png"));
     audit_clean(&phone, "phone radio");
     assert!(phone.has("tuning dial"), "the phone radio draws its own dial");
+    let stations = phone.find(Role::Group, "stations").and_then(|el| el.bounds()).expect("station controls");
+    assert!(stations.width() >= 290.0, "the station controls fill the phone's content area: {stations:?}");
 }

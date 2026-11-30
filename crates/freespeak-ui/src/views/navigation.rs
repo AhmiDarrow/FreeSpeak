@@ -85,7 +85,8 @@ impl Navigation {
                 continue;
             }
             let count = session.unread.entry(room).or_default();
-            *count = count.saturating_add(entry.count);
+            // The encrypted workspace also restores the same count across restarts.
+            *count = (*count).max(entry.count);
             if let Some(id) = entry.first {
                 session.unread_first.insert(room, id);
             }

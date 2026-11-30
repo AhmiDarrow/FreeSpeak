@@ -17,7 +17,7 @@ use remedy_ui::{show, El, Ui};
 
 use crate::fs::Fs;
 use crate::lang::t;
-use crate::model::{Live, Model, Screen};
+use crate::model::{Model, Screen};
 use crate::settings::{self as s, Keep};
 use crate::tf;
 
@@ -25,14 +25,8 @@ use crate::tf;
 
 impl Model {
     /// The running host, when a hosted space is open.
-    fn live_host(&self) -> Option<&freespeak_core::HostHandle> {
-        match &self.screen {
-            Screen::Session(s) => match &s.live {
-                Live::Host(h) => Some(h),
-                _ => None,
-            },
-            _ => None,
-        }
+    pub(crate) fn live_host(&self) -> Option<&freespeak_core::HostHandle> {
+        self.hosted().into_iter().find(|h| self.editing_host_dir != self.data_dir && h.data_dir == self.editing_host_dir)
     }
 
     /// Makes a room private (or not), in the settings and in the running host.
@@ -275,7 +269,7 @@ fn app_relay_lines(m: &Model) -> Vec<Line> {
     let slots = relay.slots();
     let key = freespeak_core::identity::DeviceIdentity::load(&freespeak_core::paths::DataDir::new(m.data_dir.clone()).identity()).map(|i| i.public_key().to_vec()).unwrap_or_default();
     for (id, h) in m.hosted_by_id() {
-        if !h.wants_app_relay() {
+        if !h.wants_app_relay() || (m.editing_host_dir != m.data_dir && h.data_dir != m.editing_host_dir) {
             continue;
         }
         let group = std::fs::read(freespeak_core::paths::DataDir::new(h.data_dir.clone()).group_id()).unwrap_or_default();
@@ -327,7 +321,7 @@ fn reach(ui: &Ui, fs: &Fs) -> El {
         let f = fs.clone();
         move || {
             rev.get();
-            f.with(|m| m.host_settings.relay_here)
+            f.with(|m| m.host_settings.relay_here && m.editing_host_dir == m.data_dir)
         }
     });
     let relay_settings = show(ui, move || on_relay.get(), {
@@ -807,7 +801,158 @@ fn bot_block(ui: &Ui, fs: &Fs, fp: &str) -> El {
     col
 }
 
-fn bots(ui: &Ui, fs: &Fs) -> El {
+/// Resolve the target for each click. A joined hub still checks every
+/// request on its host, including the role and scopes being assigned.
+enum PluginHost<'a> {
+    Local(&'a freespeak_core::HostHandle),
+    Joined(&'a freespeak_core::client::ClientHandle, bool),
+}
+
+fn plugin_host(m: &Model, hub: [u8; 16]) -> Option<PluginHost<'_>> {
+    if m.roster.space(&hub)?.role == freespeak_core::roster::SpaceRole::Host {
+        return m.hosted_by_id().into_iter().find(|(id, _)| *id == hub).map(|(_, h)| PluginHost::Local(h));
+    }
+    let s = m.session_ref().filter(|s| s.roster_id == Some(hub) && !s.is_dm)?;
+    if !s.role_state.has(&s.own_fp, None, PERM_MANAGE_BOTS) { return None; }
+    let crate::model::Live::Client(c) = &s.live else { return None };
+    Some(PluginHost::Joined(c, s.role_state.has(&s.own_fp, None, roles::PERM_WRITE_BOT_SCRIPTS)))
+}
+
+pub(crate) fn can_manage_plugins(m: &Model, hub: [u8; 16]) -> bool { plugin_host(m, hub).is_some() }
+
+/// Install a plugin's host part into this hub's native, scoped bot runtime.
+pub fn hub_plugins(ui: &Ui, fs: &Fs, hub: [u8; 16]) -> El {
+    fs.act_on(0, |m| m.plugins_ready());
+    let revision = Signal::new(0u32);
+    let scopes = Signal::new(0u32);
+    let mut col = w::column(ui).fill_width().gap(ui.theme().spacing.unit * 2.0)
+        .child(w::heading(ui, 2, t("Hub plugins")));
+    if !fs.with(|m| can_manage_plugins(m, hub)) {
+        return col.child(s::help(ui, t("Open this hub to manage its plugins.")));
+    }
+    let can_install = fs.with(|m| match plugin_host(m, hub) {
+        Some(PluginHost::Joined(c, scripts)) => { let _ = c.request_bots(); scripts }
+        Some(PluginHost::Local(_)) => true,
+        None => false,
+    });
+    if can_install {
+        let candidates = Signal::new(fs.with(|m| m.plugins.list.iter().filter_map(|p| p.manifest.host.clone()).collect::<Vec<_>>()));
+        let picker = fs.clone();
+        col = col.child(w::button(ui, t("Choose plugin file…"), move || {
+            crate::views::chat::open_file(&picker, t("Add a plugin"), vec![(t("Plugin").into(), vec!["lua".into()])], move |f, path| {
+                if f.overlay.get_untracked().ok() != Some(crate::fs::Overlay::HubSettings(hub)) { return; }
+                let result = crate::plugins::read_plugin(&path).and_then(|(_, manifest)| manifest.host.ok_or_else(|| t("This plugin has no host part.").to_owned()));
+                match result {
+                    Ok(part) => candidates.update(|parts| {
+                        parts.retain(|old| old.name != part.name);
+                        parts.push(part);
+                    }),
+                    Err(why) => f.act(|m| m.error = Some(why)),
+                }
+            });
+        }));
+        col = col.child(s::help(ui, t("Choose what the plugin can do in this hub. It joins with the Member role.")));
+        for (name, bit, label) in SCOPE_NAMES {
+            let bit = *bit;
+            let on = Signal::new(false);
+            let _ = Effect::new(move || {
+                let enabled = on.get();
+                scopes.update(|v| if enabled { *v |= bit } else { *v &= !bit });
+            });
+            col = col.child(w::check(ui, scope_text(name, label), on));
+        }
+        let choices = w::column(ui).fill_width();
+        let (f, u) = (fs.clone(), ui.clone());
+        let _ = w::for_each(&choices, candidates, |part| (part.name.clone(), part.script.clone(), part.web.clone()), move |part| {
+            let part = part.clone();
+            let f = f.clone();
+            let mut row = w::column(&u).fill_width();
+            if !part.web.is_empty() {
+                row = row.child(s::help(&u, &tf!("{} can contact {}", part.name, part.web.join(", "))));
+            }
+            row.child(w::button(&u, tf!("Install {} in this hub", part.name), move || {
+                f.act(|m| {
+                    let config = part.bot_config();
+                    let result = match plugin_host(m, hub) {
+                        Some(PluginHost::Local(h)) => h.put_host_bot(config, scopes.get(), roles::ROLE_MEMBER).map(|_| ()),
+                        Some(PluginHost::Joined(c, true)) => c.put_bot(0, &config, scopes.get(), roles::ROLE_MEMBER).map(|_| ()),
+                        _ => return,
+                    };
+                    match result {
+                        Ok(()) => revision.update(|v| *v += 1),
+                        Err(e) => m.error = Some(crate::lang::error(&e)),
+                    }
+                });
+            }))
+        });
+        col = col.child(choices);
+    }
+    let list = w::column(ui).fill_width();
+    let (slot, u, f) = (list.clone(), ui.clone(), fs.clone());
+    let remote = fs.with(|m| matches!(plugin_host(m, hub), Some(PluginHost::Joined(..))));
+    let updates = fs.revs.plugins;
+    let list = list.bind(move || {
+        revision.get();
+        if remote { updates.get(); }
+        untrack(|| {
+            slot.clear();
+            let result = f.with(|m| match plugin_host(m, hub) {
+                Some(PluginHost::Local(h)) => Some(h.host_bots().map(|bots| bots.into_iter().map(|b| (b.config, true)).collect::<Vec<_>>())),
+                Some(PluginHost::Joined(_, scripts)) => m.plugins.hub_bots.as_ref().filter(|(id, _)| *id == hub)
+                    .map(|(_, bots)| Ok(bots.iter().map(|b| (b.clone(), scripts || !b.is_script())).collect())),
+                None => None,
+            });
+            match result {
+                Some(Ok(bots)) => for (bot, editable) in bots {
+                    let (id, enabled) = (bot.id, bot.enabled);
+                    let f = f.clone();
+                    let (remove_fs, dialog_ui) = (f.clone(), u.clone());
+                    let name = bot.name.clone();
+                    let remove = w::button(&u, tf!("Remove {}", name), move || {
+                        let f = remove_fs.clone();
+                        w::dialog(&dialog_ui, &tf!("Remove {}?", name), t("This removes the plugin from this hub."), vec![
+                            w::DialogButton::new(t("Remove"), "danger", move || {
+                                f.act(|m| {
+                                    let res = match plugin_host(m, hub) {
+                                        Some(PluginHost::Local(h)) => h.remove_host_bot(id),
+                                        Some(PluginHost::Joined(c, _)) => c.remove_bot(id).map(|_| ()),
+                                        None => return,
+                                    };
+                                    match res {
+                                        Ok(()) => revision.update(|v| *v += 1),
+                                        Err(e) => m.error = Some(crate::lang::error(&e)),
+                                    }
+                                });
+                            }),
+                            w::DialogButton::new(t("Cancel"), "quiet", || {}),
+                        ]);
+                    }).variant("quiet").disabled(!editable);
+                    let label = if enabled { tf!("Disable {}", bot.name) } else { tf!("Enable {}", bot.name) };
+                    let toggle = w::button(&u, label, move || {
+                        f.act(|m| {
+                            let res = match plugin_host(m, hub) {
+                                Some(PluginHost::Local(h)) => h.enable_host_bot(id, !enabled),
+                                Some(PluginHost::Joined(c, _)) => c.enable_bot(id, !enabled).map(|_| ()),
+                                None => return,
+                            };
+                            match res {
+                                Ok(()) => revision.update(|v| *v += 1),
+                                Err(e) => m.error = Some(crate::lang::error(&e)),
+                            }
+                        });
+                    }).disabled(!editable);
+                    let _ = slot.clone().child(w::wrap(&u).child(toggle).child(remove));
+                },
+                Some(Err(e)) => { let _ = slot.clone().child(w::text(&u, crate::lang::error(&e)).variant("error")); }
+                None => {}
+            }
+        });
+    });
+    let col = col.child(list);
+    if remote { col } else { col.child(bots(ui, fs)) }
+}
+
+pub fn bots(ui: &Ui, fs: &Fs) -> El {
     let unit = ui.theme().spacing.unit;
     // The scopes the next invite will carry.
     let mut scopes = w::column(ui).fill_width().gap(unit);
@@ -921,7 +1066,7 @@ fn bans(ui: &Ui, fs: &Fs) -> El {
     let (u, f) = (ui.clone(), fs.clone());
     let _ = w::for_each(&rows, list, |e| e.clone(), move |(fp, is_ban)| {
         let who = f.with(|m| match &m.screen {
-            Screen::Session(s) => s.members.iter().find(|x| x.fingerprint == *fp).map(|x| x.name.clone()),
+            Screen::Session(s) if s.session_dir == m.editing_host_dir => s.members.iter().find(|x| x.fingerprint == *fp).map(|x| x.name.clone()),
             _ => None,
         })
         .unwrap_or_default();
@@ -1002,7 +1147,7 @@ fn advanced_rest(ui: &Ui, fs: &Fs) -> El {
         .child(bitrate)
         .child(s::help(ui, t("Each share is held to this, whatever its sharer picks. It is relayed by this computer, so it counts against your upload.")));
     let policies = vec![(t("Optional").to_owned(), ScanPolicy::Optional), (t("Off").to_owned(), ScanPolicy::Off), (t("Requested").to_owned(), ScanPolicy::Requested)];
-    let folder = fs.with(|m| freespeak_core::paths::DataDir::new(m.data_dir.clone()).host_space().display().to_string());
+    let folder = fs.with(|m| freespeak_core::paths::DataDir::new(m.editing_host_dir.clone()).host_space().display().to_string());
     let invites = invites.child(host_toggle(ui, fs, t("Members can issue invites"), |hs| hs.members_can_invite, |hs, v| hs.members_can_invite = v));
     let voice = s::section(ui, t("Voice bitrate"))
         .child(host_slider(ui, fs, t("Voice bitrate"), (8_000.0, 64_000.0, 1000.0), |hs| f64::from(hs.voice_bitrate), |hs, v| hs.voice_bitrate = v.round() as u32, |v| format!("{v:.0}")));
@@ -1022,7 +1167,7 @@ fn advanced_rest(ui: &Ui, fs: &Fs) -> El {
 }
 
 /// The space's theme (docs/design/themes.md): which, and how firmly members get it.
-fn space_theme(ui: &Ui, fs: &Fs) -> El {
+pub fn space_theme(ui: &Ui, fs: &Fs) -> El {
     use freespeak_core::host_settings::ThemePolicy;
     let rev = fs.revs.settings;
     let mut themes = vec![(t("None (members choose)").to_owned(), String::new())];
@@ -1095,26 +1240,21 @@ pub fn tab(ui: &Ui, fs: &Fs, keep: Keep) -> El {
         move || simple_rest(&u, &f)
     })
     .el();
-    w::column(ui)
-        .fill_width()
-        .gap(unit * 6.0)
-        .child(
-            w::column(ui)
-                .fill_width()
-                .gap(unit * 2.0)
-                .child(w::heading(ui, 2, t("Host settings for this hub")))
-                .child(s::help(ui, t("Everything a host can change is here. Crypto invariants stay in Advanced, read-only."))),
-        )
+    w::column(ui).fill_width().gap(unit * 6.0)
         .child(s::section(ui, t("Reaching this hub")).opened().child(reach(ui, fs)))
-        .child(node)
-        .child(rooms)
-        .child(welcome_settings(ui, fs))
-        .child(space_theme(ui, fs))
-        .child(roles_editor(ui, fs, keep))
-        .child(override_editor(ui, fs, keep))
-        .child(bots(ui, fs))
-        .child(bans(ui, fs))
-        .child(rest)
+        .child(node).child(rooms).child(welcome_settings(ui, fs)).child(rest)
+}
+
+pub fn defaults(ui: &Ui, fs: &Fs, keep: Keep) -> El {
+    w::column(ui).fill_width().gap(ui.theme().spacing.unit * 4.0)
+        .child(w::heading(ui, 2, t("Default host settings")))
+        .child(s::help(ui, t("New hubs start with these settings. Open a hub’s settings to change that hub.")))
+        .child(tab(ui, fs, keep)).child(space_theme(ui, fs)).child(permissions(ui, fs, keep))
+}
+
+pub fn permissions(ui: &Ui, fs: &Fs, keep: Keep) -> El {
+    w::column(ui).fill_width().child(roles_editor(ui, fs, keep)).child(override_editor(ui, fs, keep)).child(bans(ui, fs))
+
 }
 
 fn welcome_settings(ui: &Ui, fs: &Fs) -> El {

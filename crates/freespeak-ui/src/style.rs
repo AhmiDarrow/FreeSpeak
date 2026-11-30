@@ -19,6 +19,35 @@ fn mix(a: Color, b: Color, k: f32) -> Color {
     Color { r: a.r + (b.r - a.r) * k, g: a.g + (b.g - a.g) * k, b: a.b + (b.b - a.b) * k, a: a.a + (b.a - a.a) * k }
 }
 
+const STRONG_CONTRAST: &str = "freespeak-strong-contrast";
+const LIGHTWEIGHT: &str = "freespeak-lightweight";
+
+/// Apply after theme tuning so these device preferences also cover hub themes.
+pub fn apply_preferences(t: &mut Theme, settings: &freespeak_core::settings::Settings) {
+    let c = &mut t.colors;
+    if settings.lightweight_graphics {
+        c.custom.insert(LIGHTWEIGHT.into(), Color::WHITE);
+    }
+    if settings.stronger_contrast {
+        c.custom.insert(STRONG_CONTRAST.into(), Color::WHITE);
+        for text in [&mut c.text, &mut c.muted] {
+            *text = ensure_contrast(text.with_alpha(1.0), c.bg, 7.0);
+        }
+        c.panel = mix(c.bg, c.text, 0.035);
+        c.card = mix(c.bg, c.text, 0.07);
+        c.text = ensure_contrast(c.text, c.card, 7.0);
+        c.muted = ensure_contrast(c.muted, c.card, 7.0);
+        for color in [&mut c.accent, &mut c.ok, &mut c.warn, &mut c.danger] {
+            *color = ensure_contrast(color.with_alpha(1.0), c.card, 4.5);
+        }
+        c.on_accent = ensure_contrast(c.on_accent.with_alpha(1.0), c.accent, 7.0);
+        c.line = Some(ensure_contrast(c.text.with_alpha(1.0), c.card, 3.0));
+        c.custom.insert("rail".into(), c.bg);
+        c.custom.insert("raised".into(), c.card);
+        c.custom.insert("speaking".into(), c.ok);
+    }
+}
+
 /// The Remedy sheet for `t`, with FreeSpeak's own rules.
 pub fn sheet(t: &Theme) -> StyleSheet {
     let mut s = remedy_ui::themes::sheet(t);
@@ -27,6 +56,15 @@ pub fn sheet(t: &Theme) -> StyleSheet {
     let rail = custom(t, "rail", mix(c.bg, Color::BLACK, 0.25));
     let raised = custom(t, "raised", c.card);
     let speaking = custom(t, "speaking", c.accent);
+    let contrast = c.custom.contains_key(STRONG_CONTRAST);
+    let effects = !contrast && !c.custom.contains_key(LIGHTWEIGHT);
+    let focus = if contrast { c.text } else { ensure_contrast(d.focus, c.card, 3.0) };
+    for kind in ["button", "icon_button", "rail_tile", "room_row", "tab", "segment", "link", "row", "nav_item", "disclosure_head", "board_item"] {
+        s.rule(kind, None, States::FOCUS_VISIBLE, StylePatch::new().outline(focus)
+            .outline_width(if contrast { 3.0 } else { 2.0 }));
+    }
+    s.rule("row", Some("widget-action"), States::HOVER, StylePatch::new().background(d.hover));
+    s.rule("row", Some("widget-action"), States::PRESSED, StylePatch::new().background(d.selected));
     let r = t.radii.small;
     let small = t.type_scale.small;
     s.rule("column", Some("rail"), States::NONE, StylePatch::new().background(rail));
@@ -51,10 +89,16 @@ pub fn sheet(t: &Theme) -> StyleSheet {
     s.rule("label", Some("warn"), States::NONE, StylePatch::new().foreground(c.warn).text_size(small));
     s.rule("label", Some("danger"), States::NONE, StylePatch::new().foreground(c.danger).text_size(small));
     s.rule("label", Some("bot-text"), States::NONE, StylePatch::new().foreground(c.text));
+    let panel = mix(c.bg, c.card, 0.62);
+    s.rule("column", Some("sidebar"), States::NONE, StylePatch::new().background(panel));
+    s.rule("row", Some("conversation-header"), States::NONE, StylePatch::new().background(panel));
+    s.rule("column", Some("voice-dock"), States::NONE, StylePatch::new().background(panel));
+    s.rule("row", Some("hub-monogram"), States::NONE, StylePatch::new()
+        .background(mix(c.card, c.accent, 0.18)).border(mix(d.line, c.accent, 0.4)).border_width(1.0).radius(t.radii.medium.max(7.0)));
     // Room rows: the room you are in on the card color; speaking people lit.
     s.rule("room_row", None, States::NONE, StylePatch::new().radius(r));
     s.rule("room_row", None, States::HOVER, StylePatch::new().background(d.hover));
-    s.rule("room_row", None, States::SELECTED, StylePatch::new().background(c.card));
+    s.rule("room_row", None, States::SELECTED, StylePatch::new().background(mix(c.card, c.accent, 0.14)).border(mix(d.line, c.accent, 0.4)).border_width(1.0));
     s.rule("column", Some("voice-here"), States::NONE, StylePatch::new().background(c.card).radius(r));
     s.rule("room_dot", Some("here"), States::NONE, StylePatch::new().background(c.accent).radius(4.0));
     s.rule("room_dot", Some("occupied"), States::NONE, StylePatch::new().background(c.muted).radius(4.0));
@@ -104,10 +148,15 @@ pub fn sheet(t: &Theme) -> StyleSheet {
     s.rule("button", Some("alarm"), States::NONE, StylePatch::new().background(c.card).border(d.line).border_width(1.0));
     s.rule("button", Some("alarm"), States::CHECKED, StylePatch::new().background(mix(c.bg, c.danger, 0.3)).foreground(c.text));
     s.rule("button", None, States::CHECKED, StylePatch::new().background(mix(c.bg, c.accent, 0.35)));
+    let active_primary = mix(c.accent, c.card, 0.20);
+    s.rule("button", Some("primary"), States::CHECKED, StylePatch::new()
+        .background(active_primary).foreground(ensure_contrast(d.on_accent, active_primary, AA)));
+
     // Hover and tooltips in the skin's own colours: a warm wash of its accent rather than the
     // sheet's neutral tint, which reads as a grey box over a theme's wood, paper or glass.
     let wash = c.accent.with_alpha(0.18);
     for w in ["button", "icon_button"] {
+        s.rule(w, Some("quiet"), States::NONE, StylePatch::new().border(d.line).border_width(1.0));
         s.rule(w, None, States::HOVER, StylePatch::new().background(mix(c.card, c.accent, 0.16)).border(c.accent.with_alpha(0.7)));
         s.rule(w, Some("quiet"), States::HOVER, StylePatch::new().background(wash).border(c.accent.with_alpha(0.45)).foreground(ensure_contrast(c.text, mix(c.bg, c.accent, 0.18), AA)));
     }
@@ -124,8 +173,81 @@ pub fn sheet(t: &Theme) -> StyleSheet {
             .border(c.accent.with_alpha(0.75))
             .border_width(1.0)
             .radius(t.radii.medium.max(4.0))
-            .shadow(remedy_ui::style::Shadow::new(0.0, 3.0, 10.0, Color::BLACK.with_alpha(0.35))),
+            .shadow(if effects { remedy_ui::style::Shadow::new(0.0, 3.0, 10.0, Color::BLACK.with_alpha(0.35)) } else { remedy_ui::style::Shadow::NONE }),
     );
+    // Translucent lighting preserves the base color (including selection and
+    // danger states). Each skin supplies its own accent, surface and edge.
+    use remedy_ui::style::{Gradient, GradientStop, Shadow};
+    let wash = |angle, from: Color, to: Color| {
+        effects.then(|| Gradient::linear(angle, [GradientStop::new(from), GradientStop::new(to)]))
+    };
+    let shadow = |y, blur, alpha| {
+        if effects { Shadow::new(0.0, y, blur, Color::BLACK.with_alpha(alpha)) } else { Shadow::NONE }
+    };
+    let sheen = wash(155.0, Color::WHITE.with_alpha(0.09), Color::BLACK.with_alpha(0.05));
+    let lifted = shadow(3.0, 9.0, 0.22);
+    let edge = mix(d.line, c.text, 0.13);
+    s.rule("row", Some("workspace"), States::NONE, StylePatch::new().background(c.bg)
+        .background_layers(wash(145.0, c.accent.with_alpha(0.075), Color::TRANSPARENT)));
+    s.rule("column", Some("rail"), States::NONE, StylePatch::new().background_layers(wash(175.0, c.accent.with_alpha(0.14), Color::BLACK.with_alpha(0.24))));
+    s.rule("column", Some("sidebar"), States::NONE, StylePatch::new().background_layers(wash(165.0, c.accent.with_alpha(0.085), Color::TRANSPARENT)));
+    s.rule("row", Some("conversation-header"), States::NONE, StylePatch::new().background_layers(wash(105.0, c.accent.with_alpha(0.19), Color::TRANSPARENT)));
+    s.rule("column", Some("voice-dock"), States::NONE, StylePatch::new()
+        .background_layers(sheen.clone()).shadow(shadow(-2.0, 10.0, 0.22)));
+    for (kind, variant) in [("card", None), ("column", Some("composer")), ("row", Some("toolbar"))] {
+        s.rule(kind, variant, States::NONE, StylePatch::new().background(c.card)
+            .background_layers(wash(160.0, c.accent.with_alpha(0.055), Color::TRANSPARENT))
+            .border(edge).border_width(1.0).radius(t.radii.medium.max(8.0)).shadow(lifted));
+    }
+    s.rule("column", Some("composer"), States::FOCUS_WITHIN, StylePatch::new().border(focus));
+    for kind in ["menu", "popover", "dialog"] {
+        s.rule(kind, None, States::NONE, StylePatch::new().background_layers(sheen.clone())
+            .border(edge).border_width(1.0).radius(t.radii.medium.max(8.0))
+            .shadow(shadow(7.0, 22.0, 0.32)));
+    }
+    for kind in ["button", "icon_button", "rail_tile"] {
+        s.rule(kind, None, States::NONE, StylePatch::new().background_layers(sheen.clone())
+            .radius(t.radii.small.max(6.0)));
+        s.rule(kind, None, States::HOVER, StylePatch::new().background_layers(wash(145.0, c.accent.with_alpha(0.16), Color::TRANSPARENT)).shadow(lifted));
+        s.rule(kind, None, States::PRESSED, StylePatch::new().background_layers(wash(180.0, Color::BLACK.with_alpha(0.14), Color::TRANSPARENT)).shadow(Shadow::NONE));
+        s.rule(kind, None, States::DISABLED, StylePatch::new().background_layers([]).shadow(Shadow::NONE));
+    }
+    // Keep hover and selection legible even on a theme's painted workspace.
+    let accent_surface = mix(c.card, c.accent, if contrast { 0.08 } else { 0.16 });
+    let active_text = ensure_contrast(c.text, accent_surface, AA);
+    for kind in ["tab", "segment", "nav_item", "board_item"] {
+        s.rule(kind, None, States::NONE, StylePatch::new().radius(t.radii.medium)
+            .border(Color::TRANSPARENT).border_width(1.0));
+        s.rule(kind, None, States::SELECTED, StylePatch::new().background(accent_surface)
+            .foreground(active_text).border(mix(edge, c.accent, 0.6)));
+    }
+    let field = mix(c.bg, c.panel, 0.6);
+    for kind in ["text_input", "secret_input", "text_area", "search"] {
+        s.rule(kind, None, States::NONE, StylePatch::new().background(field).border(edge)
+            .radius(t.radii.medium).background_layers(wash(180.0, Color::BLACK.with_alpha(0.11), Color::TRANSPARENT)));
+        s.rule(kind, None, States::FOCUS, StylePatch::new().border(focus));
+    }
+    s.rule("text_input", Some("bare"), States::NONE, StylePatch::new().background_layers([]));
+    for (kind, variant) in [("wrap", Some("home-toolbar")), ("wrap", Some("settings-toolbar")), ("board_area", None)] {
+        s.rule(kind, variant, States::NONE, StylePatch::new().background(c.card)
+            .border(edge).border_width(1.0).radius(t.radii.large.max(8.0))
+            .background_layers(wash(120.0, c.accent.with_alpha(0.095), Color::TRANSPARENT)));
+    }
+    s.rule("section", Some("settings-panel"), States::NONE, StylePatch::new()
+        .background(mix(c.bg, c.card, 0.38)).border(edge).border_width(1.0).radius(t.radii.medium)
+        .padding(remedy_ui::core::Insets::all(t.spacing.unit * 2.0)));
+    s.rule("disclosure_head", None, States::NONE, StylePatch::new().radius(t.radii.small)
+        .padding(remedy_ui::core::Insets::symmetric(t.spacing.unit, t.spacing.unit)));
+    s.rule("disclosure_head", None, States::HOVER, StylePatch::new().background(d.hover));
+    s.rule("disclosure_head", None, States::SELECTED, StylePatch::new().background(accent_surface)
+        .foreground(active_text).border(c.accent.with_alpha(0.55)));
+
+    s.rule("row", Some("search"), States::NONE, StylePatch::new().background(field)
+        .border(edge).border_width(1.0).radius(t.radii.medium)
+        .padding(remedy_ui::core::Insets::symmetric(t.spacing.unit * 1.5, t.spacing.unit * 2.0)));
+    s.rule("row", Some("search"), States::FOCUS_WITHIN, StylePatch::new().border(focus));
+    s.rule("rail_tile", None, States::SELECTED, StylePatch::new()
+        .background_layers(wash(155.0, Color::WHITE.with_alpha(0.12), Color::TRANSPARENT)));
     // The safety numbers on a first join: on the skin's own card, edged in its accent.
     let intro_bg = mix(c.card, c.bg, 0.15).with_alpha(1.0);
     s.rule(
@@ -138,7 +260,40 @@ pub fn sheet(t: &Theme) -> StyleSheet {
             .border(c.accent.with_alpha(0.8))
             .border_width(2.0)
             .radius(t.radii.medium.max(6.0))
-            .shadow(remedy_ui::style::Shadow::new(0.0, 8.0, 28.0, Color::BLACK.with_alpha(0.5))),
+            .shadow(shadow(8.0, 28.0, 0.5)),
     );
     s
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use freespeak_core::settings::Settings;
+    use remedy_ui::style::{Shadow, StyleKey};
+
+    #[test]
+    fn accessibility_and_lightweight_styles_cover_every_built_in_theme() {
+        let skin = freespeak_core::skins::dark_skin();
+        let options = Settings { stronger_contrast: true, ..Settings::default() };
+        let low_effects = Settings { lightweight_graphics: true, ..Settings::default() };
+        for info in crate::themes::all() {
+            let mut theme = crate::skin::theme(&skin).0;
+            (info.tune)(&mut theme);
+            let mut clear = theme.clone();
+            apply_preferences(&mut clear, &options);
+            for surface in [clear.colors.bg, clear.colors.panel, clear.colors.card] {
+                assert!(clear.colors.text.contrast(surface) >= 4.5, "{} body text", info.id);
+                assert!(clear.colors.muted.contrast(surface) >= 4.5, "{} secondary text", info.id);
+            }
+
+            let base = StylePatch::default();
+            let card = StyleKey { widget: "card", variant: "", states: States::NONE };
+            assert!(!sheet(&theme).resolve(&card, &base, &base).background_layers.is_empty());
+            apply_preferences(&mut theme, &low_effects);
+            let resolved = sheet(&theme).resolve(&card, &base, &base);
+            assert!(resolved.background_layers.is_empty(), "{}", info.id);
+            assert_eq!(resolved.shadow, Shadow::NONE, "{}", info.id);
+        }
+    }
 }

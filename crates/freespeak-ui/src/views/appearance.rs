@@ -370,7 +370,16 @@ pub fn tab(ui: &Ui, fs: &Fs) -> El {
         // Open on arrival: the Theme button in every theme lands here.
         .child(sec(t("Theme")).opened().child(theme_part(ui, fs)))
         .child(sec(t("Animated backgrounds")).child(backgrounds_part(ui, fs)))
-        .child(sec(t("Interface size")).child(s::zoom_choice(ui, fs)))
+        .child(sec(t("Interface size")).child(s::zoom_choice(ui, fs))
+            .child(s::toggle(ui, fs, t("Stronger contrast"), |s| s.stronger_contrast, |s, v| s.stronger_contrast = v))
+            .child(s::toggle(ui, fs, t("Reduce motion (hold animations on the first frame)"), |s| s.reduced_motion, |s, v| s.reduced_motion = v)))
+        .child(s::toggle_about(ui, fs, t("Lightweight graphics"),
+            t("Stops ambient motion and removes decorative gradients and shadows."),
+            |s| s.lightweight_graphics, |s, v| s.lightweight_graphics = v))
+        .child(sec(t("Panel layout"))
+            .child(s::toggle(ui, fs, t("Navigation rail on the right"), |s| s.navigation_right, |s, v| s.navigation_right = v))
+            .child(s::toggle(ui, fs, t("Node sidebar on the right"), |s| s.nodes_right, |s, v| s.nodes_right = v))
+            .child(s::toggle(ui, fs, t("Screen sharing panel on the left"), |s| s.share_left, |s, v| s.share_left = v)))
         .child(sec(t("Skin")).child(skin_part))
         .child(sec(t("Fonts")).child(fonts))
         .child(ring)

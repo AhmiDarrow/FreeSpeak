@@ -7,6 +7,8 @@ use crate::node::NodeKind;
 pub const GENERAL_TEXT_ROOM_ID: u32 = 1;
 /// Built-in General voice room created with a voice-capable space.
 pub const GENERAL_VOICE_ROOM_ID: u32 = 2;
+/// A RoomJoin with this value leaves the sender's voice node and keeps the hub connection.
+pub const NO_VOICE_ROOM_ID: u32 = 0;
 pub const DEFAULT_ROOM_NAME: &str = "General";
 pub const MAX_ROOM_NAME_BYTES: usize = 64;
 pub const MAX_ROOMS: usize = 64;
@@ -152,7 +154,7 @@ impl RoomState {
     pub fn voice_room_of(&self, leaf: u32) -> Option<u32> {
         self.occupancy
             .iter()
-            .find(|(l, _)| *l == leaf)
+            .find(|(l, id)| *l == leaf && self.room(*id).is_some_and(|r| r.kind == RoomKind::Voice))
             .map(|(_, r)| *r)
     }
 

@@ -80,7 +80,7 @@ fn open_room(fs: &Fs, id: u32) {
 }
 
 fn enter_room(m: &mut Model, id: u32) {
-    let voice = crate::views::session::with_session(m, |s| s.rooms.room(id).map(|r| r.kind == RoomKind::Voice));
+    let voice = crate::views::session::with_session(m, |s| s.rooms.room(id).filter(|_| s.is_host || s.role_state.has(&s.own_fp, Some(id), PERM_VIEW)).map(|r| r.kind == RoomKind::Voice));
     match voice {
         Some(true) => crate::views::session::switch_voice(m, id),
         Some(false) => crate::views::session::on_session(m, |s, _| {
@@ -296,7 +296,7 @@ fn start_clock(fs: &Fs, clock: Signal<u64>) {
 #[derive(Clone, Debug, PartialEq)]
 struct Shape {
     page: u64,
-    sections: Vec<(u64, String)>,
+    sections: Vec<(u64, String, String)>,
     narrow: bool,
     scripts: Vec<String>,
     may_edit: bool,
@@ -330,7 +330,7 @@ pub fn view(ui: &Ui, fs: &Fs) -> El {
                 let page = home.pages.iter().find(|p| p.id == h.page).or(home.pages.first())?;
                 Some(Shape {
                     page: page.id,
-                    sections: page.sections.iter().map(|s| (s.id, s.title.clone())).collect(),
+                    sections: page.sections.iter().map(|s| (s.id, s.title.clone(), s.background.clone())).collect(),
                     narrow,
                     scripts: home.scripts.iter().map(|sc| format!("{}\n{}", sc.id, sc.source)).collect(),
                     may_edit: home::may_edit(s),
@@ -380,7 +380,7 @@ pub fn view(ui: &Ui, fs: &Fs) -> El {
     let tabs = remedy_ui::nav::tabs(ui, t("Home pages"), tabs_items, tab_sel, |_| {});
     let tabs = crate::settings::hide_when(tabs, move || tabs_items.with(|v| v.len() <= 1));
     let u1 = ui.clone();
-    let edit_toggle = show(ui, move || shape.with(|s| s.as_ref().is_some_and(|s| s.may_edit)), move || w::toggle_button(&u1, t("Edit Home"), editing)).el();
+    let edit_toggle = show(ui, move || shape.with(|s| s.as_ref().is_some_and(|s| s.may_edit)), move || w::toggle_button(&u1, t("Edit Home"), editing).variant("primary")).el();
     let f5 = fs.clone();
     let note = Memo::new(move || {
         rooms.get();
@@ -397,6 +397,8 @@ pub fn view(ui: &Ui, fs: &Fs) -> El {
         .fill_width()
         .gap(unit * 3.0)
         .align(Align::Center)
+        .variant("home-toolbar")
+        .padding(Insets::symmetric(unit * 2.0, unit * 3.0))
         .child(w::heading(ui, 2, t("Home")))
         .child(w::spacer(ui))
         .child(edit_toggle);
@@ -417,11 +419,14 @@ pub fn view(ui: &Ui, fs: &Fs) -> El {
             }
         });
     });
+    let u = ui.clone();
+    let hint = show(ui, editing, move || w::text(&u, t("Click a widget for settings. Drag a block onto another to swap their positions.")).variant("muted")).el();
     let content = w::column(ui)
         .fill_width()
         .gap(unit * 3.0)
         .padding(Insets::all(unit * 4.0))
         .child(header)
+        .child(hint)
         .child(tabs)
         .child(alert)
         .child(welcome(ui, fs))
@@ -455,11 +460,12 @@ fn build_page(ui: &Ui, fs: &Fs, holder: &El, sh: &Shape, editing: Signal<bool>, 
     // Pictures in settings show as Home shows them.
     let fp = fs.clone();
     cx.picture = Some(Rc::new(move |ui: &Ui, src: &str| picture(ui, &fp, src, t("Picture"))));
-    let _ = holder.clone().child(library::view(ui, fs, &sh.sections, sh.narrow, registry.clone(), editing, added));
+    let destinations: Vec<_> = sh.sections.iter().map(|(id, title, _)| (*id, title.clone())).collect();
+    let _ = holder.clone().child(library::view(ui, fs, &destinations, sh.narrow, registry.clone(), editing, added));
     let panel = w::column(ui).fill_width();
     let _ = holder.clone().child(panel.clone());
     let mut boards: Vec<SectionBoard> = Vec::new();
-    for (id, title) in &sh.sections {
+    for (id, title, background) in &sh.sections {
         // The section's row height is for its grid on a wide window. Narrow windows stack the
         // blocks, and there each is as tall as what it shows: its text wraps onto more lines
         // than the row was made for, and a fixed row would cut it off.
@@ -470,7 +476,7 @@ fn build_page(ui: &Ui, fs: &Fs, holder: &El, sh: &Shape, editing: Signal<bool>, 
         };
         let sb = SectionBoard {
             section: *id,
-            // A block is one widget; rows are the section's height; one panel for the page.
+            // A block is one widget; rows are the section's height; one settings panel per section.
             state: BoardState::with_options(
                 Board::default(),
                 BoardOptions::default().one_widget_per_area(true).row_height(row).panel(Panel::Off),
@@ -493,11 +499,16 @@ fn build_page(ui: &Ui, fs: &Fs, holder: &El, sh: &Shape, editing: Signal<bool>, 
             });
         });
         let mut part = w::column(ui).fill_width().gap(unit * 3.0);
+        if let Ok(color) = remedy_ui::core::Color::from_hex(background) {
+            part = part.padding(Insets::all(unit * 2.0)).style(StylePatch::new().background(color.with_alpha(0.18)).radius(ui.theme().radii.medium));
+        }
         if !title.is_empty() {
             part = part.child(w::heading(ui, 3, title.clone()));
         }
         let manage = section_tools(ui, fs, sh, *id, title, editing);
         part = part.child(manage).child(board::board(ui, &sb.state, registry.clone(), cx.clone()));
+        let (u, state, reg, context) = (ui.clone(), sb.state.clone(), registry.clone(), cx.clone());
+        part = part.child(show(ui, editing, move || board::board_panel(&u, &state, reg.clone(), &context)).el());
         let label = if title.is_empty() { t("Section").to_owned() } else { title.clone() };
         let _ = holder.clone().child(part.semantics(Semantics::new(Role::Group).label(label)));
         boards.push(sb);
@@ -615,14 +626,20 @@ fn send_changes(fs: &Fs, sb: &SectionBoard) {
 fn section_tools(ui: &Ui, fs: &Fs, sh: &Shape, section: u64, title: &str, editing: Signal<bool>) -> El {
     let unit = ui.theme().spacing.unit;
     let (u, f, title, last) = (ui.clone(), fs.clone(), title.to_owned(), sh.sections.len() <= 1);
+    let page = sh.page;
+    let index = sh.sections.iter().position(|(id, _, _)| *id == section).unwrap_or(0);
+    let count = sh.sections.len();
     show(ui, editing, move || {
         let field = w::text_input(&u, t("Section title (Enter to apply)"));
         field.set_value(&title);
         let (f1, fd) = (f.clone(), field.clone());
-        let field = field.on_submit(move || {
+        let save = Rc::new(move || {
             let name = fd.value();
             edit_section(&f1, section, move |s| s.title = name.trim().to_owned());
         });
+        let submit = save.clone();
+        let field = field.on_submit(move || submit());
+        let apply = w::button(&u, t("Save title"), move || save());
         let f2 = f.clone();
         let remove = remove_asking(&u, t("Remove section"), t("Remove this section and everything in it?"), last, move || {
             let op = HomeOp::RemoveSection { id: section };
@@ -630,9 +647,40 @@ fn section_tools(ui: &Ui, fs: &Fs, sh: &Shape, section: u64, title: &str, editin
                 home::edit(s, vec![op]);
             }));
         });
-        w::wrap(&u).fill_width().gap(unit * 2.0).align(Align::End).child(field.el().width(280.0)).child(remove)
+        let reorder = |label, target| {
+            let f = f.clone();
+            w::MenuItem::new(label, move || move_section(&f, section, page, target)).disabled(target == index)
+        };
+        let items = vec![reorder(t("Move up"), index.saturating_sub(1)), reorder(t("Move down"), (index + 1).min(count - 1))];
+        let drag = w::menu_button(&u, t("Move section"), items).disabled(last).draggable(move || {
+            Some(remedy_ui::view::Drag::new(Default::default()).with_local(SectionDrag(page, section)).allow(&[remedy_ui::host::DropEffect::Move]))
+        }, |_| {});
+        w::tooltip(&drag, t("Drag onto another section or click for move options."));
+        let colors = [(t("Default"), ""), (t("Ocean"), "#277dca"), (t("Forest"), "#288858"), (t("Plum"), "#9c529d"), (t("Amber"), "#c48223")];
+        let shades = colors.into_iter().map(|(label, value)| {
+            let f = f.clone();
+            w::MenuItem::new(label, move || edit_section(&f, section, |s| s.background = value.to_owned()))
+        }).collect();
+        let background = w::menu_button(&u, t("Section background"), shades);
+        let dest = f.clone();
+        w::wrap(&u).fill_width().gap(unit * 2.0).align(Align::Center)
+            .child(drag).child(field.el().width(220.0)).child(apply)
+            .child(background).child(remove)
+            .on_drop(move |d, _| if d.local::<SectionDrag>().is_some_and(|s| s.0 == page && s.1 != section) {
+                remedy_ui::host::DropEffect::Move
+            } else { remedy_ui::host::DropEffect::None }, move |d, _, _| {
+                if let Some(source) = d.local::<SectionDrag>().filter(|s| s.0 == page && s.1 != section) {
+                    move_section(&dest, source.1, page, index);
+                }
+            })
     })
     .el()
+}
+
+struct SectionDrag(u64, u64);
+
+fn move_section(fs: &Fs, id: u64, page: u64, index: usize) {
+    fs.act(move |m| on_session(m, |s| { home::edit(s, vec![HomeOp::MoveSection { id, page, index: index as u32 }]); }));
 }
 
 /// Changes section `id`'s title or grid with `f`, as an edit.
@@ -694,13 +742,16 @@ fn page_tools(ui: &Ui, fs: &Fs, sh: &Shape, editing: Signal<bool>) -> El {
         let name = w::text_input(&u, t("Page title (Enter to apply)"));
         name.set_value(&p.as_ref().map(|p| p.title.clone()).unwrap_or_default());
         let (f3, nm, p3) = (f.clone(), name.clone(), p.clone());
-        let name = name.on_submit(move || {
+        let save = Rc::new(move || {
             let Some(p) = p3.clone() else { return };
             let op = HomeOp::SetPage { id: p.id, title: nm.value().trim().to_owned(), icon: p.icon, visible_to: p.visible_to };
             f3.act(move |m| on_session(m, |s| {
                 home::edit(s, vec![op]);
             }));
         });
+        let submit = save.clone();
+        let name = name.on_submit(move || submit());
+        let apply = w::button(&u, t("Save title"), move || save());
         let f4 = f.clone();
         let remove = remove_asking(&u, t("Remove page"), t("Remove this page and everything on it?"), pages <= 1, move || {
             let op = HomeOp::RemovePage { id: page };
@@ -713,7 +764,7 @@ fn page_tools(ui: &Ui, fs: &Fs, sh: &Shape, editing: Signal<bool>) -> El {
             .gap(unit * 2.0)
             .align(Align::End)
             .child(add_section)
-            .child(name.el().width(280.0))
+            .child(name.el().width(220.0)).child(apply)
             .child(add_page)
             .child(remove)
     })
@@ -1120,91 +1171,103 @@ struct RoomRow {
     unread: u32,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct OnlineMember {
+    leaf: u32,
+    name: String,
+    fingerprint: String,
+    role: String,
+    voice_node: Option<u32>,
+}
+
 /// What a block shows besides its settings, compared as a whole so it is drawn again only
 /// when it changed.
 #[derive(Clone, Debug, PartialEq, Default)]
 struct Live {
     view: Option<BlockView>,
     values: Vec<(String, String)>,
-    /// Members by leaf: (leaf, name, fingerprint, role name).
-    people: Vec<(u32, String, String, String)>,
+    names: HashMap<u32, String>,
+    people: Vec<OnlineMember>,
     rooms: Vec<RoomRow>,
     members: u32,
+    online: u32,
     may_post: bool,
     scripts: Vec<(String, String)>,
 }
 
 impl Live {
-    fn of(m: &Model, block: u64) -> Live {
+    fn of(m: &Model, block: &Block) -> Live {
+        let kind = block.kind.as_str();
+        let script_id = kind.strip_prefix("script:");
         home::read(m, |s, h| {
-            let labels = crate::model::space_view_labels(&s.members);
-            let people = s
-                .members
-                .iter()
-                .map(|x| {
-                    let name = labels.get(&x.fingerprint).cloned().unwrap_or_else(|| x.name.clone());
-                    let role = s.role_state.role(s.role_state.role_id_of(&x.fingerprint)).map(|r| r.name.clone()).unwrap_or_default();
-                    (x.leaf, name, x.fingerprint.clone(), role)
-                })
-                .collect();
-            let rs = &s.role_state;
-            let rooms = s
-                .rooms
-                .rooms
-                .iter()
-                .filter(|r| s.is_host || rs.has(&s.own_fp, Some(r.id), PERM_VIEW))
-                .map(|r| RoomRow {
-                    id: r.id,
-                    name: r.name.clone(),
-                    voice: r.kind == RoomKind::Voice,
-                    people: s.rooms.members_in(r.id).iter().filter_map(|l| s.members.iter().find(|x| x.leaf == *l)).map(|x| labels.get(&x.fingerprint).cloned().unwrap_or_else(|| x.name.clone())).collect(),
-                    unread: s.unread.get(&r.id).copied().unwrap_or(0),
-                })
-                .collect();
-            let recorded = s.roster_id.and_then(|id| m.roster.space(&id)).map_or(0, |r| r.member_count);
-            Live {
-                view: h.data.get(&block).cloned(),
-                values: h.data.get(&VALUES_BLOCK).map(|v| v.values.clone()).unwrap_or_default(),
-                people,
-                rooms,
-                members: recorded.max(s.members.len() as u32),
-                may_post: home::may_post(s),
-                scripts: h.home.as_ref().map(|x| x.scripts.iter().map(|sc| (sc.id.clone(), sc.source.clone())).collect()).unwrap_or_default(),
+            let mut live = Live::default();
+            let show_rooms = kind == "rooms";
+            let show_people = kind == "online";
+            let show_names = kind == "feed";
+            if show_names || show_people || (show_rooms && block.setting("voice") == Some("yes")) {
+                let labels = crate::model::space_view_labels(&s.members);
+                let name = |member: &crate::model::MemberRow| {
+                    labels.get(&member.fingerprint).unwrap_or(&member.name).clone()
+                };
+                if show_names {
+                    live.names = s.members.iter().map(|member| (member.leaf, name(member))).collect();
+                }
+                if show_people {
+                    live.people = s.members.iter().map(|member| {
+                        let role = s.role_state.role(s.role_state.role_id_of(&member.fingerprint))
+                            .map(|r| r.name.clone()).unwrap_or_default();
+                        let voice_node = s.rooms.voice_room_of(member.leaf)
+                            .filter(|id| s.is_host || s.role_state.has(&s.own_fp, Some(*id), PERM_VIEW));
+                        OnlineMember { leaf: member.leaf, name: name(member), fingerprint: member.fingerprint.clone(), role, voice_node }
+                    }).collect();
+                }
+                if show_rooms {
+                    let names = s.members.iter().map(|member| (member.leaf, name(member))).collect::<HashMap<_, _>>();
+                    live.rooms = Self::rooms(s, block, &names);
+                }
+            } else if show_rooms {
+                live.rooms = Self::rooms(s, block, &HashMap::new());
             }
-        })
-        .unwrap_or_default()
+            if matches!(kind, "feed" | "events" | "poll") {
+                live.view = h.data.get(&block.id).cloned();
+            }
+            if matches!(kind, "stats" | "feed-bot" | "built") || script_id.is_some() {
+                live.values = h.data.get(&VALUES_BLOCK).map(|v| v.values.clone()).unwrap_or_default();
+            }
+            if matches!(kind, "stats" | "built") || script_id.is_some() {
+                let recorded = s.roster_id.and_then(|id| m.roster.space(&id)).map_or(0, |r| r.member_count);
+                live.online = s.members.len() as u32;
+                live.members = recorded.max(live.online);
+            }
+            live.may_post = matches!(kind, "feed" | "events") && home::may_post(s);
+            if let Some(id) = script_id {
+                if let Some(script) = h.home.as_ref().and_then(|home| home.scripts.iter().find(|sc| sc.id == id)) {
+                    live.scripts.push((script.id.clone(), script.source.clone()));
+                }
+            }
+            live
+        }).unwrap_or_default()
     }
 
-    /// Only the parts a block of `kind` draws, so a change elsewhere (an unread count, someone
-    /// joining voice) does not draw it again and drop what is half typed in it.
-    fn only(mut self, kind: &str) -> Live {
-        let uses = |kinds: &[&str]| kinds.contains(&kind) || kind.starts_with("script:") && kinds.contains(&"script");
-        if !uses(&["rooms"]) {
-            self.rooms.clear();
-        }
-        if !uses(&["feed", "events", "poll"]) {
-            self.view = None;
-        }
-        if !uses(&["feed", "online", "stats", "built", "script"]) {
-            self.people.clear();
-        }
-        if !uses(&["stats", "feed-bot", "built", "script"]) {
-            self.values.clear();
-        }
-        if !uses(&["stats", "built", "script"]) {
-            self.members = 0;
-        }
-        if !uses(&["feed", "events"]) {
-            self.may_post = false;
-        }
-        if !uses(&["script"]) {
-            self.scripts.clear();
-        }
-        self
+    fn rooms(s: &SessionState, block: &Block, names: &HashMap<u32, String>) -> Vec<RoomRow> {
+        let show_unread = block.setting("unread") == Some("yes");
+        s.rooms.rooms.iter()
+            .filter(|r| s.is_host || s.role_state.has(&s.own_fp, Some(r.id), PERM_VIEW))
+            .map(|r| RoomRow {
+                id: r.id,
+                name: r.name.clone(),
+                voice: r.kind == RoomKind::Voice,
+                people: if r.kind == RoomKind::Voice && !names.is_empty() {
+                    s.rooms.members_in(r.id).iter().filter_map(|leaf| names.get(leaf).cloned()).collect()
+                } else {
+                    Vec::new()
+                },
+                unread: if show_unread && r.kind != RoomKind::Voice { s.unread.get(&r.id).copied().unwrap_or(0) } else { 0 },
+            }).collect()
     }
 
     fn name_of(&self, leaf: u32) -> String {
-        self.people.iter().find(|p| p.0 == leaf).map(|p| p.1.clone()).unwrap_or_else(|| tf!("Member {}", leaf))
+        self.names.get(&leaf).cloned().unwrap_or_else(|| tf!("Member {}", leaf))
     }
 
     fn value(&self, key: &str) -> Option<&str> {
@@ -1239,11 +1302,11 @@ fn remove_asking(ui: &Ui, label: &str, question: &str, disabled: bool, remove: i
 fn block_el(ui: &Ui, fs: &Fs, block: Block, clock: Signal<u64>) -> El {
     let (rooms, members) = (fs.revs.rooms, fs.revs.members);
     let f1 = fs.clone();
-    let (id, kind) = (block.id, block.kind.clone());
+    let snapshot_block = block.clone();
     let live = Memo::new(move || {
         rooms.get();
         members.get();
-        f1.with(|m| Live::of(m, id)).only(&kind)
+        f1.with(|m| Live::of(m, &snapshot_block))
     });
     // Countdowns and scripts follow the clock; a poll is drawn again when it closes and events
     // when one is over, not every second (that would drop what is half typed in them).
@@ -1591,7 +1654,7 @@ fn links(ui: &Ui, fs: &Fs, b: &Block) -> El {
 
 /// A row anyone can press: named for screen readers, pressed by the keyboard too.
 fn pressable(row: El, name: String, f: impl Fn() + 'static) -> El {
-    row.focusable(true).on_click(f).semantics(Semantics::new(Role::Button).label(name).action(Action::Click))
+    row.variant("widget-action").focusable(true).on_click(f).semantics(Semantics::new(Role::Button).label(name).action(Action::Click))
 }
 
 fn rooms(ui: &Ui, fs: &Fs, b: &Block, l: &Live) -> El {
@@ -1632,17 +1695,23 @@ fn online(ui: &Ui, fs: &Fs, b: &Block, l: &Live) -> El {
     let by_role = b.setting("by_role") == Some("yes");
     let max = b.setting("max").and_then(|m| m.parse::<usize>().ok()).unwrap_or(50);
     let mut col = w::column(ui).fill_width().gap(unit).child(w::heading(ui, 3, tf!("Online, {}", l.people.len())));
-    let mut people: Vec<&(u32, String, String, String)> = l.people.iter().take(max).collect();
+    let mut people: Vec<&OnlineMember> = l.people.iter().take(max).collect();
     if by_role {
-        people.sort_by(|a, b| (a.3.as_str(), a.1.as_str()).cmp(&(b.3.as_str(), b.1.as_str())));
+        people.sort_by(|a, b| (a.role.as_str(), a.name.as_str()).cmp(&(b.role.as_str(), b.name.as_str())));
     }
     let mut group: Option<&str> = None;
     for p in people {
-        if by_role && group != Some(p.3.as_str()) {
-            group = Some(p.3.as_str());
-            col = col.child(crate::views::caption(ui, if p.3.is_empty() { t("Members") } else { &p.3 }));
+        if by_role && group != Some(p.role.as_str()) {
+            group = Some(p.role.as_str());
+            col = col.child(crate::views::caption(ui, if p.role.is_empty() { t("Members") } else { &p.role }));
         }
-        col = col.child(w::row(ui).gap(unit * 2.0).align(Align::Center).child(crate::views::avatar(ui, fs, &p.2, &p.1, 24.0)).child(w::text(ui, p.1.clone())));
+        let member = fs.with(|m| m.session_ref().map(|s| super::session::MemberView {
+            leaf: p.leaf, name: p.name.clone(), fp: p.fingerprint.clone(), you: p.leaf == s.own_leaf,
+            room: p.voice_node, actionable: false,
+        }));
+        if let Some(member) = member {
+            col = col.child(super::session::member_row(ui, fs, &member));
+        }
     }
     if l.people.len() > max {
         col = col.child(w::text(ui, tf!("and {} more", l.people.len() - max)).variant("muted"));
@@ -1677,13 +1746,17 @@ fn events(ui: &Ui, fs: &Fs, b: &Block, l: &Live) -> El {
         ));
     }
     let mut items = l.view.as_ref().map(|v| v.items.clone()).unwrap_or_default();
-    // An event without a time (from an older version) goes last.
+    // Upcoming events go first, followed by recent past events and undated entries.
     let at_of = |i: &ItemView| field_value(&i.fields, "at").parse::<u64>().ok().filter(|at| *at > 0);
-    items.sort_by_key(|i| at_of(i).unwrap_or(u64::MAX));
+    let now = now_secs();
+    items.sort_by_key(|i| match at_of(i) {
+        Some(at) if at >= now => (0, at),
+        Some(at) => (1, u64::MAX - at),
+        None => (2, 0),
+    });
     if items.is_empty() {
         col = col.child(w::text(ui, t("No events yet.")).variant("muted"));
     }
-    let now = now_secs();
     let rsvp_on = b.setting("rsvp") == Some("yes");
     for it in &items {
         let name = field_value(&it.fields, "title");
@@ -1840,7 +1913,7 @@ fn faq(ui: &Ui, b: &Block) -> El {
 fn stat_value(v: &str, l: &Live) -> String {
     match v {
         "members" => l.members.to_string(),
-        "online" => l.people.len().to_string(),
+        "online" => l.online.to_string(),
         other => match other.strip_prefix("data:").and_then(|k| l.value(k)) {
             Some(x) => x.to_owned(),
             None => t("not published").to_owned(),
@@ -1910,7 +1983,7 @@ fn built(ui: &Ui, fs: &Fs, b: &Block, l: &Live) -> El {
     if outline.trim().is_empty() {
         return w::text(ui, t("This widget is empty.")).variant("muted");
     }
-    let ctx = widget::Context { data: l.values.clone(), settings: b.config.clone(), members: l.members, online: l.people.len() as u32 };
+    let ctx = widget::Context { data: l.values.clone(), settings: b.config.clone(), members: l.members, online: l.online };
     match widget::Built::parse(outline).and_then(|bw| bw.eval(&ctx)) {
         Ok(e) => {
             let f = fs.clone();
@@ -1960,11 +2033,16 @@ fn readable_widget_ink(ink: Color, text: Color, panel: Color, bg: Color) -> Colo
 
 /// A custom widget's element tree. Buttons call `on` with their id and action.
 pub(crate) fn element_el(ui: &Ui, e: &Element, on: &OnPress) -> El {
+    panel_element(ui, e, on, &|_, _, _| w::spacer(ui))
+}
+
+pub(crate) fn panel_element(ui: &Ui, e: &Element, on: &OnPress, native: &dyn Fn(freespeak_core::widget::NativeControl, &freespeak_core::widget::ControlProps, Vec<El>) -> El) -> El {
     let unit = ui.theme().spacing.unit;
     match e {
-        Element::Column { gap, children } => children.iter().fold(w::column(ui).fill_width().gap(gap_px(ui, *gap)), |c, x| c.child(element_el(ui, x, on))),
-        Element::Row { gap, children } => children.iter().fold(w::wrap(ui).gap(gap_px(ui, *gap)).align(Align::Center), |c, x| c.child(element_el(ui, x, on))),
-        Element::Grid { children, .. } => children.iter().fold(w::wrap(ui).fill_width().gap(unit * 2.0), |c, x| c.child(element_el(ui, x, on))),
+        Element::Native { kind, props, children } => native(*kind, props, children.iter().map(|x| panel_element(ui, x, on, native)).collect()),
+        Element::Column { gap, children } => children.iter().fold(w::column(ui).fill_width().gap(gap_px(ui, *gap)), |c, x| c.child(panel_element(ui, x, on, native))),
+        Element::Row { gap, children } => children.iter().fold(w::wrap(ui).gap(gap_px(ui, *gap)).align(Align::Center), |c, x| c.child(panel_element(ui, x, on, native))),
+        Element::Grid { children, .. } => children.iter().fold(w::wrap(ui).fill_width().gap(unit * 2.0), |c, x| c.child(panel_element(ui, x, on, native))),
         Element::Text { text, size, colour, bold } => {
             let el = match size {
                 Size::Title => w::heading(ui, 2, text.clone()),

@@ -131,7 +131,7 @@ pub fn lines(fs: &Fs) -> Memo<Vec<crate::views::chat::Line>> {
     let (c, f) = (fs.revs.chat, fs.clone());
     Memo::new(move || {
         c.get();
-        f.with(crate::views::chat::lines)
+        if crate::panels::Panel::Chat.inline(&f) { f.with(crate::views::chat::lines) } else { Vec::new() }
     })
 }
 
@@ -251,7 +251,7 @@ pub fn toggle_solo(fs: &Fs, leaf: u32) {
 pub fn now_of(m: &Model) -> Option<Now> {
     let v = side_view(m)?;
     let Screen::Session(s) = &m.screen else { return None };
-    let voice_room = s.rooms.voice_room_of(s.own_leaf);
+    let voice_room = s.voice_room();
     let name = |id: u32| s.rooms.room(id).map(|r| r.name.clone()).unwrap_or_default();
     Some(Now {
         title: v.title,
@@ -276,7 +276,7 @@ pub fn now_of(m: &Model) -> Option<Now> {
 /// Joins voice room `id` (from any room, or none).
 pub fn join_voice(fs: &Fs, id: u32) {
     fs.act(move |m| {
-        let here = with_session(m, |s| s.rooms.voice_room_of(s.own_leaf));
+        let here = with_session(m, |s| s.voice_room());
         if here != Some(id) {
             crate::views::session::switch_voice(m, id);
         }
@@ -287,10 +287,7 @@ pub fn join_voice(fs: &Fs, id: u32) {
 pub fn open_text(fs: &Fs, id: u32) {
     fs.act(move |m| {
         on_session(m, |s, _| {
-            if s.can_open_text(id) {
-                s.switch_text_room(id);
-                crate::home::set_shown(s, false);
-            }
+            crate::model::open_text_node(s, id);
         });
     });
 }
@@ -393,21 +390,28 @@ pub fn create_room(fs: &Fs, name: &str, voice: bool) -> bool {
 }
 
 /// Asks the host for the open text room's messages from before the oldest one held (about
-/// fifty). Does nothing while a request is out, when there is nothing older, or on the
-/// device hosting the space (it holds the whole log).
+/// fifty). Does nothing while a request is out or when there is nothing older.
 pub fn older(fs: &Fs) {
+    request_older(fs);
+}
+
+pub(crate) fn request_older(fs: &Fs) -> bool {
     fs.act_on(0, |m| {
-        let Screen::Session(s) = &mut m.screen else { return };
+        let Screen::Session(s) = &mut m.screen else { return false };
         let room = s.current_text_room;
         if s.history.pending.is_some_and(|(_, at)| at.elapsed() < model::HISTORY_WAIT) || s.history.done.contains(&room) {
-            return;
+            return false;
         }
-        let Live::Client(c) = &s.live else { return };
         let before = s.history.oldest.get(&room).copied().unwrap_or(0);
-        if c.request_history(room, before, 50).is_ok() {
+        let sent = match &s.live {
+            Live::Client(c) => c.request_history(room, before, 50).is_ok(),
+            Live::Host(h) => h.request_history(room, before, 50).is_ok(),
+        };
+        if sent {
             s.history.pending = Some((room, std::time::Instant::now()));
         }
-    });
+        sent
+    })
 }
 
 /// A text node you can search: its id, its name, and whether the host keeps its history
@@ -619,12 +623,16 @@ pub fn safety_short(fs: &Fs) -> String {
 
 /// The message box: mentions, emoji, GIFs, files, replies and edits.
 pub fn composer(ui: &Ui, fs: &Fs) -> El {
-    crate::views::chat::composer(ui, fs)
+    let (u, f) = (ui.clone(), fs.clone());
+    crate::panels::only_inline(ui, fs, crate::panels::Panel::Chat, move || crate::views::chat::composer(&u, &f)).fill_width()
 }
 
 /// The whole chat of the open room, with the message box.
 pub fn chat(ui: &Ui, fs: &Fs) -> El {
-    crate::views::chat::chat(ui, fs)
+    let (u, f) = (ui.clone(), fs.clone());
+    let chat = crate::panels::only_inline(ui, fs, crate::panels::Panel::Chat, move || crate::views::chat::chat(&u, &f))
+        .grow(1.0).fill_width();
+    crate::views::home_board::home_or_chat(ui, fs, chat)
 }
 
 /// The voice bar: microphone, deafen, how it turns on, hold to talk, sharing.
@@ -635,7 +643,11 @@ pub fn voice_bar(ui: &Ui, fs: &Fs) -> El {
 /// The share stage: the form that starts a share and the one running from here, then what
 /// is being shared and watched.
 pub fn share_stage(ui: &Ui, fs: &Fs, win: &Window) -> El {
-    remedy_ui::widgets::column(ui).fill_width().child(crate::views::share::panel(ui, fs)).child(crate::views::share::stage(ui, fs, win))
+    let (u, f, window) = (ui.clone(), fs.clone(), win.clone());
+    crate::panels::only_inline(ui, fs, crate::panels::Panel::Share, move || {
+        remedy_ui::widgets::column(&u).fill_width()
+            .child(crate::views::share::panel(&u, &f)).child(crate::views::share::stage(&u, &f, &window))
+    }).fill_width()
 }
 
 /// Sharing's buttons, and the suggestion to turn on Poor connection when a call is lossy.

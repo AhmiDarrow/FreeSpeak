@@ -362,6 +362,10 @@ impl ClientHandle {
         self.found.lock().map(|mut f| f.search(room, query)).unwrap_or_default()
     }
 
+    pub fn local_reading_page(&self, room: u32, message: crate::bots::MessageId) -> Vec<Hit> {
+        self.found.lock().map(|mut found| found.around(room, message)).unwrap_or_default()
+    }
+
     /// The current local contents of a message reference.
     pub fn saved_message(&self, room: u32, id: crate::bots::MessageId) -> Option<Hit> {
         self.found.lock().ok()?.saved_message(room, id)
@@ -1964,35 +1968,7 @@ impl ClientCore {
         let (pseudonym, fingerprint) = self.lookup(author);
         let is_bot = self.member_is_bot(author);
         let base = ChatMessage { sender_leaf: author, pseudonym, fingerprint, is_bot, ..Default::default() };
-        match payload {
-            protocol::AppPayload::Text { text, room_id, ts } => Some(ChatMessage {
-                ts: *ts,
-                msg_id: sealed_id.unwrap_or_else(|| crate::bots::legacy_message_id(author, *ts, *room_id, text)),
-                text: text.clone(),
-                room_id: *room_id,
-                ..base
-            }),
-            protocol::AppPayload::Sticker { ts, room_id, source } => {
-                let glyph = crate::art::builtin().parse_sticker(source).ok()?;
-                Some(ChatMessage {
-                    ts: *ts,
-                    msg_id: sealed_id.unwrap_or_else(|| crate::bots::legacy_message_id(author, *ts, *room_id, source)),
-                    text: format!(":{}:", glyph.name),
-                    room_id: *room_id,
-                    sticker: Some(source.clone()),
-                    ..base
-                })
-            }
-            protocol::AppPayload::Bot(crate::bots::BotPayload::Rich(m)) => Some(ChatMessage {
-                ts: m.ts,
-                msg_id: m.id,
-                text: m.text.clone(),
-                room_id: m.room_id,
-                rich: Some(Box::new(m.clone())),
-                ..base
-            }),
-            _ => None,
-        }
+        crate::space::history_chat(base, payload, sealed_id)
     }
 
     fn dispatch_app(&mut self, sender_leaf: u32, bytes: &[u8]) {

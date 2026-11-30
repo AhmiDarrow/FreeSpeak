@@ -128,9 +128,9 @@ fn radio(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
         .fill_width()
         .gap(gap)
         .align(Align::Start)
-        .layout(|l| l.shrink = 0.0)
-        .child(if wide { brand(ui) } else { w::spacer(ui).width(0.0) })
-        .child(dial(ui, fs, rooms, now).grow(1.0));
+        .layout(|l| l.shrink = 0.0);
+    let top = if wide { top.child(brand(ui)) } else { top };
+    let top = top.child(dial(ui, fs, rooms, now).grow(1.0));
     let body: El = if wide {
         w::row(ui)
             .fill_width()
@@ -246,7 +246,10 @@ struct Needle {
 
 fn dial(ui: &Ui, fs: &Fs, rooms: Memo<Vec<Room>>, now: Memo<Option<Now>>) -> El {
     let keys = Memo::new(move || rooms.with(|v| v.iter().map(|r| (r.id, r.name.clone())).collect::<Vec<_>>()));
-    let holder = ui.el("radio_dial_holder").column().fill_width();
+    let holder = ui.el("radio_dial_holder").column().layout(|l| {
+        l.basis = Length::Px(0.0);
+        l.min_width = Length::Px(0.0);
+    });
     let (u, f) = (ui.clone(), fs.clone());
     kit::rebuild(holder, keys, move |h, keys| {
         let ids: Vec<u32> = keys.iter().map(|(id, _)| *id).collect();

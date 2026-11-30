@@ -430,11 +430,13 @@ fn fold(ui: &Ui, keep: Keep, title: &str, body: El, first: bool, advanced: bool)
         .row()
         .fill_width()
         .align(Align::Center)
-        .gap(unit * 1.5)
+        .gap(unit * 2.0)
+        .layout(|l| l.min_height = Length::Px(36.0))
         .focusable(true)
+        .cursor(remedy_ui::input::Cursor::Pointer)
+        .child(w::heading(ui, 3, title).grow(1.0))
         .child(shut_mark.clone())
         .child(open_mark.clone())
-        .child(w::heading(ui, 3, title).grow(1.0))
         .on_click(move || set_open(keep, &n1, !is_open(keep, &n1, first)))
         .on_key(move |e| {
             if e.pressed && matches!(e.key, remedy_ui::input::Key::Enter | remedy_ui::input::Key::Space) {
@@ -451,8 +453,10 @@ fn fold(ui: &Ui, keep: Keep, title: &str, body: El, first: bool, advanced: bool)
         });
     w::tooltip(&head, t("Open or fold this part"));
     let b2 = body.clone();
+    let indicator = head.clone();
     let body = body.bind(move || {
         let on = is_open(keep, &name, first);
+        indicator.state(remedy_ui::style::States::SELECTED, on);
         let _ = shut_mark.clone().hidden(on);
         let _ = open_mark.clone().hidden(!on);
         let _ = b2.clone().hidden(!on);
@@ -462,6 +466,7 @@ fn fold(ui: &Ui, keep: Keep, title: &str, body: El, first: bool, advanced: bool)
         .column()
         .fill_width()
         .gap(unit * 2.0)
+        .variant("settings-panel")
         .semantics(remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Group).label(title))
         .child(head)
         .child(body);
@@ -769,31 +774,92 @@ fn backup_section(ui: &Ui, fs: &Fs) -> El {
         .child(waiting).into()
 }
 
-/// A key name box with a line that says when the name is not a key.
-#[allow(clippy::too_many_arguments)]
-fn key_box(ui: &Ui, fs: &Fs, label: &str, hint: &str, bad: &str, danger: bool, get: fn(&Settings) -> String, set: fn(&mut Settings, String)) -> El {
-    let rev = fs.revs.settings;
-    let f = fs.clone();
-    let mark = w::text(ui, {
-        let bad = bad.to_owned();
-        move || {
-            rev.get();
-            let v = f.with(|m| get(&m.settings));
-            if !v.trim().is_empty() && crate::background::Chord::parse(&v).is_none() { bad.clone() } else { String::new() }
+/// Opens a recorder with its own draft so Cancel never changes the saved binding.
+fn key_box(ui: &Ui, fs: &Fs, label: &'static str, get: fn(&Settings) -> String, set: fn(&mut Settings, String)) -> El {
+    let (u, f, rev) = (ui.clone(), fs.clone(), fs.revs.settings);
+    let value = fs.clone();
+    let button = w::button(ui, move || {
+        rev.get();
+        let key = value.with(|m| get(&m.settings));
+        format!("{label}  ·  {}", if key.is_empty() { t("Off") } else { &key })
+    }, move || record_binding(&u, &f, label, get, set));
+    w::tooltip(&button, t("Click to record a shortcut"));
+    button.fill_width()
+}
+
+fn record_binding(ui: &Ui, fs: &Fs, label: &str, get: fn(&Settings) -> String, set: fn(&mut Settings, String)) {
+    use remedy_ui::input::{Buttons, Key, PointerPhase};
+    let current = fs.with(|m| get(&m.settings));
+    let draft = Signal::new(current.clone());
+    let recording = Signal::new(true);
+    let problem = Signal::new(false);
+    let close = Signal::new(false);
+    let record = w::button(ui, move || {
+        if recording.get() { t("Press a key or mouse button").to_owned() }
+        else { let value = draft.get(); if value.is_empty() { t("Off").into() } else { value } }
+    }, move || { problem.set(false); recording.set(true); }).variant("primary");
+    let record = record.on_key_capture(move |e| {
+        if !recording.get() || e.key == Key::Escape { return false; }
+        if e.repeat || e.composing { return true; }
+        let modifier = match &e.key {
+            Key::Named(s) if s == "Control" => Some("Ctrl"),
+            Key::Named(s) if s == "Shift" => Some("Shift"),
+            Key::Named(s) if s == "Alt" => Some("Alt"),
+            _ => None,
+        };
+        if modifier.is_some() == e.pressed { return true; }
+        let spec = modifier.map(str::to_owned).unwrap_or_else(||
+            remedy_ui::input::Chord::new(e.modifiers, e.key.clone()).to_string());
+        if crate::background::Chord::parse(&spec).is_some() {
+            draft.set(spec);
+            recording.set(false);
+            problem.set(false);
+        } else {
+            problem.set(true);
         }
+        true
+    }).on_pointer(move |e| {
+        if !recording.get() || e.phase != PointerPhase::Down { return false; }
+        for (button, name) in [(Buttons::MIDDLE, "Mouse3"), (Buttons::BACK, "Mouse4"), (Buttons::FORWARD, "Mouse5")] {
+            if e.buttons.contains(button) {
+                if e.modifiers != remedy_ui::input::Modifiers::NONE { problem.set(true); return true; }
+                draft.set(name.into());
+                recording.set(false);
+                problem.set(false);
+                return true;
+            }
+        }
+        false
     });
-    let mark = if danger { mark.variant("error") } else { mark.style(remedy_ui::style::StylePatch::default().foreground(ui.theme().colors.warn)) };
-    w::column(ui).fill_width().gap(ui.theme().spacing.unit * 0.5).child(text_setting(ui, fs, label, hint, get, set)).child(mark)
+    let f = fs.clone();
+    let actions = w::wrap(ui).gap(ui.theme().spacing.unit * 2.0)
+        .child(w::button(ui, t("Save"), move || {
+            let key = draft.get();
+            f.act(|m| m.change_settings(|s| set(s, key)));
+            close.set(true);
+        }).disabled(move || recording.get()))
+        .child(w::button(ui, t("Clear binding"), move || { draft.set(String::new()); recording.set(false); problem.set(false); }))
+        .child(w::button(ui, t("Cancel"), move || close.set(true)));
+    let content = w::column(ui).width(360.0).layout(crate::views::narrow_dialog).gap(ui.theme().spacing.unit * 3.0)
+        .child(w::heading(ui, 2, label.to_owned()))
+        .child(w::text(ui, tf!("Current shortcut: {}", if current.is_empty() { t("Off") } else { &current })))
+        .child(record.clone())
+        .child(w::text(ui, move || if problem.get() { t("Unsupported shortcut. Try a letter, function key or side mouse button.") } else { "" }).variant("warn"))
+        .child(actions);
+    let modal = w::modal(ui, label.to_owned(), content, true);
+    let bridge = crate::background::bridge();
+    bridge.set_recording(true);
+    let _ = modal.body().on_removed(move || bridge.set_recording(false)).bind(move || { if close.get() { modal.close(); } });
+    record.focus();
 }
 
 /// The keys that work while FreeSpeak is in front.
 fn keybinds(ui: &Ui, fs: &Fs) -> El {
-    let bad = t("Not a key FreeSpeak knows");
-    section(ui, t("Keybinds")).advanced()
+    section(ui, t("Keybinds"))
         .child(help(ui, t("These work while FreeSpeak is in front and you are not typing. For keys that work inside games, see Background and global hotkeys below.")))
-        .child(key_box(ui, fs, t("Push to talk"), "", bad, true, |s| s.ptt_key.clone(), |s, v| s.ptt_key = v))
-        .child(key_box(ui, fs, t("Mute"), "", bad, true, |s| s.mute_key.clone(), |s, v| s.mute_key = v))
-        .child(key_box(ui, fs, t("Deafen"), "", bad, true, |s| s.deafen_key.clone(), |s, v| s.deafen_key = v)).into()
+        .child(key_box(ui, fs, t("Push to talk"), |s| s.ptt_key.clone(), |s, v| s.ptt_key = v))
+        .child(key_box(ui, fs, t("Mute"), |s| s.mute_key.clone(), |s, v| s.mute_key = v))
+        .child(key_box(ui, fs, t("Deafen"), |s| s.deafen_key.clone(), |s, v| s.deafen_key = v)).into()
 }
 
 /// The tray, starting with the computer, and keys that work in games.
@@ -813,7 +879,6 @@ fn background(ui: &Ui, fs: &Fs) -> El {
         );
         w::row(ui).fill_width().child(w::switch(ui, t("Start FreeSpeak when I sign in"), sig))
     };
-    let bad = t("not a key");
     section(ui, t("Background and gaming")).advanced()
         .child(toggle(ui, fs, t("Closing the window keeps FreeSpeak running in the tray"), |s| s.close_to_tray, |s, v| s.close_to_tray = v))
         .child(toggle(ui, fs, t("Start minimized to the tray"), |s| s.start_minimized, |s, v| s.start_minimized = v))
@@ -823,11 +888,11 @@ fn background(ui: &Ui, fs: &Fs) -> El {
             w::column(ui)
                 .fill_width()
                 .gap(unit * 2.0)
-                .child(key_box(ui, fs, t("Push to talk (hold)"), t("off"), bad, false, |s| s.global_ptt_key.clone(), |s, v| s.global_ptt_key = v))
-                .child(key_box(ui, fs, t("Mute"), t("off"), bad, false, |s| s.global_mute_key.clone(), |s, v| s.global_mute_key = v))
-                .child(key_box(ui, fs, t("Deafen"), t("off"), bad, false, |s| s.global_deafen_key.clone(), |s, v| s.global_deafen_key = v)),
+                .child(key_box(ui, fs, t("Push to talk (hold)"), |s| s.global_ptt_key.clone(), |s, v| s.global_ptt_key = v))
+                .child(key_box(ui, fs, t("Mute"), |s| s.global_mute_key.clone(), |s, v| s.global_mute_key = v))
+                .child(key_box(ui, fs, t("Deafen"), |s| s.global_deafen_key.clone(), |s, v| s.global_deafen_key = v)),
         )
-        .child(help(ui, t("Examples: Ctrl+Shift+M, Mouse4, F13, `. Leave empty to turn one off."))).into()
+        .child(help(ui, t("Click a shortcut, press your keys or a side mouse button, then choose Save."))).into()
 }
 
 /// The diagnostic log file.
@@ -954,7 +1019,7 @@ fn voice_advanced(ui: &Ui, fs: &Fs) -> El {
     let unit = ui.theme().spacing.unit;
     let transport = vec![(t("UDP (default)").to_owned(), VoiceTransport::Udp), (t("TCP fallback").to_owned(), VoiceTransport::Tcp)];
     let details = section(ui, t("Poor connection details"))
-        .child(help(ui, t("These apply only when Poor connection is on. The default profile stays at 80 kbit/s and a 120 ms buffer.")))
+        .child(help(ui, t("These apply only when Poor connection is on. The default profile stays at 96 kbit/s and a 120 ms buffer.")))
         .child(slider_setting(ui, fs, t("Bitrate (kbit/s)"), (12.0, 64.0, 1.0), |s| f64::from(s.voice_bitrate / 1000), |s, v| s.voice_bitrate = (v.round() as u32) * 1000, |v| format!("{v:.0}")))
         .child(slider_setting(ui, fs, t("FEC strength"), (0.0, 50.0, 1.0), |s| f64::from(s.voice_fec_loss_pct), |s, v| s.voice_fec_loss_pct = v.round() as u8, |v| format!("{v:.0}%")))
         .child(slider_setting(ui, fs, t("Jitter buffer (ms)"), (80.0, 320.0, 1.0), |s| s.voice_jitter_ms as f64, |s, v| s.voice_jitter_ms = v.round() as u64, |v| format!("{v:.0}")));
@@ -1551,14 +1616,8 @@ fn sharing(ui: &Ui, fs: &Fs, cards: &[freespeak_video::Gpu]) -> El {
 // ---------------------------------------------------------------- the screen
 
 /// The tabs, in order, and which show (Host only on a device that hosts).
-pub fn tabs(m: &Model) -> Vec<SettingsTab> {
-    let mut tabs = vec![SettingsTab::General, SettingsTab::Voice, SettingsTab::Chat, SettingsTab::Appearance, SettingsTab::Graphics];
-    let show_host = crate::logic::identity_is_host(&m.data_dir)
-        || !m.roster.hosted().is_empty()
-        || matches!(&m.screen, Screen::Session(s) if s.is_host && !s.is_dm);
-    if show_host {
-        tabs.push(SettingsTab::Host);
-    }
+pub fn tabs(_m: &Model) -> Vec<SettingsTab> {
+    let mut tabs = vec![SettingsTab::General, SettingsTab::Voice, SettingsTab::Chat, SettingsTab::Appearance, SettingsTab::Graphics, SettingsTab::Host];
     tabs.push(SettingsTab::Plugins);
     tabs.push(SettingsTab::About);
     tabs
@@ -1573,7 +1632,7 @@ fn tab_body(ui: &Ui, fs: &Fs, tab: SettingsTab, keep: Keep) -> El {
         SettingsTab::Chat => page.child(chat(ui, fs)),
         SettingsTab::Appearance => page.child(crate::views::appearance::tab(ui, fs)),
         SettingsTab::Graphics => page.child(graphics(ui, fs)),
-        SettingsTab::Host => page.child(crate::views::host::tab(ui, fs, keep)),
+        SettingsTab::Host => page.child(crate::views::host::defaults(ui, fs, keep)),
         SettingsTab::Plugins => page.child(crate::views::plugins::tab(ui, fs, keep)),
         SettingsTab::About => page.child(crate::views::about::tab(ui, fs, keep)),
     }
@@ -1582,6 +1641,9 @@ fn tab_body(ui: &Ui, fs: &Fs, tab: SettingsTab, keep: Keep) -> El {
 
 /// The settings screen: a title with Done, the tabs on the left, the chosen tab's page.
 pub fn screen(ui: &Ui, fs: &Fs) -> El {
+    if let Err(e) = fs.act_on(0, |m| m.load_host_settings(m.data_dir.clone())) {
+        return w::text(ui, crate::lang::error(&e)).variant("error");
+    }
     let start = fs.act_on(0, |m| m.settings_tab.take()).unwrap_or(SettingsTab::General);
     let tab = Signal::new(start);
     let keep = Keep::new();
@@ -1605,6 +1667,81 @@ pub fn screen(ui: &Ui, fs: &Fs) -> El {
     // The Back up and Restore dialogs open over whichever tab shows.
     
     holder
+}
+
+pub fn hub_screen(ui: &Ui, fs: &Fs) -> El {
+    let holder = w::column(ui).fill_width().grow(1.0).gap(ui.theme().spacing.unit * 3.0).padding(Insets::all(ui.theme().spacing.unit * 4.0));
+    let (out, u, f) = (holder.clone(), ui.clone(), fs.clone());
+    holder.bind(move || {
+        let crate::fs::Overlay::HubSettings(id) = f.overlay.get() else { return };
+        remedy_ui::reactive::untrack(|| {
+            out.clear();
+            let record = f.with(|m| m.roster.space(&id).map(|s| (s.clone(), s.dir(&m.data_dir))));
+            let Some((hub, dir)) = record else { return };
+            let name = hub.name.clone();
+            let done = f.clone();
+            let _ = out.clone().child(w::row(&u).fill_width().child(w::heading(&u, 1, tf!("{} settings", name)).grow(1.0))
+                .child(w::button(&u, t("Done"), move || { crate::back::close_overlay(&done); })));
+            if hub.role == freespeak_core::roster::SpaceRole::Joined {
+                let f2 = f.clone();
+                let rename = w::button(&u, t("Rename"), move || {
+                    f2.act(|m| {
+                        if let Some(hub) = m.roster.space(&id) {
+                            m.home_modal = crate::model::HomeModal::Rename { id, is_friend: false, draft: hub.name.clone() };
+                        }
+                    });
+                });
+                let mut options = w::column(&u).fill_width().gap(u.theme().spacing.unit * 2.0)
+                    .child(rename).child(help(&u, t("This name stays on this device.")));
+                if !hub.fingerprint.is_empty() {
+                    let (key, save_key) = (hub.fingerprint.clone(), hub.fingerprint);
+                    let own = setting(&f, move |s| s.own_theme_in.contains(&key), move |s, on| {
+                        s.own_theme_in.retain(|fp| fp != &save_key);
+                        if on { s.own_theme_in.push(save_key.clone()); }
+                    });
+                    let required = f.with(|m| m.session_ref().filter(|s| s.roster_id == Some(id)).and_then(|s| s.space_policy.as_ref())
+                        .is_some_and(|p| p.theme_policy == freespeak_core::host_settings::ThemePolicy::Required));
+                    options = options.child(w::switch(&u, t("Use my own theme in this hub"), own).disabled(required));
+                }
+                let (u2, f2, rev) = (u.clone(), f.clone(), f.revs.rooms);
+                let f3 = f.clone();
+                let plugins = remedy_ui::show(&u, move || {
+                    rev.get();
+                    f3.with(|m| crate::views::host::can_manage_plugins(m, id))
+                }, move || crate::views::host::hub_plugins(&u2, &f2, id)).el();
+                let _ = out.clone().child(w::scroll(&u).fill_width().grow(1.0).child(options.child(plugins)));
+                return;
+            }
+            if let Err(e) = f.act_on(0, |m| m.load_host_settings(dir)) {
+                let _ = out.clone().child(w::text(&u, crate::lang::error(&e)).variant("error"));
+                return;
+            }
+            let keep = Keep::new();
+            CURRENT.with(|c| *c.borrow_mut() = Some(keep));
+            let tab = Signal::new(0);
+            let _ = out.clone().child(w::segmented(&u, t("Hub settings"), &[t("General"), t("Permissions"), t("Appearance"), t("Plugins")], tab))
+                .child(simple_advanced(&u, t("Settings shown"), keep.advanced));
+            let (u2, f2, hub_name) = (u.clone(), f.clone(), hub.name.clone());
+            let page = w::column(&u).fill_width();
+            let slot = page.clone();
+            let page = page.bind(move || {
+                let chosen = tab.get();
+                remedy_ui::reactive::untrack(|| {
+                    slot.clear();
+                    let part = match chosen {
+                        1 => crate::views::host::permissions(&u2, &f2, keep),
+                        2 => w::column(&u2).fill_width().gap(u2.theme().spacing.unit * 4.0)
+                            .child(crate::views::hub_icon::editor(&u2, &f2, id, &hub_name))
+                            .child(crate::views::host::space_theme(&u2, &f2)),
+                        3 => crate::views::host::hub_plugins(&u2, &f2, id),
+                        _ => crate::views::host::tab(&u2, &f2, keep),
+                    };
+                    let _ = slot.clone().child(part);
+                });
+            });
+            let _ = out.clone().child(w::scroll(&u).fill_width().grow(1.0).child(page));
+        });
+    })
 }
 
 fn body(ui: &Ui, fs: &Fs, tab: Signal<SettingsTab>, keep: Keep) -> El {
@@ -1639,8 +1776,18 @@ fn body(ui: &Ui, fs: &Fs, tab: Signal<SettingsTab>, keep: Keep) -> El {
         remedy_ui::reactive::untrack(|| {
             n2.clear();
             for tb in list {
+                let icon = match tb {
+                    SettingsTab::General => w::Icon::Settings,
+                    SettingsTab::Voice => w::Icon::Volume,
+                    SettingsTab::Chat => w::Icon::Quote,
+                    SettingsTab::Appearance => w::Icon::Eye,
+                    SettingsTab::Graphics => w::Icon::Monitor,
+                    SettingsTab::Host => w::Icon::Users,
+                    SettingsTab::Plugins => w::Icon::Code,
+                    SettingsTab::About => w::Icon::Info,
+                };
                 let field = nav_field.clone();
-                let item = remedy_ui::nav::nav_item(&u_nav, remedy_ui::widgets::Icon::ChevronRight, tb.label().to_owned(), move || tab.get() == tb, None, move || {
+                let item = remedy_ui::nav::nav_item(&u_nav, icon, tb.label().to_owned(), move || tab.get() == tb, None, move || {
                     field.set_value("");
                     query.set_if_changed(String::new());
                     tab.set(tb);
@@ -1673,7 +1820,8 @@ fn body(ui: &Ui, fs: &Fs, tab: Signal<SettingsTab>, keep: Keep) -> El {
     w::tooltip(&search, t("Finds a setting in any tab, Advanced ones too"));
     let level = simple_advanced(ui, t("Settings shown"), keep.advanced);
     w::tooltip(&level, t("Simple shows the everyday settings. Advanced shows every setting."));
-    let tools = w::wrap(ui).fill_width().align(Align::Center).gap(unit * 3.0).child(search).child(level);
+    let tools = w::wrap(ui).fill_width().align(Align::Center).gap(unit * 3.0)
+        .variant("settings-toolbar").padding(Insets::all(unit * 2.0)).child(search).child(level);
     // In Simple the Graphics tab is for Advanced only: leave it for General.
     let adv = keep.advanced;
     let _ = Effect::new(move || {

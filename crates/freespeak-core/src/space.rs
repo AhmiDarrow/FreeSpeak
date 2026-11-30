@@ -421,6 +421,44 @@ pub struct HistoryEntry {
     pub payload: crate::protocol::AppPayload,
 }
 
+/// Show only room messages in a transcript. Edits and other events stay in the page
+/// so they can be applied and so paging uses their sequence numbers too.
+pub(crate) fn history_chat(base: crate::host::ChatMessage, payload: &AppPayload,
+    sealed_id: Option<crate::bots::MessageId>) -> Option<crate::host::ChatMessage> {
+    use crate::host::ChatMessage;
+    use crate::bots::legacy_message_id;
+    let author = base.sender_leaf;
+    match payload {
+        AppPayload::Text { text, room_id, ts } => Some(ChatMessage {
+            ts: *ts,
+            msg_id: sealed_id.unwrap_or_else(|| legacy_message_id(author, *ts, *room_id, text)),
+            text: text.clone(),
+            room_id: *room_id,
+            ..base
+        }),
+        AppPayload::Sticker { ts, room_id, source } => {
+            let glyph = crate::art::builtin().parse_sticker(source).ok()?;
+            Some(ChatMessage {
+                ts: *ts,
+                msg_id: sealed_id.unwrap_or_else(|| legacy_message_id(author, *ts, *room_id, source)),
+                text: format!(":{}:", glyph.name),
+                room_id: *room_id,
+                sticker: Some(source.clone()),
+                ..base
+            })
+        }
+        AppPayload::Bot(crate::bots::BotPayload::Rich(m)) => Some(ChatMessage {
+            ts: m.ts,
+            msg_id: m.id,
+            text: m.text.clone(),
+            room_id: m.room_id,
+            rich: Some(Box::new(m.clone())),
+            ..base
+        }),
+        _ => None,
+    }
+}
+
 /// Fold each edit in a page of history into the message it changes: the host
 /// sends a message and its newest edit, which it cannot read to merge. The
 /// device checked each edit came from its message's author.

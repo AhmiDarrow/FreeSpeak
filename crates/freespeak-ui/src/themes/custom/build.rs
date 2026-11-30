@@ -187,7 +187,7 @@ pub fn stage(ui: &Ui, fs: &Fs, win: &Window, entry: Rc<Entry>, narrow: bool) -> 
     super::starting(&dir, id);
     ui.after(super::START_GRACE, move || super::started(&dir, id));
     let art = entry.art.get_or_init(|| Rc::new(Art::new(entry.pkg.clone()))).clone();
-    let cx = Cx::new(fs, win, entry.clone(), art);
+    let cx = Cx::new(fs, win, Some(entry.clone()), art);
     let scope = api::scope(fs, &entry);
     let cx2 = cx.clone();
     #[allow(clippy::type_complexity)]
@@ -231,7 +231,7 @@ fn frame(ui: &Ui, fs: &Fs) -> El {
 /// A script's elements, mounted where the screen puts them. Its `stage.*` calls become the
 /// stage's commands; three failures in a row set the theme aside.
 fn script(ui: &Ui, cx: &Cx, src: &str, label: &str) -> El {
-    let entry = cx.entry.clone();
+    let Some(entry) = cx.entry.clone() else { return remedy_ui::widgets::column(ui) };
     let Some(code) = entry.pkg.text(src) else { return remedy_ui::widgets::column(ui) };
     let fs = cx.fs.clone();
     let sink: Rc<dyn Fn(lua::Call)> = Rc::new(move |c| run(&fs, c));

@@ -32,6 +32,8 @@ pub mod style;
 pub mod tooltips;
 pub mod tour;
 pub mod sounds;
+mod panels;
+mod text_workspace;
 pub mod stage;
 pub mod test_hooks;
 pub mod themes;

@@ -56,6 +56,7 @@ impl Revs {
 pub enum Overlay {
     None,
     Settings,
+    HubSettings([u8; 16]),
     Help,
     Find,
     QuickSwitch,
@@ -79,6 +80,7 @@ pub struct Fs {
     pub height: Signal<f32>,
     /// The rooms drawer of a narrow window is open.
     pub rooms_open: Signal<bool>,
+    pub nodes_detached: Signal<bool>,
     /// The height of a session's middle column (strip, ring or stage, chat and voice bar):
     /// the ring and the stage take their part of it.
     pub room_height: Signal<f32>,
@@ -106,6 +108,7 @@ impl Fs {
             width: Signal::new(1080.0),
             height: Signal::new(760.0),
             rooms_open: Signal::new(false),
+            nodes_detached: Signal::new(false),
             room_height: Signal::new(650.0),
             strip_panels: Signal::new(0.0),
             app: Rc::new(RefCell::new(None)),

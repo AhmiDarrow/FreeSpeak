@@ -169,7 +169,6 @@ impl DataDir {
     pub fn friends(&self) -> PathBuf {
         self.root.join("friends")
     }
-    /// Encrypted in-app update URL and optional GitHub token.
     pub fn bot_audit(&self) -> PathBuf {
         self.root.join("bot-audit.log")
     }
@@ -183,9 +182,6 @@ impl DataDir {
         self.root.join("bot-dm-allow.txt")
     }
 
-    pub fn update_source(&self) -> PathBuf {
-        self.root.join("update-source.bin")
-    }
     /// The user's own GIPHY API key, sealed with the local identity.
     pub fn giphy_key(&self) -> PathBuf {
         self.root.join("giphy-key.bin")

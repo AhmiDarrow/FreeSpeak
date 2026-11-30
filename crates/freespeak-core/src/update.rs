@@ -13,17 +13,12 @@
 //! `FREESPEAK_NO_UPDATE=1` to disable checks, or `FREESPEAK_RELEASES_URL`
 //! to point at a local server (CI).
 
-use std::cell::RefCell;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
-
-use crate::identity::DeviceIdentity;
-use crate::paths::DataDir;
-use crate::vault;
 
 use sha2::{Digest, Sha256};
 
@@ -48,9 +43,8 @@ fn update_too_large(n: u64) -> Result<()> {
         Ok(())
     }
 }
-/// Public release downloads.
+/// The official releases page.
 pub const RELEASES_PAGE: &str = "https://github.com/AhmiDarrow/FreeSpeak/releases";
-
 pub fn app_version() -> &'static str {
     option_env!("FREESPEAK_VERSION_OVERRIDE").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
@@ -59,150 +53,15 @@ pub fn updates_disabled() -> bool {
     env_flag("FREESPEAK_NO_UPDATE")
 }
 
-/// Optional GitHub token and/or custom releases URL. Environment variables
-/// win over values stored (encrypted) in the data directory. Nothing here is
-/// compiled into the binary.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct UpdateSource {
-    pub releases_url: Option<String>,
-    pub github_token: Option<String>,
-}
-
-impl UpdateSource {
-    pub fn from_env() -> Self {
-        Self {
-            releases_url: nonempty_env("FREESPEAK_RELEASES_URL"),
-            github_token: nonempty_env("FREESPEAK_GITHUB_TOKEN"),
-        }
-    }
-
-    /// Env first, then the encrypted local store.
-    pub fn resolve(data_dir: Option<&Path>) -> Self {
-        let env = Self::from_env();
-        let stored = data_dir.and_then(|d| load_stored_source(d).ok()).unwrap_or_default();
-        Self {
-            releases_url: env.releases_url.or(stored.releases_url),
-            github_token: env.github_token.or(stored.github_token),
-        }
-    }
-
-    pub fn releases_url(&self) -> String {
-        match self.releases_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(u) => u.to_string(),
-            None => format!("https://api.github.com/repos/{GITHUB_REPO}/releases"),
-        }
-    }
-
-    pub fn github_token(&self) -> Option<String> {
-        self.github_token
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-    }
-
-    pub fn has_token(&self) -> bool {
-        self.github_token().is_some()
-    }
-}
-
-fn nonempty_env(name: &str) -> Option<String> {
-    let raw = std::env::var(name).unwrap_or_default();
-    let t = raw.trim();
-    if t.is_empty() {
-        None
-    } else {
-        Some(t.to_string())
-    }
-}
-
-thread_local! {
-    static SOURCE_OVERRIDE: RefCell<Option<UpdateSource>> = const { RefCell::new(None) };
-}
-
-fn with_source<R>(src: &UpdateSource, f: impl FnOnce() -> R) -> R {
-    SOURCE_OVERRIDE.with(|c| *c.borrow_mut() = Some(src.clone()));
-    let r = f();
-    SOURCE_OVERRIDE.with(|c| *c.borrow_mut() = None);
-    r
-}
-
-fn active_source() -> UpdateSource {
-    SOURCE_OVERRIDE
-        .with(|c| c.borrow().clone())
-        .unwrap_or_else(UpdateSource::from_env)
-}
-
+/// Production builds always use FreeSpeak's own releases.
 pub fn releases_url() -> String {
-    active_source().releases_url()
-}
-
-pub fn load_stored_source(data_dir: &Path) -> Result<UpdateSource> {
-    let dir = DataDir::new(data_dir.to_path_buf());
-    let path = dir.update_source();
-    if !path.exists() {
-        return Ok(UpdateSource::default());
-    }
-    if !dir.identity().exists() {
-        return Ok(UpdateSource::default());
-    }
-    let ident = fs::read(dir.identity())?;
-    let key = vault::key_from_identity_file(&ident)?;
-    let plain = vault::open(&key, vault::PURPOSE_UPDATE_SOURCE, &fs::read(&path)?)?;
-    Ok(parse_source_text(&String::from_utf8_lossy(&plain)))
-}
-
-pub fn save_stored_source(data_dir: &Path, source: &UpdateSource) -> Result<()> {
-    let dir = DataDir::new(data_dir.to_path_buf());
-    dir.ensure().map_err(|e| Error::storage(format!("data dir: {e}")))?;
-    if !dir.identity().exists() {
-        // Need a local identity to derive the vault key; mint one if the
-        // user has not hosted or joined yet.
-        DeviceIdentity::generate(false, "Local".to_string())?.save(&dir.identity())?;
-    }
-    let ident = fs::read(dir.identity())?;
-    let key = vault::key_from_identity_file(&ident)?;
-    let blob = vault::seal(&key, vault::PURPOSE_UPDATE_SOURCE, encode_source_text(source).as_bytes())?;
-    crate::storage::atomic_write(&dir.update_source(), &blob)
-        .map_err(|e| Error::storage(format!("update source: {e}")))
-}
-
-pub fn clear_stored_source(data_dir: &Path) -> Result<()> {
-    let path = DataDir::new(data_dir.to_path_buf()).update_source();
-    if path.exists() {
-        fs::remove_file(&path).map_err(|e| Error::storage(format!("update source: {e}")))?;
-    }
-    Ok(())
-}
-
-fn parse_source_text(text: &str) -> UpdateSource {
-    let mut src = UpdateSource::default();
-    for raw in text.lines() {
-        let line = raw.trim();
-        let Some((k, v)) = line.split_once('=') else {
-            continue;
-        };
-        let v = v.trim();
-        if v.is_empty() {
-            continue;
-        }
-        match k.trim() {
-            "url" | "releases_url" => src.releases_url = Some(v.to_string()),
-            "token" | "github_token" => src.github_token = Some(v.to_string()),
-            _ => {}
+    #[cfg(any(test, feature = "ci-hooks"))]
+    if let Ok(url) = std::env::var("FREESPEAK_RELEASES_URL") {
+        if !url.trim().is_empty() {
+            return url.trim().to_owned();
         }
     }
-    src
-}
-
-fn encode_source_text(src: &UpdateSource) -> String {
-    format!(
-        "url={}
-token={}
-",
-        src.releases_url.as_deref().unwrap_or(""),
-        src.github_token.as_deref().unwrap_or("")
-    )
+    format!("https://api.github.com/repos/{GITHUB_REPO}/releases")
 }
 
 pub fn open_releases_page() -> Result<()> {
@@ -259,15 +118,13 @@ pub fn open_url(url: &str) -> Result<()> {
     }
 }
 
-/// Check GitHub (or the configured URL) using env and the encrypted local store.
-pub fn check_for_update(data_dir: &Path, current: &str) -> Result<Option<AvailableUpdate>> {
-    let src = UpdateSource::resolve(Some(data_dir));
-    with_source(&src, || check_for_update_with(default_http_get, current))
+/// Check the official signed feed for an installer matching this device.
+pub fn check_for_update(_data_dir: &Path, current: &str) -> Result<Option<AvailableUpdate>> {
+    check_for_update_with(default_http_get, current)
 }
 
-pub fn apply_update(data_dir: &Path, current: &str) -> Result<Release> {
-    let src = UpdateSource::resolve(Some(data_dir));
-    with_source(&src, || apply_update_with(default_http_get, current))
+pub fn apply_update(_data_dir: &Path, current: &str) -> Result<Release> {
+    apply_update_with(default_http_get, current)
 }
 
 fn env_flag(name: &str) -> bool {
@@ -689,20 +546,13 @@ fn content_length(url: &str) -> Option<u64> {
         .next_back()
 }
 
-fn auth_headers(url: &str) -> Vec<String> {
-    let mut v = Vec::new();
-    if is_github_url(url) {
-        if let Some(token) = github_token() {
-            v.push(format!("Authorization: Bearer {token}"));
-            v.push("X-GitHub-Api-Version: 2022-11-28".into());
-            if url.contains("/releases/assets/") || url.contains("/releases/download/") {
-                v.push("Accept: application/octet-stream".into());
-            } else {
-                v.push("Accept: application/vnd.github+json".into());
-            }
-        }
+fn release_headers(url: &str) -> Vec<String> {
+    if url.starts_with("https://api.github.com/") {
+        let accept = if url.contains("/releases/assets/") { "application/octet-stream" } else { "application/vnd.github+json" };
+        vec![format!("Accept: {accept}"), "X-GitHub-Api-Version: 2022-11-28".into()]
+    } else {
+        Vec::new()
     }
-    v
 }
 
 /// Android's activity provides HTTPS through the platform trust store.
@@ -771,7 +621,7 @@ fn run_curl(url: &str, extra: &[&str], sink: Sink) -> Result<Vec<u8>> {
         .spawn()
         .map_err(|e| Error::storage(format!("could not run curl: {e}")))?;
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(curl_config(&auth_headers(url)).as_bytes());
+        let _ = stdin.write_all(curl_config(&release_headers(url)).as_bytes());
     }
     let mut stderr = child.stderr.take();
     let err_reader = std::thread::spawn(move || {
@@ -828,15 +678,7 @@ fn run_curl(url: &str, extra: &[&str], sink: Sink) -> Result<Vec<u8>> {
         return update_too_large(cap + 1).map(|_| Vec::new());
     }
     if !status.success() {
-        let hint = if is_github_url(url)
-            && github_token().is_none()
-            && matches!(http_status_in(&err), Some(401 | 403 | 404))
-        {
-            " Open the releases page, or configure a token or custom update URL under Settings > About (Advanced) if this feed requires authentication."
-        } else {
-            ""
-        };
-        return Err(Error::storage(format!("curl failed ({status}): {err}{hint}")));
+        return Err(Error::storage(format!("curl failed ({status}): {err}")));
     }
     Ok(body)
 }
@@ -1027,13 +869,6 @@ pub fn default_http_get(url: &str) -> Result<Vec<u8>> {
     }
 }
 
-fn github_token() -> Option<String> {
-    active_source().github_token()
-}
-
-/// True only for an https URL whose host is exactly one of GitHub's. The
-/// token is sent nowhere else: a look-alike path or a plain-http address
-/// must not receive it.
 /// True in a build made for the project's own tests (the `ci-hooks` feature,
 /// or any debug build). A build made for people to use has no switch that
 /// turns off a check, so nothing running beside it can flip one.
@@ -1129,14 +964,6 @@ static LAST_STAGED: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(No
 
 pub fn last_staged() -> Option<PathBuf> {
     LAST_STAGED.lock().ok().and_then(|g| g.clone())
-}
-
-fn is_github_url(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://") else {
-        return false;
-    };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    matches!(host, "api.github.com" | "github.com" | "objects.githubusercontent.com")
 }
 
 fn curl_get(url: &str) -> Result<Vec<u8>> {
@@ -2383,43 +2210,6 @@ mod tests {
     }
 
     #[test]
-    fn stored_source_roundtrip_and_env_wins() {
-        let root = std::env::temp_dir().join(format!(
-            "freespeak-update-src-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let _ = std::fs::create_dir_all(&root);
-        let src = UpdateSource {
-            releases_url: Some("http://127.0.0.1:9/releases".into()),
-            github_token: Some("ghp_test_token".into()),
-        };
-        save_stored_source(&root, &src).unwrap();
-        let loaded = load_stored_source(&root).unwrap();
-        assert_eq!(loaded, src);
-        // Env still wins over the store.
-        let prev_url = std::env::var("FREESPEAK_RELEASES_URL").ok();
-        let prev_tok = std::env::var("FREESPEAK_GITHUB_TOKEN").ok();
-        std::env::set_var("FREESPEAK_RELEASES_URL", "http://127.0.0.1:8/env");
-        std::env::set_var("FREESPEAK_GITHUB_TOKEN", "envtok");
-        let resolved = UpdateSource::resolve(Some(&root));
-        assert_eq!(resolved.releases_url.as_deref(), Some("http://127.0.0.1:8/env"));
-        assert_eq!(resolved.github_token.as_deref(), Some("envtok"));
-        match prev_url {
-            Some(v) => std::env::set_var("FREESPEAK_RELEASES_URL", v),
-            None => std::env::remove_var("FREESPEAK_RELEASES_URL"),
-        }
-        match prev_tok {
-            Some(v) => std::env::set_var("FREESPEAK_GITHUB_TOKEN", v),
-            None => std::env::remove_var("FREESPEAK_GITHUB_TOKEN"),
-        }
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
     fn a_download_without_a_stated_length_is_stopped_at_the_cap() {
         // A server that never says how long the body is and does not stop.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2482,23 +2272,10 @@ mod tests {
     }
 
     #[test]
-    fn the_token_goes_only_to_github_over_https() {
-        for ok in [
-            "https://api.github.com/repos/a/b/releases",
-            "https://github.com/a/b/releases/download/v1/x",
-            "https://objects.githubusercontent.com/x",
-        ] {
-            assert!(is_github_url(ok), "{ok}");
-        }
-        for bad in [
-            "http://api.github.com/repos/a/b/releases",
-            "https://evil.example/x/://api.github.com/releases/assets/1",
-            "https://api.github.com.evil.example/",
-            "https://evil.example/?u=https://github.com/",
-            "https://api.github.com@evil.example/",
-        ] {
-            assert!(!is_github_url(bad), "{bad}");
-        }
+    fn official_release_requests_use_public_headers() {
+        let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases");
+        assert!(release_headers(&url).iter().all(|h| !h.starts_with("Authorization")));
+        assert!(release_headers(&(url + "/assets/1")).contains(&"Accept: application/octet-stream".into()));
     }
 
 

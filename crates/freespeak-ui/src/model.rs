@@ -86,6 +86,7 @@ pub enum HomeModal {
     None,
     Join,
     PasteFriend,
+    CreateNode { id: [u8; 16] },
     Rename { id: [u8; 16], is_friend: bool, draft: String },
     ConfirmRemove { id: [u8; 16], is_friend: bool, is_hosted: bool },
     FriendInvite { id: [u8; 16], token: String },
@@ -105,7 +106,6 @@ pub struct Model {
     /// `host_settings` as last read from or saved to `editing_host_dir`. A running host
     /// changes its own file (rooms made, bans, roles): saving merges only what was edited here.
     pub host_settings_base: HostSettings,
-    pub update_token_saved: bool,
     pub error: Option<String>,
     pub status: Option<String>,
     pub smoke: bool,
@@ -134,7 +134,10 @@ pub struct Model {
     pub home_draft: String,
     /// State to restore after an in-app update relaunch.
     pub resume: Option<logic::UpdateResume>,
-    /// Background in-app update (download, verify, start hidden Setup).
+    /// A check found a signed installer for this device.
+    pub update_available: bool,
+    pub update_check_generation: u64,
+    /// Background download, verification and installation.
     pub update_job: Option<std::sync::mpsc::Receiver<std::result::Result<String, String>>>,
     /// A typed silly code being looked up on the Wi-Fi: the invite it fetched, or why not;
     /// and whether Add a friend (not Join) asked.
@@ -408,6 +411,8 @@ pub struct SessionState {
     /// Voice (microphone and speakers) was started for this device's seat in a voice room:
     /// [`Model::sync_voice`] keeps it to the seat.
     pub voice_on: bool,
+    /// The person has chosen voice during this visit to the hub.
+    pub voice_requested: bool,
     pub muted: bool,
     pub deafened: bool,
     pub show_safety: bool,
@@ -421,7 +426,6 @@ pub struct SessionState {
     pub conn: Option<freespeak_core::ConnectionStatus>,
     pub rooms: RoomState,
     pub current_text_room: u32,
-    pub current_voice_room: u32,
     pub unread: HashMap<u32, u32>,
     pub unread_first: HashMap<u32, MessageId>,
     pub attention: HashMap<u32, crate::views::navigation::Attention>,
@@ -452,22 +456,7 @@ impl SessionState {
     }
 
     pub fn switch_text_room(&mut self, id: u32) {
-        if !self.can_open_text(id) {
-            return;
-        }
-        if self.current_text_room != id || !self.local_draft_ready {
-            self.remember_chat_draft();
-            self.local_chat.flush();
-            self.current_text_room = id;
-            self.draft = self.local_chat.draft(id).to_owned();
-            self.local_draft_ready = true;
-            self.compose.editing = None;
-            self.compose.reply = None;
-            self.compose.confirm_delete = None;
-        }
-        self.unread.remove(&id);
-        self.unread_first.remove(&id);
-        self.attention.remove(&id);
+        open_text_node(self, id);
     }
 
     fn refresh_local_chat_access(&mut self, complete_rooms: bool) {
@@ -534,10 +523,20 @@ pub enum ChatAction {
     Copy(String),
 }
 
+impl SessionState {
+    /// A host may report an unsolicited seat. Only an explicit join activates local voice.
+    pub fn voice_room(&self) -> Option<u32> {
+        self.voice_requested.then(|| self.rooms.voice_room_of(self.own_leaf)).flatten()
+    }
+}
+
 /// The message box's state beyond its text: a reply or an edit in progress,
 /// and which messages were edited or deleted since they arrived.
 #[derive(Default)]
 pub struct Compose {
+    /// In-memory drafts for the other text nodes in this hub.
+    pub node_drafts: HashMap<u32, String>,
+    pub(crate) workspace: crate::text_workspace::Workspace,
     /// The message being answered: its id, its author and a short quote.
     pub reply: Option<(MessageId, String, String)>,
     /// Our own message being changed, and what the box held before.
@@ -657,7 +656,6 @@ impl Model {
             unreadable.push(keep_unreadable(&Roster::path(&data_dir), &e));
             Roster::default()
         });
-        let stored = freespeak_core::update::load_stored_source(&data_dir).unwrap_or_default();
         let giphy_key = freespeak_core::giphy::load_key(&data_dir).ok().flatten();
         let screen = if first_run_needed(&data_dir) && !identity_is_host(&data_dir) && !identity_is_client(&data_dir) {
             Screen::FirstRun(FirstRunState {
@@ -685,7 +683,6 @@ impl Model {
             skin_watcher,
             host_settings_base: host_settings.clone(),
             host_settings,
-            update_token_saved: stored.has_token(),
             error: (!unreadable.is_empty())
                 .then(|| unreadable.join(" "))
                 .or_else(|| lang_problem.map(|why| tf!("That language could not be used: {}", why))),
@@ -707,6 +704,8 @@ impl Model {
             editing_host_dir: data_dir.clone(),
             home_draft: launch_invite,
             resume,
+            update_available: false,
+            update_check_generation: 0,
             update_job: None,
             code_lookup: None,
             connect_jobs: Vec::new(),
@@ -1042,6 +1041,10 @@ impl Model {
     /// policy as its host last saved them).
     pub fn load_host_settings(&mut self, dir: PathBuf) -> freespeak_core::Result<()> {
         let s = HostSettings::load(&DataDir::new(dir.clone()).host_settings())?;
+        if self.editing_host_dir != dir {
+            self.pending_bot_invite = None;
+            self.pending_bot_scopes = 0;
+        }
         self.editing_host_dir = dir;
         self.host_settings_base = s.clone();
         self.host_settings = s;
@@ -1065,13 +1068,12 @@ impl Model {
         self.host_settings.sync_member_shortcuts();
         if let Err(e) = self.host_settings.save(&path) {
             self.error = Some(crate::lang::error(&e));
+            return;
         }
         self.host_settings_base = self.host_settings.clone();
-        if let Screen::Session(s) = &self.screen {
-            if let Live::Host(h) = &s.live {
-                if let Err(e) = h.apply_host_settings(self.host_settings.clone()) {
-                    self.error = Some(crate::lang::error(&e));
-                }
+        if let Some(h) = self.live_host() {
+            if let Err(e) = h.apply_host_settings(self.host_settings.clone()) {
+                self.error = Some(crate::lang::error(&e));
             }
         }
     }
@@ -1086,6 +1088,15 @@ impl Model {
 
 
 
+
+    pub(crate) fn session_policy(&self) -> Option<&HostSettings> {
+        let session = self.session_ref()?;
+        if session.is_dm { return None; }
+        if session.is_host && session.session_dir == self.editing_host_dir {
+            return Some(&self.host_settings);
+        }
+        session.space_policy.as_ref()
+    }
 
     pub fn session_ref(&self) -> Option<&SessionState> {
         match &self.screen {
@@ -1111,22 +1122,30 @@ impl Model {
 
     pub fn start_host_id(&mut self, existing: Option<[u8; 16]>) {
         self.persist();
-        self.persist_host();
+        let target = existing.and_then(|id| self.roster.space(&id).map(|s| s.dir(&self.data_dir)))
+            .filter(|dir| DataDir::new(dir.clone()).host_settings().is_file())
+            .unwrap_or_else(|| self.data_dir.clone());
+        if target != self.editing_host_dir || existing.is_some() {
+            if let Err(e) = self.load_host_settings(target) {
+                self.error = Some(crate::lang::error(&e));
+                return;
+            }
+        } else {
+            self.persist_host();
+        }
         if let Some(id) = existing {
             if let Some(handle) = self.bg_hosts.remove(&id) {
-                // Settings → Host edits this hub, not the one edited last.
-                if let Some(dir) = self.roster.space(&id).map(|s| s.dir(&self.data_dir)) {
-                    if let Err(e) = self.load_host_settings(dir) {
-                        self.error = Some(crate::lang::error(&e));
-                    }
-                }
                 self.enter_running_host(id, handle, false);
                 return;
             }
         }
-        let friends = matches!(&self.screen, Screen::FirstRun(fr) if fr.friends);
+        let from_setup = matches!(&self.screen, Screen::FirstRun(fr) if fr.step == logic::FirstStep::Host);
+        let friends = match &self.screen {
+            Screen::FirstRun(fr) if fr.step == logic::FirstStep::Host => fr.friends,
+            _ => self.host_settings.relay_here,
+        };
         let bind = if let Screen::FirstRun(fr) = &self.screen {
-            if !fr.bind.trim().is_empty() {
+            if existing.is_none() && fr.step == logic::FirstStep::Host && !fr.bind.trim().is_empty() {
                 fr.bind.clone()
             } else if !self.host_settings.bind.trim().is_empty() {
                 self.host_settings.bind.clone()
@@ -1163,26 +1182,9 @@ impl Model {
             // A new hub is for this home network unless its host chose friends over the
             // internet when creating it (changeable later in Host settings, Reaching this hub).
             self.host_settings.relay_here = friends;
-            self.host_settings.open_router_port = friends;
+            if from_setup { self.host_settings.open_router_port = friends; }
             (id, dir, t("My hub").to_string())
         };
-        // A space already hosted here keeps its own settings (its rooms, roles and policy,
-        // saved with it whenever they change): they are what this host starts with, not the
-        // app's defaults for a new space, which would be saved over them and lose its rooms.
-        if existing.is_some() {
-            let own = freespeak_core::paths::DataDir::new(space_dir.clone()).host_settings();
-            if own.is_file() {
-                match self.load_host_settings(space_dir.clone()) {
-                    Ok(()) => {}
-                    Err(e) => {
-                        // Unreadable: leave the file as it is rather than start over it.
-                        self.error = Some(crate::lang::error(&e));
-                        self.screen = Screen::Home;
-                        return;
-                    }
-                }
-            }
-        }
         self.editing_host_dir = space_dir.clone();
         self.host_settings_base = self.host_settings.clone();
         // Saved before the hub starts, so it starts with the host's choice (home
@@ -1257,20 +1259,20 @@ impl Model {
                             last_spoke: HashMap::new(),
  voice_since: (None, Instant::now()),
             voice_on: false,
+            voice_requested: false,
                             muted: false,
                             deafened: false,
                             show_safety: false,
                             show_invite: false,
                             last_member_refresh: Instant::now(),
                             game: GameIndex::default(),
-                            space_policy: None,
+                            space_policy: Some(self.host_settings.clone()),
                             roster_id: Some(space_id),
                             is_dm: false,
                             session_dir: space_dir.clone(),
                             conn: None,
                             rooms: RoomState::default(),
                             current_text_room: GENERAL_TEXT_ROOM_ID,
-                            current_voice_room: GENERAL_VOICE_ROOM_ID,
                             unread: HashMap::new(),
             unread_first: HashMap::new(),
             attention: HashMap::new(),
@@ -1303,9 +1305,17 @@ impl Model {
 
 
 
+    pub fn invalidate_update_check(&mut self) -> u64 {
+        self.update_available = false;
+        self.update_check_generation += 1;
+        self.update_check_generation
+    }
+
     /// Download and verify in the background with FreeSpeak's own progress
     /// bar, then start Setup fully hidden and close; Setup relaunches us.
     pub fn start_update_job(&mut self) {
+        if self.update_job.is_some() { return; }
+        self.invalidate_update_check();
         crate::logic::trace_update(&self.data_dir, "update job started");
         let (tx, rx) = std::sync::mpsc::channel();
         let data_dir = self.data_dir.clone();
@@ -1325,8 +1335,7 @@ impl Model {
     }
 
 
-    /// After an update relaunch: reopen the space, then rejoin the voice
-    /// room with the same mute/deafen once the session is up.
+    /// After an update relaunch, reopen the hub in text and restore mute/deafen.
     pub fn tick_resume(&mut self) {
         let Some(r) = self.resume.clone() else { return };
         match &mut self.screen {
@@ -1340,25 +1349,9 @@ impl Model {
                         return;
                     }
                 }
-                if r.space.is_none() && r.voice_room.is_none() {
-                    self.resume = None;
-                }
+                self.resume = None;
             }
             Screen::Session(s) => {
-                if let Some(room) = r.voice_room {
-                    if s.rooms.room(room).is_none() {
-                        return; // room list not synced yet
-                    }
-                    if room != s.current_voice_room {
-                        let res = match &s.live {
-                            Live::Host(h) => h.join_room(room),
-                            Live::Client(c) => c.join_room(room).map(|_| ()),
-                        };
-                        if res.is_ok() {
-                            s.current_voice_room = room;
-                        }
-                    }
-                }
                 s.muted = r.muted;
                 s.deafened = r.deafened;
                 match &s.live {
@@ -1388,9 +1381,9 @@ impl Model {
             return;
         }
         let settings = self.settings.clone();
-        let default_limit = self.host_settings.screen_max_kbps;
+        let default_limit = self.session_policy().map(|p| p.screen_max_kbps).unwrap_or_else(|| HostSettings::default().screen_max_kbps);
         let Screen::Session(s) = &mut self.screen else { return };
-        if s.rooms.voice_room_of(s.own_leaf).is_none() {
+        if s.voice_room().is_none() {
             let ask = match self.test_share {
                 TestShare::AskedRoom(at) => at.elapsed() >= th::ROOM_ASK_AGAIN,
                 _ => true,
@@ -1400,6 +1393,9 @@ impl Model {
                     Live::Host(h) => h.join_room(GENERAL_VOICE_ROOM_ID),
                     Live::Client(c) => c.join_room(GENERAL_VOICE_ROOM_ID).map(|_| ()),
                 };
+                if res.is_ok() {
+                    s.voice_requested = true;
+                }
                 th::say(&format!("test-share: joining the voice node ({})", if res.is_ok() { "asked" } else { "refused" }));
                 self.test_share = TestShare::AskedRoom(Instant::now());
             }
@@ -1563,6 +1559,7 @@ impl Model {
     }
 
     fn finish_join(&mut self, space_id: [u8; 16], space_dir: PathBuf, info: client::JoinResult, handle: client::ClientHandle) {
+        let _ = handle.join_room(freespeak_core::rooms::NO_VOICE_ROOM_ID);
         let members = members_from(&info.members, &self.data_dir);
         // Collision numbers are display-only in this space's
         // roster and chat. Never rewrite the stored or published
@@ -1586,6 +1583,7 @@ impl Model {
             last_spoke: HashMap::new(),
  voice_since: (None, Instant::now()),
             voice_on: false,
+            voice_requested: false,
             muted: false,
             deafened: false,
             show_safety: true,
@@ -1599,7 +1597,6 @@ impl Model {
             conn: None,
                 rooms: RoomState::default(),
                 current_text_room: GENERAL_TEXT_ROOM_ID,
-                current_voice_room: GENERAL_VOICE_ROOM_ID,
                 unread: HashMap::new(),
             unread_first: HashMap::new(),
             attention: HashMap::new(),
@@ -1667,7 +1664,7 @@ impl Model {
     /// full room, the room deleted, the permission taken) closes it.
     pub fn sync_voice(&mut self) {
         let Screen::Session(s) = &mut self.screen else { return };
-        let seated = s.rooms.voice_room_of(s.own_leaf).is_some();
+        let seated = s.voice_room().is_some();
         if seated == s.voice_on {
             return;
         }
@@ -1749,6 +1746,9 @@ impl Model {
         let Screen::Session(s) = &mut self.screen else {
             return;
         };
+        if s.compose.workspace.is_restoring() {
+            return;
+        }
         let text = s.draft.trim().to_string();
         if let Some((id, before)) = s.compose.editing.take() {
             s.draft = before;
@@ -2185,32 +2185,33 @@ impl Model {
             Live::Host(h) => h.try_recv(),
             Live::Client(c) => c.try_recv(),
         } {
-            // A message that waited for its key takes its placeholder's place.
+            // A message that waited for its key takes its placeholder's place. A line
+            // already loaded from the device or the host's history is not new unread mail.
             if !m.locked && m.msg_id != [0; 16] {
-                let waiting = s.messages.iter_mut().rev().find(|e| matches!(&e.line, ChatLine::Text(t) if t.locked && t.msg_id == m.msg_id));
-                if let Some(e) = waiting {
-                    e.line = ChatLine::Text(m);
-                    bits |= dirty::CHAT;
+                let held = s.messages.iter_mut().rev().find(|e| matches!(&e.line, ChatLine::Text(t)
+                    if t.msg_id == m.msg_id && t.sender_leaf == m.sender_leaf && resolve_text_room(t.room_id) == resolve_text_room(m.room_id)));
+                if let Some(e) = held {
+                    if matches!(&e.line, ChatLine::Text(t) if t.locked || t.fingerprint.is_empty()) {
+                        e.line = ChatLine::Text(m);
+                        bits |= dirty::CHAT;
+                    }
                     continue;
                 }
             }
             if m.locked {
                 m.text = waiting_for_key().into();
             }
-            note_incoming_text(s, m.sender_leaf, m.room_id);
+            note_incoming_text(s, m.sender_leaf, m.room_id, focused);
             // Sounds and notifications are for news: not our own lines, not history
             // arriving on join, and not a message that cannot be opened yet.
             let fresh = (m.ts == 0 || now_ms.saturating_sub(m.ts) < 60_000) && !m.locked;
             if m.sender_leaf != s.own_leaf && fresh {
-                let away = resolve_text_room(m.room_id) != s.current_text_room || !focused;
+                let room = resolve_text_room(m.room_id);
+                let away = room != s.current_text_room || !focused || crate::home::is_shown(s)
+                    || s.compose.workspace.anchors.contains_key(&room);
                 // Only where the sealed message says it names this member, and its text agrees.
                 let mention = s.is_dm || (m.mention && mentions_name(&m.text, &self.settings.display_name));
                 if away {
-                    let room = resolve_text_room(m.room_id);
-                    if room == s.current_text_room {
-                        let count = s.unread.entry(room).or_default();
-                        *count = count.saturating_add(1);
-                    }
                     if m.msg_id != [0; 16] {
                         s.unread_first.entry(room).or_insert(m.msg_id);
                     }
@@ -2251,7 +2252,7 @@ impl Model {
             Live::Host(h) => h.try_recv_file(),
             Live::Client(c) => c.try_recv_file(),
         } {
-            note_incoming_text(s, f.sender_leaf, f.room_id);
+            note_incoming_text(s, f.sender_leaf, f.room_id, focused);
             s.messages.push(stamp(ChatLine::File(f)));
             bits |= dirty::CHAT | dirty::ROOMS;
         }
@@ -2289,6 +2290,24 @@ impl Model {
         }
         for ev in events {
             match &ev {
+                SpaceEvent::Bots(entries) if !s.is_dm && s.role_state.has(&s.own_fp, None, freespeak_core::roles::PERM_MANAGE_BOTS) => {
+                    if let Some(id) = s.roster_id {
+                        let configs = entries.iter().filter_map(|e| freespeak_core::hostbots::BotConfig::parse(e.id, &e.config, Some(String::new())).ok()).collect();
+                        self.plugins.hub_bots = Some((id, configs));
+                        bits |= dirty::PLUGINS;
+                    }
+                }
+                SpaceEvent::BotResult { ok, message, .. } => {
+                    if !ok { self.error = Some(message.clone()); bits |= dirty::BANDS; }
+                    if let Live::Client(c) = &s.live { let _ = c.request_bots(); }
+                }
+                SpaceEvent::Policy(policy) if !s.is_dm => {
+                    let previous = s.space_policy.as_ref().map(|p| p.hub_icon.as_slice());
+                    if previous != Some(policy.hub_icon.as_slice()) {
+                        let _ = crate::views::hub_icon::cache(&s.session_dir, &policy.hub_icon);
+                        bits |= dirty::HOME;
+                    }
+                }
                 SpaceEvent::KeyChanged { name, .. } => self.error = Some(key_changed_text(name)),
                 SpaceEvent::LookAlike { name, .. } => self.error = Some(look_alike_text(name)),
                 _ => {}
@@ -2317,6 +2336,7 @@ impl Model {
         if let Some(c) = chime {
             crate::sounds::play(&self.settings, c);
         }
+        self.plugins.voice_changed(s);
         for (room, author, text, mention) in heard {
             self.plugins.heard(room, &author, &text, mention);
         }
@@ -2553,22 +2573,81 @@ pub fn trim_history(s: &mut SessionState, keep: usize) {
     }
 }
 
-pub fn note_incoming_text(s: &mut SessionState, sender_leaf: u32, room_id: u32) {
+/// Open a visible text node and restore its draft without carrying over a reply or edit.
+pub fn open_text_node(s: &mut SessionState, id: u32) -> bool {
+    if !crate::text_workspace::visible(s, id) {
+        return false;
+    }
+    if id != s.current_text_room || !s.local_draft_ready {
+        s.remember_chat_draft();
+        s.local_chat.flush();
+        let previous = s.current_text_room;
+        let draft = s.compose.editing.take().map_or_else(|| std::mem::take(&mut s.draft), |(_, before)| before);
+        if !draft.is_empty() {
+            s.compose.node_drafts.insert(previous, draft);
+        }
+        s.current_text_room = id;
+        s.draft = s.compose.node_drafts.remove(&id).unwrap_or_else(|| s.local_chat.draft(id).to_owned());
+        s.local_draft_ready = true;
+        s.compose.reply = None;
+        s.compose.confirm_delete = None;
+        s.compose.focus = false;
+    }
+    let workspace = &mut s.compose.workspace;
+    if workspace.last != Some(id) {
+        workspace.previous = workspace.last;
+        workspace.last = Some(id);
+    }
+    workspace.reader |= workspace.anchors.contains_key(&id) || s.unread.get(&id).is_some_and(|count| *count > 0);
+    crate::text_workspace::load_reading_page(s, id);
+    crate::home::set_shown(s, false);
+    true
+}
+
+pub fn note_incoming_text(s: &mut SessionState, sender_leaf: u32, room_id: u32, focused: bool) {
     let room = resolve_text_room(room_id);
-    if sender_leaf != s.own_leaf && room != s.current_text_room {
-        *s.unread.entry(room).or_insert(0) += 1;
+    if sender_leaf != s.own_leaf && (!focused || room != s.current_text_room || crate::home::is_shown(s)
+        || s.compose.workspace.anchors.contains_key(&room)) {
+        let count = s.unread.entry(room).or_insert(0);
+        *count = count.saturating_add(1);
     }
 }
 
 pub fn apply_room_state(s: &mut SessionState, state: RoomState) {
     s.rooms = state;
-    s.refresh_local_chat_access(true);
-    if let Some(id) = s.rooms.voice_room_of(s.own_leaf) {
-        s.current_voice_room = id;
-    } else if s.rooms.room(s.current_voice_room).is_none() {
-        if let Some(id) = s.rooms.first_voice() {
-            s.current_voice_room = id;
+    reconcile_text_access(s);
+}
+
+fn reconcile_text_access(s: &mut SessionState) {
+    if !s.is_host && s.space_policy.is_none() {
+        return;
+    }
+    crate::text_workspace::restore(s);
+    if !crate::text_workspace::visible(s, s.current_text_room) {
+        if let Some(id) = s.rooms.rooms.iter().find(|room| crate::text_workspace::visible(s, room.id)).map(|room| room.id) {
+            let shown = crate::home::is_shown(s);
+            let had_node = s.compose.workspace.last.is_some();
+            open_text_node(s, id);
+            if shown && !had_node {
+                s.compose.workspace.last = None;
+                crate::home::set_shown(s, true);
+            }
+        } else if !s.rooms.rooms.is_empty() && s.compose.workspace.last.take().is_some() {
+            s.draft.clear();
+            s.compose.editing = None;
+            s.compose.reply = None;
+            s.compose.confirm_delete = None;
+            crate::home::set_shown(s, true);
         }
+    }
+    s.refresh_local_chat_access(true);
+    let accessible: std::collections::HashSet<_> = s.rooms.rooms.iter()
+        .filter(|room| crate::text_workspace::visible(s, room.id)).map(|room| room.id).collect();
+    s.compose.node_drafts.retain(|id, _| accessible.contains(id));
+    s.compose.workspace.anchors.retain(|id, _| accessible.contains(id));
+    s.unread.retain(|id, _| accessible.contains(id));
+    if s.compose.workspace.cleared.as_ref().is_some_and(|(id, _)| !accessible.contains(id)) {
+        s.compose.workspace.cleared = None;
     }
 }
 
@@ -2817,12 +2896,12 @@ pub fn apply_space(s: &mut SessionState, ev: SpaceEvent, own_leaf: u32) {
             // brings nothing to show: ask for the one before it straight away, or the view
             // that asked waits on a page that never changes anything.
             if !apply_history(s, room, items, more) && more && page && s.history.oldest.get(&room).copied() != before {
-                if let Live::Client(c) = &s.live {
-                    let from = s.history.oldest.get(&room).copied().unwrap_or(0);
-                    if c.request_history(room, from, 50).is_ok() {
-                        s.history.pending = Some((room, Instant::now()));
-                    }
-                }
+                let from = s.history.oldest.get(&room).copied().unwrap_or(0);
+                let sent = match &s.live {
+                    Live::Client(c) => c.request_history(room, from, 50).is_ok(),
+                    Live::Host(h) => h.request_history(room, from, 50).is_ok(),
+                };
+                if sent { s.history.pending = Some((room, Instant::now())); }
             }
         }
         SpaceEvent::Readers { room, readers } => {
@@ -2856,6 +2935,7 @@ pub fn apply_space(s: &mut SessionState, ev: SpaceEvent, own_leaf: u32) {
         | SpaceEvent::HomeActRefused { .. }) => crate::home::apply(s, ev),
         SpaceEvent::Policy(p) => {
             if s.space_policy.is_none() {
+                s.role_state = p.roles.clone();
                 s.messages.push(stamp(ChatLine::System(
                     t("Received this hub's host policy.").into(),
                 )));
@@ -2868,6 +2948,7 @@ pub fn apply_space(s: &mut SessionState, ev: SpaceEvent, own_leaf: u32) {
             }
             s.refresh_local_chat_access(false);
             s.space_policy = Some(p);
+            reconcile_text_access(s);
         }
         SpaceEvent::Rooms(state) => {
             apply_room_state(s, state);
@@ -2878,6 +2959,7 @@ pub fn apply_space(s: &mut SessionState, ev: SpaceEvent, own_leaf: u32) {
             if let Some(p) = s.space_policy.as_mut() {
                 p.roles = state;
             }
+            reconcile_text_access(s);
         }
         SpaceEvent::Bot(ev) => match ev {
             BotEvent::Commands { set, fingerprint } => apply_bot_commands(&mut s.bot_commands, set.commands, fingerprint),
@@ -3175,6 +3257,7 @@ impl Model {
     }
 
     fn finish_open_joined(&mut self, rec: SpaceRecord, info: client::JoinResult, handle: client::ClientHandle) {
+        let _ = handle.join_room(freespeak_core::rooms::NO_VOICE_ROOM_ID);
         let dir = rec.dir(&self.data_dir);
         let members = members_from(&info.members, &self.data_dir);
         if let Some(s) = self.roster.space_mut(&rec.id) {
@@ -3200,6 +3283,7 @@ impl Model {
             last_spoke: HashMap::new(),
  voice_since: (None, Instant::now()),
             voice_on: false,
+            voice_requested: false,
             muted: false,
             deafened: false,
             show_safety: false,
@@ -3213,7 +3297,6 @@ impl Model {
             conn: None,
             rooms: RoomState::default(),
             current_text_room: GENERAL_TEXT_ROOM_ID,
-            current_voice_room: GENERAL_VOICE_ROOM_ID,
             unread: HashMap::new(),
             unread_first: HashMap::new(),
             attention: HashMap::new(),
@@ -3255,6 +3338,7 @@ impl Model {
     }
 
     fn finish_dm_client(&mut self, id: [u8; 16], handle: client::ClientHandle) {
+        let _ = handle.join_room(freespeak_core::rooms::NO_VOICE_ROOM_ID);
         let Some(rec) = self.roster.friend(&id).cloned() else {
             handle.shutdown();
             self.screen = Screen::Home;
@@ -3287,6 +3371,7 @@ impl Model {
             last_spoke: HashMap::new(),
  voice_since: (None, Instant::now()),
             voice_on: false,
+            voice_requested: false,
             muted: false,
             deafened: false,
             show_safety: false,
@@ -3300,7 +3385,6 @@ impl Model {
             conn: None,
             rooms: RoomState::default(),
             current_text_room: GENERAL_TEXT_ROOM_ID,
-            current_voice_room: GENERAL_VOICE_ROOM_ID,
             unread: HashMap::new(),
             unread_first: HashMap::new(),
             attention: HashMap::new(),
@@ -3318,6 +3402,7 @@ impl Model {
     }
 
     pub fn enter_running_host(&mut self, id: [u8; 16], handle: HostHandle, is_dm: bool) {
+        let _ = handle.join_room(freespeak_core::rooms::NO_VOICE_ROOM_ID);
         let snap = match handle.snapshot() {
             Ok(s) => s,
             Err(e) => {
@@ -3340,8 +3425,6 @@ impl Model {
         } else {
             rooms.first_text().unwrap_or(GENERAL_TEXT_ROOM_ID)
         };
-        let current_voice_room = rooms.voice_room_of(snap.leaf).or_else(|| rooms.first_voice())
-            .unwrap_or(GENERAL_VOICE_ROOM_ID);
         let members = members_from(&snap.members, &self.data_dir);
         let dir = if is_dm {
             self.roster
@@ -3376,20 +3459,20 @@ impl Model {
             last_spoke: HashMap::new(),
  voice_since: (None, Instant::now()),
             voice_on: false,
+            voice_requested: false,
             muted: false,
             deafened: false,
             show_safety: false,
             show_invite: false,
             last_member_refresh: Instant::now(),
             game: GameIndex::default(),
-            space_policy: None,
+            space_policy: (!is_dm && self.editing_host_dir == dir).then(|| self.host_settings.clone()),
             roster_id: Some(id),
             is_dm,
             session_dir: dir,
             conn: None,
             rooms,
             current_text_room,
-            current_voice_room,
             unread: HashMap::new(),
             unread_first: HashMap::new(),
             attention: HashMap::new(),
@@ -3416,10 +3499,28 @@ impl Model {
             session.draft = session.local_chat.draft(session.current_text_room).to_owned();
             session.local_draft_ready = true;
         }
+        if session.is_dm {
+            session.compose.workspace.visit = Some(Instant::now());
+        } else {
+            session.compose.workspace = crate::text_workspace::Workspace::open(&session.session_dir);
+        }
         self.screen = Screen::Session(Box::new(session));
+        if let Screen::Session(s) = &mut self.screen {
+            crate::text_workspace::restore(s);
+        }
+    }
+
+    pub(crate) fn checkpoint_text_workspace(&mut self, force: bool) {
+        if let Screen::Session(s) = &mut self.screen {
+            if let Err(error) = crate::text_workspace::save(s, force) {
+                self.error = Some(crate::lang::error(&error));
+                self.dirty |= dirty::BANDS;
+            }
+        }
     }
 
     pub fn leave_session(&mut self) {
+        self.checkpoint_text_workspace(true);
         crate::background::platform_voice_foreground(false);
         self.muted_for_me.clear();
         self.mix_restored.clear();
@@ -3443,13 +3544,14 @@ impl Model {
         }
         s.remember_chat_draft();
         s.local_chat.flush();
+        self.plugins.hub_bots = None;
         // The tray and hotkeys forget this session's voice at once: a space opened right after
         // (the rail switches in one step) must not take its mute and deafen as toggles.
         if crate::background::bridge().sync(crate::background::BgState::default(), None) {
             self.dirty |= dirty::VOICE;
         }
-        if !s.session_dir.as_os_str().is_empty() && s.is_host && !s.is_dm {
-            self.editing_host_dir = s.session_dir.clone();
+        if self.editing_host_dir != self.data_dir {
+            if let Err(e) = self.load_host_settings(self.data_dir.clone()) { self.error = Some(crate::lang::error(&e)); }
         }
         if let Some(id) = s.roster_id {
             if s.is_dm {
@@ -3472,8 +3574,8 @@ impl Model {
                     true
                 };
                 if keep {
-                    // Off screen, nobody could see or turn off the microphone: voice stops, and
-                    // starts again (unmuted, as the new screen shows) when the hub is opened.
+                    // Keep the hub running in the background with the host's voice seat empty.
+                    let _ = h.join_room(freespeak_core::rooms::NO_VOICE_ROOM_ID);
                     let _ = h.stop_voice();
                     self.bg_hosts.insert(id, h);
                 } else {
@@ -3482,7 +3584,10 @@ impl Model {
             }
             (_, _, live) => match live {
                 Live::Host(h) => h.shutdown(),
-                Live::Client(c) => c.shutdown(),
+                Live::Client(c) => {
+                    let _ = c.join_room(freespeak_core::rooms::NO_VOICE_ROOM_ID);
+                    c.shutdown();
+                }
             },
         }
         self.dirty |= dirty::ALL;
@@ -3874,7 +3979,7 @@ impl Model {
         if let Screen::Session(s) = &mut self.screen {
             s.remember_chat_draft();
             s.local_chat.flush_if_due();
-            let room = s.rooms.voice_room_of(s.own_leaf);
+                let room = s.voice_room();
             if s.voice_since.0 != room {
                 s.voice_since = (room, Instant::now());
             }
@@ -3894,6 +3999,7 @@ impl Model {
                 }
             }
             self.poll_session();
+            self.checkpoint_text_workspace(false);
             self.sync_voice();
             self.restore_mix();
             for ev in std::mem::take(&mut self.theme_events) {
@@ -4089,14 +4195,15 @@ impl Model {
                     s.deafened = prev.deafened;
                     self.dirty |= dirty::VOICE;
                 }
-                let control = match &s.live {
+                let voice_room = s.voice_room();
+                let control = voice_room.map(|_| match &s.live {
                     Live::Host(h) => h.voice_control(),
                     Live::Client(c) => c.voice_control(),
-                };
-                let room = s.rooms.room(s.current_voice_room).map(|r| r.name.clone());
+                });
+                let room = voice_room.and_then(|id| s.rooms.room(id)).map(|r| r.name.clone());
                 bg.sync(
-                    crate::background::BgState { in_voice: true, muted: s.muted, deafened: s.deafened, room },
-                    Some(control),
+                    crate::background::BgState { in_voice: voice_room.is_some(), muted: s.muted, deafened: s.deafened, room },
+                    control,
                 )
             }
             _ => bg.sync(crate::background::BgState::default(), None),
@@ -4129,7 +4236,6 @@ impl Model {
                 let mut r = logic::UpdateResume { hidden: bg.is_hidden(), at: now_secs(), ..Default::default() };
                 if let Screen::Session(s) = &self.screen {
                     r.space = s.session_dir.file_name().and_then(|n| n.to_str()).and_then(logic::parse_hex16);
-                    r.voice_room = Some(s.current_voice_room);
                     r.muted = s.muted;
                     r.deafened = s.deafened;
                 }
@@ -4197,7 +4303,7 @@ impl Model {
 
     /// True while this device is in a voice room (the microphone test waits for it to leave).
     pub fn in_voice(&self) -> bool {
-        matches!(&self.screen, Screen::Session(s) if s.rooms.voice_room_of(s.own_leaf).is_some())
+        self.session_ref().is_some_and(|s| s.voice_room().is_some())
     }
 
     /// Changes the settings with `f`, saves them and applies them to the session.
@@ -4317,7 +4423,7 @@ pub fn apply_history(s: &mut SessionState, room: u32, items: Vec<freespeak_core:
             _ => None,
         })
         .collect();
-    let mut added = false;
+    let mut earlier = Vec::new();
     for item in items {
         let oldest = s.history.oldest.entry(room).or_insert(item.seq);
         *oldest = (*oldest).min(item.seq);
@@ -4330,14 +4436,17 @@ pub fn apply_history(s: &mut SessionState, room: u32, items: Vec<freespeak_core:
         }
         msg.room_id = room;
         let at = UNIX_EPOCH + Duration::from_secs(item.at);
-        s.messages.push(ChatEntry { line: ChatLine::Text(msg), at });
-        added = true;
+        earlier.push(ChatEntry { line: ChatLine::Text(msg), at });
     }
-    if added {
-        // Lines are kept in time order; a stable sort keeps equal times as they came.
-        s.messages.sort_by_key(|e| e.at);
+    if earlier.is_empty() {
+        return false;
     }
-    added
+    // History timestamps are whole seconds. For ties, the older page belongs before
+    // the messages already held, and rows within that page keep their sequence order.
+    earlier.append(&mut s.messages);
+    earlier.sort_by_key(|entry| entry.at);
+    s.messages = earlier;
+    true
 }
 
 #[cfg(test)]

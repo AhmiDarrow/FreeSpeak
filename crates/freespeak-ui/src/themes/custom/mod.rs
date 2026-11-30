@@ -190,11 +190,20 @@ impl Registry {
 }
 
 fn read_file(p: &Path) -> Result<Vec<u8>, String> {
-    let meta = std::fs::metadata(p).map_err(|e| e.to_string())?;
-    if meta.len() > theme_pkg::MAX_PACKAGE_BYTES + 64 * 1024 {
-        return Err(crate::lang::t("The theme file is larger than a theme may be.").to_owned());
+    use std::io::Read as _;
+    let limit = theme_pkg::MAX_PACKAGE_BYTES + 64 * 1024;
+    let too_large = || crate::lang::t("The theme file is larger than a theme may be.").to_owned();
+    let file = std::fs::File::open(p).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() > limit {
+        return Err(too_large());
     }
-    std::fs::read(p).map_err(|e| e.to_string())
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > limit {
+        return Err(too_large());
+    }
+    Ok(bytes)
 }
 
 /// A fingerprint of every file's name, size and time under `root` (bounded).

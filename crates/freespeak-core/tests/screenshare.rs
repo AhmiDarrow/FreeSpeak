@@ -331,6 +331,7 @@ fn a_shares_sound_is_heard_by_its_viewers_only_and_follows_their_volume() {
     // Everyone runs a voice engine (silent, no device) in the same voice room.
     for c in [&alice, &bob, &carol] {
         c.start_voice(voice_cfg()).expect("voice");
+        c.join_room(GENERAL_VOICE_ROOM_ID).expect("join voice");
     }
     for c in [&alice, &bob, &carol] {
         c.join_room(GENERAL_VOICE_ROOM_ID).expect("room");

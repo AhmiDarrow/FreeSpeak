@@ -139,9 +139,7 @@ pub fn light_skin() -> Skin {
 pub fn builtin(name: &str) -> Option<Skin> {
     let id = name.trim().to_ascii_lowercase();
     let id = match id.as_str() {
-        "default" => "dark",
-        // The old id of the lime skin, which was the default: see BUILTINS.
-        "freespeak" => "forest",
+        "default" | "freespeak" => "mecha",
         other => other,
     };
     BUILTINS.iter().find(|s| s.id == id).map(load_builtin)
@@ -175,8 +173,20 @@ struct BuiltinSpec {
 /// Palettes from AhmiDarrow/RemedyAI `desktop/src/themes.ts`, the same set
 /// Hearth v0.3.7 ships. Apache-2.0. Display names omit "Colorblind".
 const BUILTINS: &[BuiltinSpec] = &[
-    // The default: dark green-greys with a moss accent. Nothing else in the
-    // list is used unless the user picks it.
+    BuiltinSpec {
+        id: "mecha",
+        name: "Mecha",
+        kind: BuiltinKind::Remedy {
+            colors: &[
+                ("bg", "#040A09"), ("panel", "#071412"), ("card", "#0B1A17"),
+                ("line", "#24504A"), ("rail", "#071412"), ("raised", "#0B1A17"),
+                ("text", "#E2F3EE"), ("muted", "#86A39C"), ("accent", "#6FDC86"),
+                ("accent_dim", "#54C06D"), ("danger", "#B87A7A"), ("warn", "#C4A36A"),
+                ("ok", "#6FDC86"), ("speaking", "#6FDC86"),
+            ],
+            button_text: "bg",
+        },
+    },
     BuiltinSpec {
         id: "forest",
         name: "Dark Forest",
@@ -945,8 +955,9 @@ mod tests {
     }
 
     #[test]
-    fn remedy_builtins_match_hearth_v037_names_and_accents() {
+    fn built_in_palettes_keep_their_names_and_accents() {
         let expected = [
+            ("mecha", "Mecha", "#6FDC86"),
             ("forest", "Dark Forest", "#4D7A5A"),
             ("dark", "Dark", "#5A8C7E"),
             ("light", "Light", "#3E7A6C"),

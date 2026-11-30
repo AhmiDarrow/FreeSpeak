@@ -67,3 +67,45 @@ fn a_plugin_is_added_and_its_command_and_panel_work() {
     assert!(wait(&mut run, |r| r.has("Rolls so far: 2")));
     assert!(run.audit().is_empty(), "{:?}", run.audit());
 }
+
+#[test]
+fn a_mod_uses_remedyui_form_values_and_native_controls_through_its_grants() {
+    let mut run = start("traditional", "1280x800");
+    let file = run.fs.with(|m| m.data_dir.join("forms.lua"));
+    std::fs::write(&file, r#"return {
+        id = "forms", name = "Forms", version = "1", panel = "Mod tools",
+        permissions = { "ui.stage", "ui.voice" },
+        view = function()
+            return ui.column {
+                ui.component("mic_button"),
+                ui.markup([[column {
+                    text_input(label: "Poll question", value: $question)
+                    button(label: "Preview poll", on_press: !preview)
+                }]], { question = "Starting value" })
+            }
+        end,
+        on_button = function(id, ev)
+            if id == "preview" then app.say(ev.fields.question) end
+        end
+    }"#).unwrap();
+    run.fs.act(|m| { m.plugin_open_file(&file); m.plugin_approve(); });
+    assert!(wait(&mut run, |r| r.fs.with(|m| m.plugins.views.contains_key("forms"))));
+    assert!(run.press("Mod tools"));
+    run.settle(3);
+    let input = run.app.find(Role::TextInput, "Poll question").unwrap_or_else(|| panic!("{:?}", run.names()));
+    input.focus();
+    run.app.type_text(" edited");
+    run.settle(2);
+    assert!(run.press("Preview poll"));
+    assert!(wait(&mut run, |r| r.fs.with(|m| m.session_ref().unwrap().messages.iter()
+        .any(|line| matches!(&line.line, ChatLine::System(text) if text.contains("Starting value") && text.contains("edited"))))));
+    run.fs.overlay.set(Overlay::Settings);
+    run.settle(3);
+    assert!(run.press("Plugins"));
+    let label = "Place FreeSpeak microphone and voice controls in its panel";
+    assert!(run.app.press(Role::Check, label));
+    assert!(wait(&mut run, |r| r.fs.with(|m| !m.plugins.views.contains_key("forms"))));
+    assert!(run.fs.with(|m| !m.plugins.list[0].grant.has(freespeak_core::plugins::Permission::VoiceControls)));
+    assert!(run.app.press(Role::Check, label));
+    assert!(wait(&mut run, |r| r.fs.with(|m| m.plugins.views.contains_key("forms"))));
+}

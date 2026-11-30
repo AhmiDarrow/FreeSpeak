@@ -97,6 +97,26 @@ fn card(ui: &Ui, fs: &Fs, p: &Installed) -> El {
     col = col.child(switch);
     let asks = crate::plugins::granted(&p.grant);
     col = col.child(w::text(ui, if asks.is_empty() { t("It may only use its own commands and panel.").to_owned() } else { tf!("It may: {}", asks.join("; ")) }).variant("small"));
+    for &permission in &p.manifest.permissions {
+        let granted = p.grant.has(permission);
+        let on = Signal::new(granted);
+        let (f, id) = (fs.clone(), id.clone());
+        let control = w::check(ui, t(permission.describe()), on).bind(move || {
+            let value = on.get();
+            if value != granted { untrack(|| f.act_on(0, |m| m.plugin_permission(&id, permission, value))); }
+        });
+        col = col.child(control);
+    }
+    for host in &p.manifest.web {
+        let granted = p.grant.web.contains(host);
+        let on = Signal::new(granted);
+        let (f, id, host) = (fs.clone(), id.clone(), host.clone());
+        let control = w::check(ui, tf!("Reach {} on the web", host), on).bind(move || {
+            let value = on.get();
+            if value != granted { untrack(|| f.act_on(0, |m| m.plugin_web_permission(&id, &host, value))); }
+        });
+        col = col.child(control);
+    }
     if !p.manifest.commands.is_empty() {
         let cmds: Vec<String> = p.manifest.commands.iter().map(|c| if c.about.is_empty() { format!("/{}", c.name) } else { format!("/{} ({})", c.name, c.about) }).collect();
         col = col.child(w::text(ui, tf!("Commands: {}", cmds.join(", "))).variant("small"));
@@ -201,7 +221,8 @@ fn add(ui: &Ui, fs: &Fs) -> El {
 }
 
 /// The open plugin's panel, over the session.
-pub fn panel(ui: &Ui, fs: &Fs) -> El {
+pub fn panel(ui: &Ui, fs: &Fs, win: &remedy_ui::Window) -> El {
+    let win = win.clone();
     let unit = ui.theme().spacing.unit;
     let f1 = fs.clone();
     let done = w::button(ui, t("Done"), move || f1.overlay.set(Overlay::None)).variant("quiet");
@@ -214,11 +235,15 @@ pub fn panel(ui: &Ui, fs: &Fs) -> El {
         .grow(1.0)
     };
     let head = w::wrap(ui).fill_width().gap(unit * 2.0).align(Align::Center).child(title).child(done);
-    let body = live(ui, fs, |m| m.plugins.open.clone().map(|id| (m.plugins.views.get(&id).cloned(), id)), |u, f| {
+    let body = live(ui, fs, |m| m.plugins.open.clone().map(|id| (m.plugins.views.get(&id).cloned(), m.plugins.list.iter().find(|p| p.manifest.id == id && p.enabled && p.paused.is_none()).map(|p| p.grant.clone()), id)), move |u, f| {
         let Some(id) = f.with(|m| m.plugins.open.clone()) else { return Vec::new() };
         let Some(view) = f.with(|m| m.plugins.views.get(&id).cloned()) else {
-            return vec![w::text(u, t("This plugin's panel is not ready, or the plugin is off or paused.")).variant("small")];
+            let why = f.with(|m| m.plugins.errors.get(&id).cloned()).unwrap_or_else(|| t("This plugin's panel is not ready, or the plugin is off or paused.").into());
+            return vec![w::text(u, why).variant("small")];
         };
+        let grant = f.with(|m| m.plugins.list.iter().find(|p| p.manifest.id == id && p.enabled && p.paused.is_none()).map(|p| p.grant.clone()));
+        let Some(grant) = grant else { return Vec::new() };
+        let form_plugin = id.clone();
         let f2 = f.clone();
         let on: crate::views::home_board::OnPress = Rc::new(move |button: &str, a: &WAction| {
             if matches!(a, WAction::Click) {
@@ -226,7 +251,18 @@ pub fn panel(ui: &Ui, fs: &Fs) -> El {
                 f2.act_on(0, move |m| m.plugin_button(&id, &b));
             }
         });
-        vec![crate::views::home_board::element_el(u, &view, &on)]
+        let entry = f.with(|m| m.custom_themes.find(crate::themes::current(m).id).cloned());
+        let art = entry.as_ref().map(|e| e.art.get_or_init(|| Rc::new(crate::themes::custom::art::Art::new(e.pkg.clone()))).clone()).unwrap_or_default();
+        let cx = crate::themes::custom::api::Cx::new(f, &win, entry, art);
+        vec![crate::views::home_board::panel_element(u, &view, &on, &|control, props, children| {
+            if !grant.allows_control(control) { return w::spacer(u); }
+            match control {
+                freespeak_core::widget::NativeControl::Hub => crate::views::session::sidebar(u, f),
+                freespeak_core::widget::NativeControl::Markup => panel_markup(u, f, &form_plugin, props).unwrap_or_else(|why| w::text(u, why).variant("error")),
+                freespeak_core::widget::NativeControl::Trust => crate::stage::trust_strip(u, f),
+                _ => crate::themes::custom::api::build(u, &cx, control.name(), &PanelProps { props, press: &on }, children),
+            }
+        })]
     });
     w::column(ui)
         .grow(1.0)
@@ -236,4 +272,93 @@ pub fn panel(ui: &Ui, fs: &Fs) -> El {
         .semantics(Semantics::new(Role::Group).label(t("Plugin panel")))
         .child(head)
         .child(w::scroll(ui).fill_width().child(body))
+}
+
+/// RemedyUI checks element types and bindings before mounting a layout. The
+/// scope belongs to this form alone. Commands deliver its values on a press.
+fn panel_markup(ui: &Ui, fs: &Fs, plugin: &str, props: &freespeak_core::widget::ControlProps) -> Result<El, String> {
+    use remedy_ui::markup::{self, spec, Binding, Markup, Scope, Widgets};
+    let source = props.get("source").ok_or_else(|| "ui.markup needs a layout".to_owned())?;
+    let layout = Markup::parse("plugin panel", source).map_err(|e| e.to_string())?;
+    let mut count = 0;
+    let mut nodes = vec![&layout.root];
+    while let Some(n) = nodes.pop() {
+        count += 1;
+        if count > 64 { return Err("A plugin form can contain up to 64 controls".into()); }
+        nodes.extend(&n.children);
+    }
+    let uses = spec::check(&layout, &spec::built_in()).map_err(|e| e.to_string())?;
+    if uses.signals.len() > 24 { return Err("A plugin form can have up to 24 bindings".into()); }
+    let mut scope = Scope::new();
+    let mut fields = Vec::new();
+    for (name, kind) in uses.signals {
+        let value = props.get(&name).map(String::as_str).unwrap_or_default();
+        let number = || value.parse::<f64>().ok().filter(|n| n.is_finite()).unwrap_or_default();
+        let binding = match kind {
+            spec::Kind::Text => Binding::Text(Signal::new(value.to_owned())),
+            spec::Kind::Flag => Binding::Flag(Signal::new(value == "true")),
+            spec::Kind::Number => Binding::Number(Signal::new(number())),
+            spec::Kind::Choice => Binding::Choice(Signal::new(value.parse::<usize>().unwrap_or_default().min(127))),
+            spec::Kind::Items => Binding::Items(Signal::new(value.lines().take(128).map(str::to_owned).collect())),
+            spec::Kind::Level => Binding::Level(Signal::new(Some(number().clamp(0.0, 1.0) as f32))),
+            _ => return Err(format!("Unsupported binding {name}")),
+        };
+        scope = scope.bind(&name, binding.clone());
+        fields.push((name, binding));
+    }
+    let fields = Rc::new(fields);
+    for name in uses.commands {
+        let (fields, f, id, action) = (fields.clone(), fs.clone(), plugin.to_owned(), name.clone());
+        scope = scope.command(&name, move || {
+            let mut values = freespeak_core::widget::ControlProps::new();
+            for (key, binding) in fields.iter() {
+                let value = match binding {
+                    Binding::Text(s) => s.with(|v| v.chars().take(4096).collect()),
+                    Binding::Flag(s) => s.get().to_string(),
+                    Binding::Number(s) => s.get().to_string(),
+                    Binding::Choice(s) => s.get().to_string(),
+                    _ => continue,
+                };
+                values.insert(key.clone(), value);
+            }
+            f.act_on(0, |m| m.plugin_form(&id, &action, values));
+        });
+    }
+    markup::build_markup(ui, &layout, &scope, &Widgets::new()).map_err(|e| e.to_string())
+}
+
+/// Component arguments are values. A named button handler goes back to the
+/// plugin just like an ordinary panel button when the user presses it.
+struct PanelProps<'a> {
+    props: &'a freespeak_core::widget::ControlProps,
+    press: &'a crate::views::home_board::OnPress,
+}
+
+impl crate::themes::custom::api::Props for PanelProps<'_> {
+    fn word(&self, k: &str) -> Option<String> { self.props.get(k).cloned() }
+    fn num(&self, k: &str) -> Option<f64> { self.props.get(k)?.parse::<f64>().ok().filter(|n| n.is_finite()) }
+    fn switch(&self, k: &str) -> Option<bool> { self.props.get(k)?.parse().ok() }
+    fn text(&self, k: &str) -> Option<crate::themes::custom::api::Txt> { self.word(k).map(crate::themes::custom::api::Txt::Fixed) }
+    fn flag(&self, k: &str) -> Option<Signal<bool>> { self.switch(k).map(Signal::new) }
+    fn number(&self, k: &str) -> Option<Signal<f64>> { self.num(k).map(Signal::new) }
+    fn range(&self, k: &str) -> Option<(f64, f64)> {
+        let (lo, hi) = self.props.get(k)?.split_once(',')?;
+        let (lo, hi) = (lo.trim().parse::<f64>().ok()?, hi.trim().parse::<f64>().ok()?);
+        (lo.is_finite() && hi.is_finite() && lo < hi).then_some((lo, hi))
+    }
+    fn action(&self, k: &str) -> Option<Rc<dyn Fn(remedy_ui::script::serde_json::Value)>> {
+        let id = self.word(k)?;
+        let press = self.press.clone();
+        Some(Rc::new(move |_| press(&id, &WAction::Click)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn plugins_can_place_every_theme_component_offered_to_lua() {
+        for part in crate::themes::custom::api::ELEMENTS.iter().filter(|e| e.lua) {
+            assert!(freespeak_core::widget::NativeControl::parse(part.name).is_some(), "{}", part.name);
+        }
+    }
 }

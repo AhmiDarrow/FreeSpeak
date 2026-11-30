@@ -245,6 +245,17 @@ impl LocalSearch {
         out
     }
 
+    /// A small window of messages the device has already opened, starting just before the
+    /// reading bookmark. No host request and no copies from the legacy plaintext log.
+    pub(crate) fn around(&mut self, room: u32, id: MessageId) -> Vec<Hit> {
+        let room = self.room(room);
+        let Some(&at) = room.keys.get(&id) else { return Vec::new() };
+        let mut page: Vec<_> = room.msgs.range(..at).rev().take(20).map(|(_, hit)| hit.clone()).collect();
+        page.reverse();
+        page.extend(room.msgs.range(at..).take(80).map(|(_, hit)| hit.clone()));
+        page
+    }
+
     /// Resolve one exact reference from the local encrypted message store.
     pub fn saved_message(&mut self, room: u32, id: MessageId) -> Option<Hit> {
         let r = self.room(room);
@@ -383,6 +394,10 @@ mod tests {
         let mut s = LocalSearch::open(&dir);
         assert_eq!(s.search(1, "raid").iter().map(|h| h.msg.text.clone()).collect::<Vec<_>>(), vec!["raid snacks"]);
         assert_eq!(s.search(1, "meeting nine").len(), 1);
+        let page: Vec<_> = s.around(1, [3; 16]).into_iter().map(|hit| hit.msg.text).collect();
+        assert_eq!(page, ["meeting at nine", "raid snacks"]);
+        assert!(s.around(1, [2; 16]).is_empty());
+        assert!(s.around(2, [3; 16]).is_empty());
         let _ = std::fs::remove_dir_all(root);
     }
 }

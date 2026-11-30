@@ -98,7 +98,7 @@ fn reach_note(ui: &Ui, fs: &Fs, token: &str, anywhere: bool) -> El {
         return w::text(ui, t("This invite works from anywhere: send it with Share invite or Copy invite, or show the code for a phone on another network below.")).variant("muted");
     }
     // A hub its host opened to friends over the internet, with no way in yet: say so.
-    let wanted = token.starts_with(freespeak_core::invite::INVITE_PREFIX) && fs.with(|m| m.host_settings.relay_here);
+    let wanted = token.starts_with(freespeak_core::invite::INVITE_PREFIX) && fs.with(|m| m.session_policy().is_some_and(|p| p.relay_here));
     if !wanted {
         return w::text(ui, t("This invite works on this home network only.")).variant("muted");
     }

@@ -25,14 +25,7 @@ If a check fails, nothing is installed.
 
 ## If FreeSpeak cannot see updates
 
-The FreeSpeak project is private for now, so FreeSpeak may not be able to see new releases on its own. It will say so.
-
-You can:
-
-- Press **Open releases page**, download the new installer yourself, and run it, or
-- Open **Advanced** under Updates and paste an **Update URL** or a **GitHub token** someone gave you, then press **Save**.
-
-A saved token or URL is stored only on this device, encrypted. **Clear saved source** removes it.
+Press **Open releases page** to view the official FreeSpeak installers.
 
 ## Installing by hand
 

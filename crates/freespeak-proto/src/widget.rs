@@ -82,8 +82,90 @@ pub enum Action {
     Request(String),
 }
 
+/// A trusted FreeSpeak control that an approved local plugin may place in its panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NativeControl {
+    Markup,
+    Composer,
+    Chat,
+    VoiceBar,
+    Mic,
+    Deafen,
+    TalkMode,
+    HoldToTalk,
+    ShareControls,
+    ShareStage,
+    Settings,
+    Clock,
+    Hub,
+    Trust,
+    Rooms,
+    Room,
+    People,
+    Seat,
+    Avatar,
+    Image,
+    Sprite,
+    Scene,
+    Orbit,
+    Path,
+    Knob,
+    Fader,
+    Tuner,
+    Timeline,
+    BigButton,
+    BigToggle,
+    Display,
+}
+
+impl NativeControl {
+    pub const ALL: &'static [(Self, &'static str)] = &[
+        (Self::Markup, "markup"),
+        (Self::Composer, "composer"),
+        (Self::Chat, "chat"),
+        (Self::VoiceBar, "voice_bar"),
+        (Self::Mic, "mic_button"),
+        (Self::Deafen, "deafen_button"),
+        (Self::TalkMode, "talk_mode"),
+        (Self::HoldToTalk, "hold_to_talk"),
+        (Self::ShareControls, "share_controls"),
+        (Self::ShareStage, "share_stage"),
+        (Self::Settings, "settings_button"),
+        (Self::Clock, "clock"),
+        (Self::Hub, "hub_sidebar"),
+        (Self::Trust, "trust_strip"),
+        (Self::Rooms, "rooms"),
+        (Self::Room, "room"),
+        (Self::People, "people"),
+        (Self::Seat, "seat"),
+        (Self::Avatar, "avatar"),
+        (Self::Image, "image"),
+        (Self::Sprite, "sprite"),
+        (Self::Scene, "scene"),
+        (Self::Orbit, "orbit"),
+        (Self::Path, "path"),
+        (Self::Knob, "knob"),
+        (Self::Fader, "fader"),
+        (Self::Tuner, "tuner"),
+        (Self::Timeline, "timeline"),
+        (Self::BigButton, "big_button"),
+        (Self::BigToggle, "big_toggle"),
+        (Self::Display, "display"),
+    ];
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(_, key)| *key == name).map(|(kind, _)| *kind)
+    }
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(kind, _)| *kind == self).expect("registered control").1
+    }
+}
+
+pub type ControlProps = std::collections::BTreeMap<String, String>;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Element {
+    Native { kind: NativeControl, props: ControlProps, children: Vec<Element> },
     Column { gap: Gap, children: Vec<Element> },
     Row { gap: Gap, children: Vec<Element> },
     Grid { columns: u8, children: Vec<Element> },
@@ -106,7 +188,7 @@ impl Element {
 
     pub fn children(&self) -> &[Element] {
         match self {
-            Self::Column { children, .. } | Self::Row { children, .. } | Self::Grid { children, .. } => children,
+            Self::Native { children, .. } | Self::Column { children, .. } | Self::Row { children, .. } | Self::Grid { children, .. } => children,
             _ => &[],
         }
     }

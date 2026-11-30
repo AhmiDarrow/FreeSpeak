@@ -185,7 +185,8 @@ pub fn side(ui: &Ui, fs: &Fs) -> El {
         f0.with(|m| with_session(m, |s| s.share.wants_side()))
     });
     let width = fs.width;
-    show(ui, move || wanted.get(), move || {
+    let position = fs.clone();
+    show(ui, move || wanted.get() && crate::panels::Panel::Share.inline(&position), move || {
         let (voice, settings) = (f.revs.voice, f.revs.settings);
         let f4 = f.clone();
         let ring_on = Memo::new(move || {
@@ -196,10 +197,14 @@ pub fn side(ui: &Ui, fs: &Fs) -> El {
         let (u4, f5) = (u.clone(), f.clone());
         let ring = show(&u, move || ring_on.get(), move || crate::views::voice::ring(&u4, &f5, true)).el();
         let side = w::column(&u)
-            .layout(|l| l.shrink = 0.0)
+            .layout(|l| {
+                l.shrink = 0.0;
+                l.min_height = Length::Px(0.0);
+                l.height = Length::Percent(1.0);
+            })
             .variant("share-side")
             .child(ring)
-            .child(w::scroll(&u).grow(1.0).fill_width().child(setup(&u, &f, v)));
+            .child(w::scroll(&u).grow(1.0).fill_width().layout(|l| l.min_height = Length::Px(0.0)).child(setup(&u, &f, v)));
         let s2 = side.clone();
         side.bind(move || {
             let wd = side_width(width.get());
@@ -207,6 +212,15 @@ pub fn side(ui: &Ui, fs: &Fs) -> El {
         })
     })
     .el()
+}
+
+/// Screen sharing controls and the active stage outside the theme.
+pub(crate) fn workspace_panel(ui: &Ui, fs: &Fs, win: &Window) -> El {
+    let unit = ui.theme().spacing.unit;
+    w::scroll(ui).fill_width().grow(1.0).layout(|l| l.min_height = Length::Px(0.0))
+        .child(w::column(ui).fill_width().gap(unit)
+            .child(w::column(ui).padding(Insets::all(unit * 2.0)).child(bar_controls(ui, fs)))
+            .child(panel(ui, fs)).child(stage(ui, fs, win)))
 }
 
 /// The share running from this device, and the form that starts one while it is open.
@@ -231,7 +245,12 @@ fn setup(ui: &Ui, fs: &Fs, v: Memo<Option<ShareView>>) -> El {
     });
     let (u3, f3) = (ui.clone(), fs.clone());
     let form = show(ui, move || v.with(|v| v.as_ref().is_some_and(|v| v.dialog)), move || form(&u3, &f3)).el();
-    w::column(ui).fill_width().child(col).child(form)
+    let mut panel = w::column(ui).fill_width();
+    if remedy_ui::reactive::untrack(|| crate::panels::Panel::Share.inline(fs)) {
+        panel = panel.child(w::row(ui).padding(Insets::all(unit * 2.0))
+            .child(crate::panels::options(ui, fs, crate::panels::Panel::Share)));
+    }
+    panel.child(col).child(form)
 }
 
 /// [`setup`] for a theme to place over its room (themes have no share column): shown while
@@ -464,7 +483,7 @@ fn form(ui: &Ui, fs: &Fs) -> El {
     let start = w::button(ui, t("Start sharing"), move || {
         f6.act(|m| {
             let settings = m.settings.clone();
-            let limit = with_session(m, |s| s.space_policy.as_ref().map(|p| p.screen_max_kbps)).unwrap_or(m.host_settings.screen_max_kbps);
+            let limit = m.session_policy().map(|p| p.screen_max_kbps).unwrap_or_else(|| freespeak_core::host_settings::HostSettings::default().screen_max_kbps);
             if let Screen::Session(s) = &mut m.screen {
                 let sender = match &s.live {
                     Live::Host(h) => h.screen_sender(),
@@ -627,6 +646,9 @@ fn stage_for(ui: &Ui, fs: &Fs, win: &Window, key: (u32, StreamId), info: Memo<Op
         let win = win.clone();
         let full = w::button(ui, t("Full screen"), move || win.set_fullscreen(!win.is_fullscreen())).variant("quiet");
         bar = bar.child(pop).child(full).child(stop);
+        if remedy_ui::reactive::untrack(|| crate::panels::Panel::Share.inline(fs)) {
+            bar = bar.child(crate::panels::options(ui, fs, crate::panels::Panel::Share));
+        }
     }
     let mut col = w::column(ui)
         .fill_width()

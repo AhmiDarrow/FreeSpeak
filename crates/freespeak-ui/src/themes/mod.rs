@@ -210,7 +210,7 @@ pub fn space_of(m: &Model) -> Option<(String, HostSettings)> {
     if s.is_dm {
         return None;
     }
-    let policy = s.space_policy.clone().or_else(|| s.is_host.then(|| m.host_settings.clone()))?;
+    let policy = m.session_policy()?.clone();
     Some((s.host_fp.clone(), policy))
 }
 
@@ -267,7 +267,9 @@ pub fn readable(c: &remedy_ui::style::ColorRoles) -> bool {
 
 /// The session's screen in the theme on screen: rebuilt when the theme changes, and
 /// Traditional's on a narrow window when the theme does not draw one.
-pub fn session_screen(ui: &Ui, fs: &Fs, win: &Window) -> El {
+pub fn session_screen(ui: &Ui, workspace: &Fs, win: &Window) -> El {
+    let stage = crate::panels::stage_space(workspace);
+    let fs = &stage;
     let (screen, settings, rooms, f) = (fs.revs.screen, fs.revs.settings, fs.revs.rooms, fs.clone());
     let width = fs.width;
     let pick = Memo::new(move || {
@@ -316,7 +318,7 @@ pub fn session_screen(ui: &Ui, fs: &Fs, win: &Window) -> El {
             let _ = holder.clone().child(el.grow(1.0));
         });
     });
-    body
+    crate::panels::workspace(ui, workspace, win, body)
 }
 
 /// Ctrl+Shift+T: back to Traditional. Under a Required space theme only a theme that

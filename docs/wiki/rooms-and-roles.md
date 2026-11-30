@@ -51,7 +51,7 @@ On a server, type `/room-history <room> on` (or `off`) into `freespeak-server`. 
 
 ### Voice seats
 
-A new hub's voice node has **25 seats**; change the **User limit** to allow more, or 0 for no limit. When a node is full, people who connect are not seated in it automatically; they pick another voice node.
+A new hub's voice node has **25 seats**; change the **User limit** to allow more, or 0 for no limit. Opening a hub keeps you in text. Choose a voice node when you want to join, or choose another if it is full.
 
 ## Roles
 
