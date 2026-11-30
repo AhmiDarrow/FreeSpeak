@@ -36,6 +36,8 @@ fn a_join_waiting_on_the_tuner_dies_with_its_dial() {
     });
     s.settle(8);
     assert_eq!(s.fs.with(|m| freespeak_ui::themes::current(m).id), "custom:dial", "the theme is on screen");
+    freespeak_ui::stage::open_text(&s.fs, freespeak_core::rooms::GENERAL_TEXT_ROOM_ID);
+    s.settle(4);
     let general = s.room("General");
     let stage = s.room("Stage");
     s.join("General");
