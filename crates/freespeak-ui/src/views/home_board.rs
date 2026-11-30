@@ -297,6 +297,7 @@ fn start_clock(fs: &Fs, clock: Signal<u64>) {
 #[derive(Clone, Debug, PartialEq)]
 struct Shape {
     page: u64,
+    page_order: Vec<u64>,
     sections: Vec<(u64, String, String)>,
     narrow: bool,
     scripts: Vec<String>,
@@ -331,6 +332,7 @@ pub fn view(ui: &Ui, fs: &Fs) -> El {
                 let page = home.pages.iter().find(|p| p.id == h.page).or(home.pages.first())?;
                 Some(Shape {
                     page: page.id,
+                    page_order: home.pages.iter().map(|p| p.id).collect(),
                     sections: page.sections.iter().map(|s| (s.id, s.title.clone(), s.background.clone())).collect(),
                     narrow,
                     scripts: home.scripts.iter().map(|sc| format!("{}\n{}", sc.id, sc.source)).collect(),
@@ -382,6 +384,29 @@ pub fn view(ui: &Ui, fs: &Fs) -> El {
     let tabs = crate::settings::hide_when(tabs, move || tabs_items.with(|v| v.len() <= 1));
     let u1 = ui.clone();
     let edit_toggle = show(ui, move || shape.with(|s| s.as_ref().is_some_and(|s| s.may_edit)), move || w::toggle_button(&u1, t("Edit Home"), editing).variant("primary")).el();
+    let f = fs.clone();
+    let preference = Memo::new(move || {
+        rooms.get();
+        f.with(|m| home::read(m, |_, h| {
+            let pages = &h.home.as_ref()?.pages;
+            if pages.is_empty() || (pages.len() == 1 && h.start_page == 0) {
+                return None;
+            }
+            Some(h.start_page == h.page || (pages.len() == 1 && h.start_page != 0))
+        }).flatten())
+    });
+    let f = fs.clone();
+    let personal = w::button(ui, move || if preference.get() == Some(true) { t("Use hub’s starting page") } else { t("Start here on this device") }, move || {
+        let prefer = preference.get() == Some(false);
+        f.act(|m| {
+            if let Some(s) = m.session_ref() {
+                if let Err(e) = home::prefer_current_page(s, prefer) {
+                    m.error = Some(crate::lang::error(&e));
+                }
+            }
+        });
+    }).variant("quiet");
+    let personal = crate::settings::hide_when(personal, move || preference.get().is_none());
     let f5 = fs.clone();
     let note = Memo::new(move || {
         rooms.get();
@@ -402,6 +427,7 @@ pub fn view(ui: &Ui, fs: &Fs) -> El {
         .padding(Insets::symmetric(unit * 2.0, unit * 3.0))
         .child(w::heading(ui, 2, t("Home")))
         .child(w::spacer(ui))
+        .child(personal)
         .child(edit_toggle);
 
     // The page: its sections as boards, built again when its shape changes.
@@ -719,11 +745,24 @@ fn page_tools(ui: &Ui, fs: &Fs, sh: &Shape, editing: Signal<bool>) -> El {
     let unit = ui.theme().spacing.unit;
     let (u, f, page) = (ui.clone(), fs.clone(), sh.page);
     let hub = fs.with(|m| m.session_ref().and_then(|s| s.roster_id));
+    let index = sh.page_order.iter().position(|id| *id == page).unwrap_or(0);
+    let count = sh.page_order.len();
     show(ui, editing, move || {
         let cur = f.with(|m| home::read(m, |_, h| h.home.clone()).flatten());
         let Some(cur) = cur else { return w::spacer(&u) };
         let p = cur.pages.iter().find(|p| p.id == page).cloned();
         let pages = cur.pages.len();
+        let move_to = |label, target| {
+            let f = f.clone();
+            w::MenuItem::new(label, move || f.act(|m| on_session(m, |s| {
+                home::edit(s, vec![HomeOp::MovePage { id: page, index: target as u32 }]);
+            }))).disabled(target == index)
+        };
+        let order = w::menu_button(&u, t("Move page"), vec![
+            move_to(t("Make hub’s starting page"), 0),
+            move_to(t("Move earlier"), index.saturating_sub(1)),
+            move_to(t("Move later"), (index + 1).min(count - 1)),
+        ]).disabled(count <= 1);
         let f1 = f.clone();
         let add_section = w::button(&u, t("Add section"), move || {
             let Some(cur) = f1.with(|m| home::read(m, |_, h| h.home.clone()).flatten()) else { return };
@@ -779,6 +818,7 @@ fn page_tools(ui: &Ui, fs: &Fs, sh: &Shape, editing: Signal<bool>) -> El {
             .child(add_section).child(layouts)
             .child(name.el().width(220.0)).child(apply)
             .child(add_page)
+            .child(order)
             .child(remove)
     })
     .el()

@@ -116,6 +116,35 @@ pub const RECIPES: &[Recipe] = &[
         fields: &[f("commands", "Commands", "One per line: command | answer", FieldKind::List, "")],
     },
     Recipe {
+        name: "card_trail",
+        title: "Card trail",
+        about: "Build a branching hub tour or story. Members open a card and choose where its buttons lead.",
+        script: false,
+        scopes: SCOPE_CHAT,
+        perms: PERM_SEND,
+        fields: &[
+            f("command", "Opening command", "The word members type after !.", FieldKind::Text, "explore"),
+            f("pages", "Cards", "One per line: key | title | text. The first card opens the trail.", FieldKind::List,
+                "dock | At the dock | A lamp is burning across the water.\nlight | Lighthouse | Someone left a fresh chart on the desk."),
+            f("paths", "Buttons", "One per line: from key | button label | destination key.", FieldKind::List,
+                "dock | Follow the light | light\nlight | Head back | dock"),
+        ],
+    },
+    Recipe {
+        name: "prompt_deck",
+        title: "Prompt deck",
+        about: "Draw from a host-written deck in chat. Each card comes up once per round.",
+        script: true,
+        scopes: SCOPE_CHAT,
+        perms: PERM_SEND,
+        fields: &[
+            f("command", "Draw command", "The word members type after !.", FieldKind::Text, "draw"),
+            f("deal", "Who shares a deck", "choice lets members add 'me' for a personal draw. Use node or member to fix the mode.", FieldKind::Text, "choice"),
+            f("cards", "Cards", "One distinct prompt per line, up to 64.", FieldKind::List,
+                "What is a small thing you made recently?\nGive the next game night a theme.\nTeach us a word you love."),
+        ],
+    },
+    Recipe {
         name: "dice",
         title: "Dice and picks",
         about: "!roll 2d6, !pick a b c, and !flip for a coin.",
@@ -289,6 +318,74 @@ impl Settings<'_> {
     }
 }
 
+fn card_trail(s: &Settings<'_>) -> Result<Vec<Rule>> {
+    use crate::bots::{MAX_ACTION_ID, MAX_ACTION_ROWS, MAX_BUTTONS_PER_ROW, MAX_CARD_DESC, MAX_CARD_TITLE, MAX_COMMAND_NAME};
+    use std::collections::{HashMap, HashSet};
+
+    let bad = |reason: &str| Error::protocol(format!("Card trail: {reason}"));
+    let command = s.get("command")?.trim_start_matches(['!', '/']).to_lowercase();
+    if command.is_empty() || command.contains(char::is_whitespace) || command.len() > MAX_COMMAND_NAME {
+        return Err(bad("the opening command must be one short word"));
+    }
+    let mut cards = HashMap::new();
+    let mut order = Vec::new();
+    for (key, content) in s.pairs("pages")? {
+        let (title, body) = content.split_once('|').ok_or_else(|| bad("write each card as key | title | text"))?;
+        let (title, body) = (title.trim(), body.trim());
+        if key.is_empty() || key.len() + "trail:".len() > MAX_ACTION_ID
+            || !key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err(bad(&format!("invalid card key {key:?}. Use letters, digits, - or _")));
+        }
+        if title.is_empty() || title.len() > MAX_CARD_TITLE || body.is_empty() || body.len() > MAX_CARD_DESC {
+            return Err(bad(&format!("card {key:?} needs a title and text within the card size limits")));
+        }
+        if cards.insert(key.clone(), (title.to_owned(), body.to_owned(), Vec::new())).is_some() {
+            return Err(bad(&format!("duplicate card key {key:?}")));
+        }
+        order.push(key);
+    }
+    if order.is_empty() || order.len() >= super::rules::MAX_RULES {
+        return Err(bad(&format!("list 1 to {} cards", super::rules::MAX_RULES - 1)));
+    }
+    for (from, path) in s.pairs("paths")? {
+        let (label, to) = path.split_once('|').ok_or_else(|| bad("write each button as from key | label | destination key"))?;
+        let (label, to) = (label.trim(), to.trim());
+        if !cards.contains_key(to) {
+            return Err(bad(&format!("unknown destination {to:?}")));
+        }
+        let (_, _, links) = cards.get_mut(&from).ok_or_else(|| bad(&format!("unknown starting card {from:?}")))?;
+        if label.is_empty() || label.len() > MAX_CARD_TITLE || links.iter().any(|(existing, _)| existing == label) {
+            return Err(bad(&format!("give each button on {from:?} a short, distinct label")));
+        }
+        if links.len() >= MAX_ACTION_ROWS * MAX_BUTTONS_PER_ROW {
+            return Err(bad(&format!("too many buttons on {from:?}")));
+        }
+        links.push((label.to_owned(), to.to_owned()));
+    }
+    let mut reached = HashSet::new();
+    let mut pending = vec![&order[0]];
+    while let Some(key) = pending.pop() {
+        if reached.insert(key) {
+            pending.extend(cards[key].2.iter().map(|(_, to)| to));
+        }
+    }
+    if let Some(key) = order.iter().find(|key| !reached.contains(key)) {
+        return Err(bad(&format!("no path leads from the first card to {key:?}")));
+    }
+    let mut rules = Vec::new();
+    for key in order {
+        let (title, text, links) = cards.remove(&key).unwrap();
+        let buttons = links.into_iter().map(|(label, to)| (label, format!("trail:{to}"))).collect();
+        let card = Do::Card { room: RoomRef::Here, title, text, buttons };
+        if rules.is_empty() {
+            rules.push(Rule::new(format!("!{command}"), When::Command { name: command.clone() }).then(card.clone()));
+        }
+        rules.push(Rule::new(format!("Visit {key}"), When::Button { id: format!("trail:{key}") }).then(card));
+    }
+    Ok(rules)
+}
+
 /// Make a recipe's rules or script from its settings.
 pub fn build(name: &str, settings: &[(String, String)]) -> Result<Built> {
     let recipe = find(name).ok_or_else(|| Error::protocol(format!("no recipe called {name:?}")))?;
@@ -347,6 +444,31 @@ pub fn build(name: &str, settings: &[(String, String)]) -> Result<Built> {
                 return Err(bad("list at least one command"));
             }
             Built::Rules(rules)
+        }
+        "card_trail" => Built::Rules(card_trail(&s)?),
+        "prompt_deck" => {
+            let command = s.get("command")?.trim_start_matches(['!', '/']).to_lowercase();
+            if command.is_empty() || command.contains(char::is_whitespace) || command.len() > crate::bots::MAX_COMMAND_NAME {
+                return Err(bad("the draw command must be one short word"));
+            }
+            let deal = s.get("deal")?;
+            if !matches!(deal.as_str(), "choice" | "node" | "member") {
+                return Err(bad("choose choice, node or member for who shares a deck"));
+            }
+            let list = s.get("cards")?;
+            let cards: Vec<_> = list.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+            if !(1..=64).contains(&cards.len()) || cards.iter().any(|c| c.len() > crate::bots::MAX_RICH_TEXT) {
+                return Err(bad("list 1 to 64 cards, each short enough for a chat message"));
+            }
+            if cards.iter().collect::<std::collections::HashSet<_>>().len() != cards.len() {
+                return Err(bad("each card needs different text"));
+            }
+            let version = crate::identity::format_hex_grouped(&crate::identity::sha256(cards.join("\n").as_bytes())?[..8]);
+            let literals = cards.into_iter().map(lua_str).collect::<Vec<_>>().join(",\n");
+            Built::Script(format!(
+                "local COMMAND, DEAL, VERSION = {}, \"{deal}\", \"{version}:\"\nlocal cards = {{\n{literals}\n}}\n{PROMPT_DECK}",
+                lua_str(&command)
+            ))
         }
         "dice" => Built::Rules(vec![
             Rule::new("!roll", When::Command { name: "roll".into() }).then(Do::Reply { text: "{member.name} rolled {dice}".into() }),
@@ -489,6 +611,29 @@ pub fn build(name: &str, settings: &[(String, String)]) -> Result<Built> {
         _ => return Err(Error::protocol(format!("no recipe called {name:?}"))),
     })
 }
+
+const PROMPT_DECK: &str = r#"
+function on_command(ev)
+  if ev.command ~= COMMAND then return end
+  local key = "deck.node." .. ev.room
+  if DEAL == "member" or (DEAL == "choice" and ev.args[1] == "me") then
+    key = "deck.member." .. ev.member.fingerprint
+  end
+  local saved = store.get(key)
+  local remaining = {}
+  if type(saved) == "string" and saved:sub(1, #VERSION) == VERSION then
+    for n in saved:sub(#VERSION + 1):gmatch("%d+") do
+      remaining[#remaining + 1] = tonumber(n)
+    end
+  end
+  if #remaining == 0 then
+    for i = 1, #cards do remaining[i] = i end
+  end
+  local drawn = table.remove(remaining, math.random(#remaining))
+  store.set(key, VERSION .. table.concat(remaining, ","))
+  bot.reply(ev, cards[drawn])
+end
+"#;
 
 const SERVER_STATUS: &str = r#"-- Server status: is the server up? For Home widgets: data:<name> and data:<name>.ms
 local HOST, PORT, EVERY, KEY, ROOM = {HOST}, {PORT}, {EVERY}, {KEY}, {ROOM}

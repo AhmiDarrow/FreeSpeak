@@ -17,6 +17,12 @@ When you host a hub, it runs on your own computer. Your computer passes the encr
 
 FreeSpeak starts your hub and opens it. Your hub now appears under **Hubs you host** on Home.
 
+## Choose where Home opens
+
+For a game night, you might put the event schedule first. For a public workshop, you might start with a welcome page and put the project guides after it. Open the hub’s Home, select a page, and choose **Edit Home → Move page → Make hub’s starting page**. Use **Move earlier** and **Move later** to arrange the other tabs. Members see the first page they have permission to view.
+
+Members can select another tab and choose **Start here on this device**. This applies each time they open this hub’s Home on that device. On their chosen tab, **Use hub’s starting page** restores the shared default. Reopening a hub can still resume a text node.
+
 ## Invite people
 
 1. Open your hub.

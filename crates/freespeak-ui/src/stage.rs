@@ -320,6 +320,7 @@ pub(crate) fn node_context(fs: &Fs, target: El, id: u32) -> El {
                 crate::text_workspace::mark_visible_node_read(&f, Some(hub), id);
             }));
         }
+        items.extend(crate::views::node_style::options(&f, id));
         items.push(crate::views::node_shortcuts::menu(&ui, &f, hub, id));
         if let Some(notifications) = crate::views::node_notifications::menu(&f, hub, id) {
             items.push(notifications);

@@ -181,6 +181,28 @@ fn flip(app: &mut TestApp, name: &str) {
 }
 
 #[test]
+fn personal_melodies_save_and_reset_each_event_independently() {
+    let (tmp, mut app, _) = open_settings("melodies", Some(SettingsTab::Chat));
+    for key in ["C", "Rest", "G"] {
+        assert!(app.press(Role::Button, key));
+        app.frames(1);
+    }
+    assert!(app.press(Role::Tab, "Leaves"));
+    app.frames(1);
+    assert!(app.press(Role::Button, "B"));
+    app.frames(1);
+    assert_eq!(saved(&tmp).melodies, ["C-G", "", "", "B"]);
+    assert!(app.press(Role::Tab, "Mention"));
+    app.frames(1);
+    assert!(app.press(Role::Button, "Remove last beat"));
+    app.frames(1);
+    assert_eq!(saved(&tmp).melodies[0], "C-");
+    assert!(app.press(Role::Button, "Use usual chime"));
+    app.frames(1);
+    assert_eq!(saved(&tmp).melodies, ["", "", "", "B"]);
+}
+
+#[test]
 fn general_saves_name_keys_and_switches() {
     let (tmp, mut app, fs) = open_settings("general", None);
     // A reroll is a new generated name, saved.
@@ -319,6 +341,7 @@ fn chat_saves_giphy_preferences_without_requesting_a_key() {
     go_tab(&mut app, "Chat");
     let stamps = fs.with(|m| m.settings.show_timestamps);
     flip(&mut app, "Show timestamps");
+    flip(&mut app, "Enter starts a new line");
     flip(&mut app, "Scan inbound attachments with ClamAV");
     step_up(&mut app, "Message text size");
     assert!(app.press(Role::Tab, "Take everything"));
@@ -328,6 +351,7 @@ fn chat_saves_giphy_preferences_without_requesting_a_key() {
     type_into(&mut app, Role::TextInput, "HTTP proxy for opt-in network features", "http://p.test:80");
     let s = saved(&tmp);
     assert_eq!(s.show_timestamps, !stamps);
+    assert!(s.enter_newline);
     assert!(s.scan_enabled);
     assert_eq!(s.font_size, 15);
     assert_eq!(s.auto_receive, "all");
@@ -358,7 +382,10 @@ fn appearance_saves_the_skin_the_scale_and_the_editor_writes_a_skin_file() {
     assert!(app.press(Role::Tab, "Subpixel"));
     flip(&mut app, "Sharp text");
     flip(&mut app, "Show the ring of people while I am in a voice node");
+    step_up(&mut app, "Docked chat width");
+    step_up(&mut app, "Stacked chat height");
     let s = saved(&tmp);
+    assert_eq!((s.chat_dock_width, s.chat_stack_percent), (310, 35));
     assert_eq!(s.skin, "light");
     assert_eq!(s.ui_scale, 130);
     assert_eq!(s.text_rendering, "subpixel");

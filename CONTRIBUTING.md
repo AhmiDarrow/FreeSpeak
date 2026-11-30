@@ -9,6 +9,29 @@ Inbound license equals outbound license. By contributing, you license your work
 under AGPL-3.0-or-later (or, for protocol specifications and test vectors under
 `docs/` that are marked otherwise, MIT or CC0 as stated in the file).
 
+## Keeping worktrees in sync
+
+Use the GitHub repository as `origin`. Before starting a change, fetch the
+current branch tips and create a topic branch from the updated main branch.
+
+```sh
+git fetch --prune origin
+git switch -c my-topic --no-track origin/main
+```
+
+A linked worktree shares fetched references with the other worktrees, but
+its checkout stays at its own commit. Before opening a PR, fetch again,
+integrate any changes from `origin/main`, and test the combined tree.
+After merging the PR, return to the primary checkout and fast-forward it.
+
+```sh
+git switch main
+git pull --ff-only origin main
+```
+
+If the fast-forward fails, inspect the local commits and working changes
+before switching branches. Keep unpublished work on a topic branch.
+
 ## Developer Certificate of Origin
 
 Every commit must be signed off with a `Signed-off-by` line, certifying the

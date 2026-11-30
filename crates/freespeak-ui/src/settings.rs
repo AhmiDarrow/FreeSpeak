@@ -1039,6 +1039,7 @@ fn chat(ui: &Ui, fs: &Fs) -> El {
         .child(notifications(ui, fs))
         .child(history(ui, fs))
         .child(sounds(ui, fs))
+        .child(personal_melodies(ui, fs))
         .child(received_files(ui, fs))
         .child(scanning(ui, fs))
         .child(privacy(ui, fs))
@@ -1048,6 +1049,8 @@ fn chat_options(ui: &Ui, fs: &Fs) -> El {
     section(ui, t("Chat")).opened()
         .child(toggle(ui, fs, t("Show timestamps"), |s| s.show_timestamps, |s, v| s.show_timestamps = v))
         .child(toggle(ui, fs, t("Compact message list"), |s| s.compact_chat, |s, v| s.compact_chat = v))
+        .child(toggle_about(ui, fs, t("Enter starts a new line"), &crate::views::chat::multiline_send_hint(ui),
+            |s| s.enter_newline, |s, v| s.enter_newline = v))
         .child(toggle(ui, fs, t("Show pictures in the chat"), |s| s.inline_images, |s, v| s.inline_images = v))
         .child(toggle(ui, fs, t("Play animated GIFs"), |s| s.animate_gifs, |s, v| s.animate_gifs = v))
         .child(toggle(ui, fs, t("Reduce motion (hold animations on the first frame)"), |s| s.reduced_motion, |s, v| s.reduced_motion = v))
@@ -1146,6 +1149,53 @@ fn sounds(ui: &Ui, fs: &Fs) -> El {
         .child(toggle(ui, fs, t("Play sounds"), |s| s.sounds, |s, v| s.sounds = v))
         .child(group)
         .child(help(ui, t("The sounds are made by FreeSpeak itself and play on the speaker chosen in Voice."))).into()
+}
+
+fn personal_melodies(ui: &Ui, fs: &Fs) -> El {
+    use crate::sounds::{self, Chime};
+    use freespeak_core::settings::MELODY_BEATS;
+
+    let event = Signal::new(0usize);
+    let unit = ui.theme().spacing.unit;
+    let pick = w::segmented(ui, t("Event"), &[t("Mention"), t("Message"), t("Joins"), t("Leaves")], event);
+    let (f, rev) = (fs.clone(), fs.revs.settings);
+    let score = Memo::new(move || {
+        rev.get();
+        f.with(|m| m.settings.melodies[event.get()].clone())
+    });
+    let current = w::text(ui, move || {
+        let melody = score.get();
+        if melody.is_empty() { t("Using the usual chime").to_owned() }
+        else { melody.chars().map(|note| note.to_string()).collect::<Vec<_>>().join("  ") }
+    });
+    let mut keys = w::wrap(ui).gap(unit);
+    for note in ['C', 'D', 'E', 'F', 'G', 'A', 'B', '-'] {
+        let label = if note == '-' { t("Rest").to_owned() } else { note.to_string() };
+        let f = fs.clone();
+        keys = keys.child(w::button(ui, label, move || {
+            let i = event.get();
+            f.act_on(0, move |m| m.change_settings(|s| {
+                if s.melodies[i].len() < MELODY_BEATS { s.melodies[i].push(note); }
+            }));
+        }).disabled(move || score.get().len() >= MELODY_BEATS));
+    }
+    let mut actions = w::wrap(ui).gap(unit);
+    let f = fs.clone();
+    actions = actions.child(w::button(ui, t("Play"), move || {
+        f.with(|m| sounds::preview(&m.settings, Chime::EDITABLE[event.get()]));
+    }));
+    for (label, clear) in [(t("Remove last beat"), false), (t("Use usual chime"), true)] {
+        let f = fs.clone();
+        actions = actions.child(w::button(ui, label, move || {
+            let i = event.get();
+            f.act_on(0, move |m| m.change_settings(|s| {
+                if clear { s.melodies[i].clear(); } else { s.melodies[i].pop(); }
+            }));
+        }).variant("quiet").disabled(move || score.get().is_empty()));
+    }
+    section(ui, t("Personal melodies"))
+        .child(help(ui, t("Choose an event, then add up to eight notes or rests. Each change is saved on this device.")))
+        .child(pick).child(current).child(keys).child(actions).into()
 }
 
 fn received_files(ui: &Ui, fs: &Fs) -> El {

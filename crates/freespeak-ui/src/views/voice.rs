@@ -246,6 +246,7 @@ pub struct Seat {
 #[derive(Clone, Debug, PartialEq)]
 struct RingView {
     room: String,
+    accent: Option<remedy_ui::core::Color>,
     /// When this device came into the room (the clock ticks with the voice signal).
     since: Instant,
     seats: Vec<Seat>,
@@ -276,7 +277,7 @@ fn ring_view(m: &Model) -> Option<RingView> {
             muted_for_me: m.muted_for_me.contains(&x.leaf),
         })
         .collect();
-    Some(RingView { room: s.rooms.room(room).map(|r| r.name.clone()).unwrap_or_default(), since: s.voice_since.1, seats })
+    Some(RingView { room: s.rooms.room(room).map(|r| r.name.clone()).unwrap_or_default(), accent: super::node_style::colour(m, room), since: s.voice_since.1, seats })
 }
 
 /// The ring over the chat while in a voice room (unless hidden in the settings). While a
@@ -339,6 +340,7 @@ pub fn ring(ui: &Ui, fs: &Fs, compact: bool) -> El {
     let size = Signal::new(Size::new(0.0, 0.0));
     // The circle, the room's name, how long you have been in it, and a mark per person
     // that rises while they speak. The painter reads the frame clock for the time.
+    let background = super::node_style::background(fs, true);
     let face = w::canvas(ui, move |cx| {
         // The model marks the voice once a second for the clock; the view above stays equal
         // in a quiet room, so the painter reads the mark itself or the clock would stand still.
@@ -347,7 +349,7 @@ pub fn ring(ui: &Ui, fs: &Fs, compact: bool) -> El {
         let (wd, ht) = (cx.size.width, cx.size.height);
         let centre = Point::new(wd / 2.0, ht / 2.0 + 6.0);
         let radius = ring_radius(wd, ht, compact, sizes.get().1);
-        let line = cx.theme.derive().line;
+        let line = v.accent.unwrap_or_else(|| cx.theme.derive().line);
         cx.list.border(
             Rect::new(centre.x - radius, centre.y - radius, centre.x + radius, centre.y + radius),
             CornerRadii::all(radius),
@@ -424,7 +426,9 @@ pub fn ring(ui: &Ui, fs: &Fs, compact: bool) -> El {
         .variant("ring")
         .semantics(Semantics::new(Role::Group).label(t("The ring").to_owned()))
         .child(head)
-        .child(ui.el("ring_body").fill_width().grow(1.0).child(face).child(seats));
+        .child(ui.el("ring_body").fill_width().grow(1.0)
+            .paint(move |cx| super::node_style::paint_background(cx, background.get()))
+            .child(face).child(seats));
     let (room, panels, width) = (fs.room_height, fs.strip_panels, fs.width);
     let height = Memo::new(move || {
         if compact {

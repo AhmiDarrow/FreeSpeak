@@ -19,6 +19,48 @@ pub const MIN_MAX_CONNECTIONS: u32 = 32;
 /// Most a host may be set to hold.
 pub const MAX_MAX_CONNECTIONS: u32 = 1_000_000;
 
+/// Each node can publish two compact files. At 64 nodes their combined base64
+/// fits within half of an 8 MiB frame, leaving space for the rest of the policy.
+pub const MAX_NODE_MEDIA_BYTES: usize = 24 * 1024;
+pub const MAX_NODE_MEDIA_ENCODED: usize = MAX_NODE_MEDIA_BYTES / 3 * 4;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NodeTheme {
+    #[default]
+    Default,
+    Off,
+    Tidepool,
+    Observatory,
+    Workshop,
+    File,
+}
+
+impl NodeTheme {
+    pub const ALL: [Self; 5] = [Self::Default, Self::Off, Self::Tidepool, Self::Observatory, Self::Workshop];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Off => "off",
+            Self::Tidepool => "tidepool",
+            Self::Observatory => "observatory",
+            Self::Workshop => "workshop",
+            Self::File => "file",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        if id == "file" { return Some(Self::File); }
+        Self::ALL.into_iter().find(|theme| theme.id() == id)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NodeThemes {
+    pub background: NodeTheme,
+    pub sound: NodeTheme,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostSettings {
     pub node: NodeKind,
@@ -111,6 +153,11 @@ pub struct HostSettings {
     /// Art the host gave rooms in the theme (room id, the theme's art id):
     /// a house for this room, a fire for that one.
     pub theme_room_art: Vec<(u32, String)>,
+    /// RGB accents for text and voice nodes, keyed by node id.
+    pub node_colours: std::collections::BTreeMap<u32, u32>,
+    /// Compact media shared with the whole hub, keyed by room and layer (true for artwork).
+    pub node_media: std::collections::BTreeMap<(u32, bool), std::sync::Arc<str>>,
+    pub node_themes: std::collections::BTreeMap<u32, NodeThemes>,
     /// How firmly members get it.
     pub theme_policy: ThemePolicy,
     /// Under Required, a member whose device cannot run the theme still joins,
@@ -233,6 +280,9 @@ impl Default for HostSettings {
             theme_version: String::new(),
             theme_api: 0,
             theme_room_art: Vec::new(),
+            node_colours: Default::default(),
+            node_media: Default::default(),
+            node_themes: Default::default(),
             theme_policy: ThemePolicy::Optional,
             theme_fallback: true,
             host_reads: true,
@@ -264,6 +314,9 @@ impl HostSettings {
 
     pub fn ensure_rooms(&mut self) {
         rooms::ensure_default_rooms(&mut self.rooms, self.node);
+        self.node_colours.retain(|id, _| self.rooms.iter().any(|room| room.id == *id));
+        self.node_media.retain(|(id, _), _| self.rooms.iter().any(|room| room.id == *id));
+        self.node_themes.retain(|id, _| self.rooms.iter().any(|room| room.id == *id));
     }
 
     /// Keep the Simple-view member checkboxes in sync with Member role bits.
@@ -447,6 +500,40 @@ impl HostSettings {
                                 s.theme_room_art.retain(|(r, _)| *r != id);
                                 s.theme_room_art.push((id, art.to_owned()));
                             }
+                        }
+                    }
+                }
+                "node_colour" => {
+                    if let Some((id, rgb)) = v.split_once(',') {
+                        if let (Ok(id), Ok(colour)) = (id.parse::<u32>(), u32::from_str_radix(rgb, 16)) {
+                            if id != 0 && rgb.len() == 6 && rgb.bytes().all(|b| b.is_ascii_hexdigit())
+                                && (s.node_colours.len() < rooms::MAX_ROOMS || s.node_colours.contains_key(&id)) {
+                                s.node_colours.insert(id, colour);
+                            }
+                        }
+                    }
+                }
+                "node_image" | "node_chime" => {
+                    if let Some((id, encoded)) = v.split_once(',') {
+                        if let Ok(id) = id.parse::<u32>() {
+                            if id != 0 && !encoded.is_empty() && encoded.len() <= MAX_NODE_MEDIA_ENCODED
+                                && s.node_media.len() < rooms::MAX_ROOMS * 2
+                                && encoded.bytes().all(|c| c.is_ascii_alphanumeric() || b"+/=".contains(&c)) {
+                                s.node_media.insert((id, k == "node_image"), encoded.into());
+                            }
+                        }
+                    }
+                }
+                "node_theme" => {
+                    let mut fields = v.split(',');
+                    if let (Some(id), Some(background), Some(sound), None) = (
+                        fields.next().and_then(|id| id.parse::<u32>().ok()),
+                        fields.next().and_then(NodeTheme::parse),
+                        fields.next().and_then(NodeTheme::parse),
+                        fields.next(),
+                    ) {
+                        if id != 0 && (s.node_themes.len() < rooms::MAX_ROOMS || s.node_themes.contains_key(&id)) {
+                            s.node_themes.insert(id, NodeThemes { background, sound });
                         }
                     }
                 }
@@ -666,6 +753,15 @@ impl HostSettings {
         }
         for (id, art) in &self.theme_room_art {
             pair("theme_room_art", &format!("{id},{art}"));
+        }
+        for (id, rgb) in &self.node_colours {
+            pair("node_colour", &format!("{id},{rgb:06x}"));
+        }
+        for ((id, image), encoded) in &self.node_media {
+            pair(if *image { "node_image" } else { "node_chime" }, &format!("{id},{encoded}"));
+        }
+        for (id, theme) in &self.node_themes {
+            pair("node_theme", &format!("{id},{},{}", theme.background.id(), theme.sound.id()));
         }
         pair("theme_policy", self.theme_policy.as_str());
         pair("theme_fallback", if self.theme_fallback { "1" } else { "0" });
@@ -953,6 +1049,33 @@ mod tests {
         assert_eq!(received.hub_mascot, "guest123");
         assert_eq!(received.hub_mascot_sheet, sheet);
         assert!(HostSettings::parse("hub_mascot=../invalid").hub_mascot.is_empty());
+    }
+
+    #[test]
+    fn node_themes_round_trip_and_skip_unrecognised_or_missing_nodes() {
+        let host = HostSettings::parse("node=combined\nnode_theme=1,tidepool,off\nnode_theme=2,workshop,observatory\nnode_theme=1,bad,off\nnode_theme=77,tidepool,tidepool\n");
+        assert_eq!(host.node_themes.len(), 2);
+        assert_eq!(host.node_themes[&1], NodeThemes { background: NodeTheme::Tidepool, sound: NodeTheme::Off });
+        assert_eq!(HostSettings::parse(&crate::space::for_members(&host).to_text()).node_themes, host.node_themes);
+        assert!(HostSettings::parse("node=combined").node_themes.is_empty());
+    }
+
+    #[test]
+    fn node_files_follow_their_rooms_and_bound_policy_size() {
+        let host = HostSettings::parse(&format!("node=combined\nnode_image=1,aGVsbG8=\nnode_chime=2,/w==\nnode_image=74,abcd\nnode_image=2,{}\nnode_theme=1,file,default", "A".repeat(MAX_NODE_MEDIA_ENCODED + 1)));
+        assert_eq!(host.node_media.len(), 2);
+        assert_eq!(host.node_themes[&1].background, NodeTheme::File);
+        let member = HostSettings::parse(&crate::space::for_members(&host).to_text());
+        assert_eq!(member.node_media, host.node_media);
+        assert_eq!(member.node_media[&(2, false)].as_ref(), "/w==");
+    }
+
+    #[test]
+    fn node_colours_keep_valid_rgb_for_existing_nodes_only() {
+        let policy = HostSettings::parse("node=combined\nnode_colour=2,ce902f\nnode_colour=1,00bbFF\nnode_colour=2,0+0001\nnode_colour=71,abcdef\n");
+        assert_eq!(policy.node_colours, [(1, 0x00bbff), (2, 0xce902f)].into());
+        assert_eq!(HostSettings::parse(&crate::space::for_members(&policy).to_text()).node_colours, policy.node_colours);
+        assert!(HostSettings::parse("node=combined").node_colours.is_empty());
     }
 
     #[test]

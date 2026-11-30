@@ -18,6 +18,10 @@ pub const MAX_PERSON_VOLUME: u16 = 200;
 /// People whose volume or Mute for me is kept; past this the one set longest ago goes.
 pub const PEOPLE_KEPT: usize = 500;
 
+/// Personal chimes use up to eight beats, C through B and '-' for a rest.
+pub const MELODY_BEATS: usize = 8;
+const MELODY_KEYS: [&str; 4] = ["melody_mention", "melody_message", "melody_join", "melody_leave"];
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PanelDock {
     #[default]
@@ -392,6 +396,8 @@ pub struct Settings {
     pub global_deafen_key: String,
     pub show_timestamps: bool,
     pub compact_chat: bool,
+    /// Plain Enter inserts a line break in chat. The primary modifier plus Enter sends.
+    pub enter_newline: bool,
     pub font_size: u16,
     pub inline_images: bool,
     /// Which offered files are taken without asking: "pictures", "all" or "ask".
@@ -424,6 +430,8 @@ pub struct Settings {
     pub nodes_right: bool,
     pub share_left: bool,
     pub chat_panel: PanelPlacement,
+    pub chat_dock_width: u16,
+    pub chat_stack_percent: u8,
     pub share_panel: PanelPlacement,
     /// Height of the attached shared-screen picture, as a percent of the workspace.
     pub share_stage_percent: u8,
@@ -488,6 +496,8 @@ pub struct Settings {
     pub sounds: bool,
     /// Sound volume, 0 to 100.
     pub sound_volume: u8,
+    /// Mention, message, voice join, voice leave. Empty follows the current sound style.
+    pub melodies: [String; 4],
     /// A sound when a message mentions you or a friend writes to you.
     pub sound_mention: bool,
     /// A sound for every new message in a room you are not looking at.
@@ -547,6 +557,7 @@ impl Default for Settings {
             global_deafen_key: "Ctrl+Shift+D".into(),
             show_timestamps: true,
             compact_chat: false,
+            enter_newline: false,
             font_size: 14,
             inline_images: true,
             auto_receive: "pictures".into(),
@@ -570,6 +581,8 @@ impl Default for Settings {
             nodes_right: true,
             share_left: false,
             chat_panel: PanelPlacement::default(),
+            chat_dock_width: 300,
+            chat_stack_percent: 34,
             share_panel: PanelPlacement::default(),
             share_stage_percent: 36,
             workspaces: Vec::new(),
@@ -604,6 +617,7 @@ impl Default for Settings {
             markdown: true,
             sounds: true,
             sound_volume: 60,
+            melodies: Default::default(),
             sound_mention: true,
             sound_message: false,
             sound_voice: true,
@@ -744,6 +758,7 @@ impl Settings {
                 "global_deafen_key" => s.global_deafen_key = unquote(v),
                 "show_timestamps" => s.show_timestamps = parse_bool(v),
                 "compact_chat" => s.compact_chat = parse_bool(v),
+                "enter_newline" => s.enter_newline = parse_bool(v),
                 "font_size" => s.font_size = v.parse().unwrap_or(14),
                 "inline_images" => s.inline_images = parse_bool(v),
                 "auto_receive" => s.auto_receive = crate::transfer::AutoReceive::from_name(v).name().into(),
@@ -797,6 +812,8 @@ impl Settings {
                 "nodes_right" => s.nodes_right = parse_bool(v),
                 "share_left" => s.share_left = parse_bool(v),
                 "chat_panel" => s.chat_panel = PanelPlacement::parse(v),
+                "chat_dock_width" => s.chat_dock_width = v.parse().unwrap_or(300u16).clamp(260, 640),
+                "chat_stack_percent" => s.chat_stack_percent = v.parse().unwrap_or(34u8).clamp(25, 60),
                 "share_panel" => s.share_panel = PanelPlacement::parse(v),
                 "share_stage_percent" => {
                     if let Ok(value) = v.parse::<u8>() {
@@ -892,6 +909,13 @@ impl Settings {
                 "markdown" => s.markdown = parse_bool(v),
                 "sounds" => s.sounds = parse_bool(v),
                 "sound_volume" => s.sound_volume = v.parse::<u8>().unwrap_or(60).min(100),
+                key if key.starts_with("melody_") => {
+                    if let Some(i) = MELODY_KEYS.iter().position(|&name| name == key) {
+                        if v.len() <= MELODY_BEATS && v.bytes().all(|b| matches!(b, b'A'..=b'G' | b'-')) {
+                            s.melodies[i] = v.to_owned();
+                        }
+                    }
+                }
                 "sound_mention" => s.sound_mention = parse_bool(v),
                 "sound_message" => s.sound_message = parse_bool(v),
                 "sound_voice" => s.sound_voice = parse_bool(v),
@@ -987,6 +1011,7 @@ impl Settings {
             u8::from(self.show_timestamps)
         ));
         out.push_str(&format!("compact_chat={}\n", u8::from(self.compact_chat)));
+        out.push_str(&format!("enter_newline={}\n", u8::from(self.enter_newline)));
         out.push_str(&format!("font_size={}\n", self.font_size));
         out.push_str(&format!("inline_images={}\n", u8::from(self.inline_images)));
         out.push_str(&format!("auto_receive={}\n", self.auto_receive));
@@ -1074,10 +1099,16 @@ impl Settings {
                 out.push_str(&format!("workspace={}\n", preset.store()));
             }
         }
+        out.push_str(&format!("chat_dock_width={}\nchat_stack_percent={}\n", self.chat_dock_width, self.chat_stack_percent));
         out.push_str(&format!("ui_scale={}\n", self.ui_scale));
         out.push_str(&format!("markdown={}\n", u8::from(self.markdown)));
         out.push_str(&format!("sounds={}\n", u8::from(self.sounds)));
         out.push_str(&format!("sound_volume={}\n", self.sound_volume));
+        for (key, melody) in MELODY_KEYS.iter().zip(&self.melodies) {
+            if !melody.is_empty() {
+                out.push_str(&format!("{key}={melody}\n"));
+            }
+        }
         out.push_str(&format!("sound_mention={}\n", u8::from(self.sound_mention)));
         out.push_str(&format!("sound_message={}\n", u8::from(self.sound_message)));
         out.push_str(&format!("sound_voice={}\n", u8::from(self.sound_voice)));
@@ -1230,6 +1261,7 @@ mod tests {
         a.markdown = false;
         a.sounds = false;
         a.sound_volume = 20;
+        a.melodies = ["C-G".into(), "D".into(), "CEG".into(), "GEC".into()];
         a.home_music = true;
         a.home_wallpaper = r"C:\new pictures\dusk=blue.png".into();
         a.sound_message = true;

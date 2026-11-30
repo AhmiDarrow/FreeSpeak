@@ -16,6 +16,8 @@ pub mod navigation;
 pub(crate) mod node_notifications;
 pub(crate) mod node_shortcuts;
 pub(crate) mod hub_icon;
+pub(crate) mod node_style;
+mod node_media;
 pub mod pair;
 pub mod path_prompt;
 pub mod picker;

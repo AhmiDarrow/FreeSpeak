@@ -18,11 +18,44 @@ struct Saved {
     last: Option<(u32, String)>,
     drafts: BTreeMap<u32, (String, String)>,
     reading: BTreeMap<u32, (String, u32, Option<String>)>,
+    nodes: BTreeMap<u32, NodePreference>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct NodePreference {
+    name: String,
+    kind: u8,
+    pub colour: NodeColour,
+    pub volume: u8,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chime_file: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum NodeColour { Hub, Skin, Rgb(u32) }
+
+#[cfg(test)]
+#[test]
+fn existing_node_preferences_inherit_both_hub_themes() {
+    let old = json!({"name":"General", "kind":0, "colour":"Skin", "volume":40});
+    let pref: NodePreference = serde_json::from_value(old).unwrap();
+    assert_eq!((pref.colour, pref.volume), (NodeColour::Skin, 40));
+    assert!(pref.background.is_none() && pref.sound.is_none());
+    assert!(!pref.pinned);
 }
 
 #[derive(Default)]
 pub(crate) struct Workspace {
     saved: Saved,
+    nodes: BTreeMap<u32, NodePreference>,
     key: Option<[u8; 16]>,
     pending: bool,
     next_save: Option<Instant>,
@@ -63,7 +96,8 @@ fn load(dir: &Path, key: &[u8; 16]) -> Option<Saved> {
                 .map(str::to_owned);
             Some((id, (name, unread, key)))
         }).collect();
-    Some(Saved { last, drafts, reading })
+    let nodes = value.get("nodes").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+    Some(Saved { last, drafts, reading, nodes })
 }
 
 impl Workspace {
@@ -72,7 +106,7 @@ impl Workspace {
             .and_then(|identity| vault::key_from_identity_file(&identity).ok());
         let saved = key.as_ref().and_then(|key| load(dir, key)).unwrap_or_default();
         let pending = saved.last.is_some() || !saved.drafts.is_empty() || !saved.reading.is_empty();
-        Self { saved, key, pending, visit: Some(Instant::now()), ..Self::default() }
+        Self { nodes: saved.nodes.clone(), saved, key, pending, visit: Some(Instant::now()), ..Self::default() }
     }
 
     pub fn is_restoring(&self) -> bool {
@@ -82,6 +116,53 @@ impl Workspace {
     pub fn has_destination(&self) -> bool {
         self.last.is_some() || (self.pending && self.saved.last.is_some())
     }
+}
+
+pub(crate) fn node_preference(s: &SessionState, id: u32) -> Option<&NodePreference> {
+    let pref = s.compose.workspace.nodes.get(&id)?;
+    let room = s.rooms.room(id)?;
+    (pref.name == room.name && pref.kind == room.kind.as_u8()).then_some(pref)
+}
+
+pub(crate) fn change_node(s: &mut SessionState, id: u32, change: impl FnOnce(&mut NodePreference)) -> Result<()> {
+    let Some(room) = s.rooms.room(id) else { return Ok(()) };
+    let mut pref = node_preference(s, id).cloned().unwrap_or_else(|| NodePreference {
+        name: room.name.clone(), kind: room.kind.as_u8(), colour: NodeColour::Hub, volume: 100, pinned: false, background: None, sound: None, image_file: None, chime_file: None,
+    });
+    change(&mut pref);
+    if !pref.pinned && pref.colour == NodeColour::Hub && pref.volume == 100 && pref.background.is_none() && pref.sound.is_none()
+        && pref.image_file.is_none() && pref.chime_file.is_none() {
+        s.compose.workspace.nodes.remove(&id);
+    } else {
+        s.compose.workspace.nodes.insert(id, pref);
+    }
+    save(s, true)
+}
+
+pub(crate) fn node_file(s: &SessionState, id: u32, image: bool) -> Option<&str> {
+    if let Some(pref) = node_preference(s, id) {
+        let local = if image { &pref.background } else { &pref.sound };
+        if let Some(choice) = local {
+            return if choice == "file" {
+                if image { pref.image_file.as_deref() } else { pref.chime_file.as_deref() }
+            } else { None };
+        }
+    }
+    s.space_policy.as_ref()?.node_media.get(&(id, image)).map(AsRef::as_ref)
+}
+
+pub(crate) fn node_themes(s: &SessionState, id: u32) -> freespeak_core::host_settings::NodeThemes {
+    use freespeak_core::host_settings::NodeTheme;
+    let mut theme = s.space_policy.as_ref().and_then(|p| p.node_themes.get(&id)).copied().unwrap_or_default();
+    if let Some(pref) = node_preference(s, id) {
+        if let Some(background) = pref.background.as_deref().and_then(NodeTheme::parse) {
+            theme.background = background;
+        }
+        if let Some(sound) = pref.sound.as_deref().and_then(NodeTheme::parse) {
+            theme.sound = sound;
+        }
+    }
+    theme
 }
 
 pub(crate) fn visible(s: &SessionState, id: u32) -> bool {
@@ -186,13 +267,15 @@ pub(crate) fn save(s: &mut SessionState, force: bool) -> Result<()> {
         let anchor = s.compose.workspace.anchors.get(&r.id).cloned();
         (unread > 0 || anchor.is_some()).then_some((r.id, (r.name.clone(), unread, anchor)))
     }).collect();
-    let next = Saved { last, drafts, reading };
-    if next == s.compose.workspace.saved {
+    let workspace = &s.compose.workspace;
+    let saved = &workspace.saved;
+    if last == saved.last && drafts == saved.drafts && reading == saved.reading && workspace.nodes == saved.nodes {
         return Ok(());
     }
+    let next = Saved { last, drafts, reading, nodes: workspace.nodes.clone() };
     let entries: Vec<_> = next.drafts.iter().map(|(id, (name, text))| json!([id, name, text])).collect();
     let reading: Vec<_> = next.reading.iter().map(|(id, (name, unread, anchor))| json!([id, name, unread, anchor])).collect();
-    let plain = json!({ "last": next.last, "drafts": entries, "reading": reading }).to_string();
+    let plain = json!({ "last": next.last, "drafts": entries, "reading": reading, "nodes": next.nodes }).to_string();
     let bytes = vault::seal(&key, PURPOSE, plain.as_bytes())?;
     if bytes.len() as u64 > MAX_FILE {
         return Ok(());
@@ -217,6 +300,17 @@ pub(crate) fn mark_visible_node_read(fs: &crate::fs::Fs, hub: Option<[u8; 16]>, 
         if s.roster_id == hub && visible(s, room) && mark_node_read(s, room) {
             m.dirty |= crate::model::dirty::ROOMS | crate::model::dirty::HOME;
         }
+    });
+}
+
+pub(crate) fn reconcile_node_preferences(s: &mut SessionState, incoming: &freespeak_core::rooms::RoomState) {
+    s.compose.workspace.nodes.retain(|id, pref| {
+        let Some(room) = incoming.room(*id) else { return false };
+        if room.kind.as_u8() != pref.kind { return false; }
+        if s.rooms.room(*id).is_some_and(|old| old.name == pref.name && old.kind == room.kind) {
+            pref.name.clone_from(&room.name);
+        }
+        room.name == pref.name
     });
 }
 
@@ -246,6 +340,8 @@ pub(crate) fn read_position(fs: &crate::fs::Fs, room: u32, anchor: Option<String
 #[derive(Clone, Copy)]
 pub(crate) enum TextAction {
     Previous,
+    TogglePin,
+    NextPinned,
     NextUnread,
     NextDraft,
     MarkRead,
@@ -257,6 +353,22 @@ pub(crate) enum TextAction {
 
 fn nodes(s: &SessionState) -> impl Iterator<Item = &freespeak_core::rooms::SpaceRoom> {
     s.rooms.rooms.iter().filter(|room| visible(s, room.id))
+}
+
+/// Pinned rooms first, preserving the hub's order within each group.
+pub(crate) fn ordered_nodes(s: &SessionState) -> Vec<&freespeak_core::rooms::SpaceRoom> {
+    let mut rooms: Vec<_> = nodes(s).collect();
+    rooms.sort_by_key(|room| !pinned(s, room));
+    rooms
+}
+
+fn pinned(s: &SessionState, room: &freespeak_core::rooms::SpaceRoom) -> bool {
+    s.compose.workspace.nodes.get(&room.id)
+        .is_some_and(|p| p.pinned && p.name == room.name && p.kind == room.kind.as_u8())
+}
+
+fn next_pinned(s: &SessionState) -> Option<u32> {
+    next(s, |id| id != s.current_text_room && node_preference(s, id).is_some_and(|p| p.pinned))
 }
 
 fn next(s: &SessionState, predicate: impl Fn(u32) -> bool) -> Option<u32> {
@@ -276,6 +388,8 @@ fn next_draft(s: &SessionState) -> Option<u32> {
 fn enabled(s: &SessionState, action: TextAction) -> bool {
     match action {
         TextAction::Previous => s.compose.workspace.previous.is_some_and(|id| visible(s, id)),
+        TextAction::TogglePin => !s.is_dm && visible(s, s.current_text_room),
+        TextAction::NextPinned => next_pinned(s).is_some(),
         TextAction::NextUnread => next_unread(s).is_some(),
         TextAction::NextDraft => next_draft(s).is_some(),
         TextAction::MarkRead => nodes(s).any(|node| s.unread.get(&node.id).is_some_and(|n| *n > 0)),
@@ -293,6 +407,14 @@ pub(crate) fn run(fs: &crate::fs::Fs, action: TextAction) -> bool {
             return false;
         }
         match action {
+            TextAction::TogglePin => {
+                if let Err(e) = change_node(s, s.current_text_room, |p| p.pinned = !p.pinned) {
+                    m.error = Some(crate::lang::error(&e));
+                }
+            }
+            TextAction::NextPinned => {
+                if let Some(id) = next_pinned(s) { open_text_node(s, id); }
+            }
             TextAction::Previous => {
                 if let Some(id) = s.compose.workspace.previous { open_text_node(s, id); }
             }
@@ -350,8 +472,17 @@ pub(crate) fn menu(fs: &crate::fs::Fs) -> remedy_ui::widgets::MenuItem {
             action(t("Restore cleared draft"), TextAction::RestoreDraft),
             action(t("Focus message box"), TextAction::Focus).shortcut("F6"),
         ];
-        let pick = nodes(s).map(|node| {
+        if !s.is_dm {
+            let pinned = node_preference(s, s.current_text_room).is_some_and(|p| p.pinned);
+            entries.insert(0, action(if pinned { t("Unpin this text node") } else { t("Pin this text node") }, TextAction::TogglePin));
+            entries.insert(1, action(t("Next pinned text node"), TextAction::NextPinned).shortcut("Alt+Shift+Down"));
+        }
+        let pick = ordered_nodes(s).into_iter().map(|node| {
             let mut name = node.name.clone();
+            if pinned(s, node) {
+                name.push_str(" · ");
+                name.push_str(t("Pinned"));
+            }
             let draft = if node.id == s.current_text_room {
             Some(s.compose.editing.as_ref().map_or(&s.draft, |(_, before)| before))
         } else {
@@ -388,6 +519,7 @@ pub(crate) fn shortcut(text: &crate::fs::Fs, e: &remedy_ui::input::KeyEvent) -> 
             return false;
         }
         match (&e.key, e.modifiers) {
+            (Key::ArrowDown, m) if m.alt && m.shift && !m.ctrl && !m.meta => run(text, TextAction::NextPinned),
             (Key::F(6), Modifiers::NONE) => run(text, TextAction::Focus),
             (Key::ArrowUp, m) if m.alt && !m.ctrl && !m.shift && !m.meta => run(text, TextAction::Previous),
             (Key::ArrowDown, m) if m.alt && !m.ctrl && !m.shift && !m.meta => run(text, TextAction::NextUnread),

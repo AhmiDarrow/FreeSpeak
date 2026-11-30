@@ -186,6 +186,10 @@ fn conversation_header(ui: &Ui, fs: &Fs) -> El {
     w::row(ui).fill_width().align(Align::Center).gap(unit * 2.5).variant("conversation-header")
         .padding(Insets::symmetric(unit * 2.0, unit * 4.0))
         .child(drawer)
+        .child(super::node_style::stripe(ui, fs, |m| {
+            let s = m.session_ref()?;
+            (!s.is_dm && !crate::home::shown(m)).then_some(s.current_text_room)
+        }))
         .child(w::heading(ui, 2, move || title.get()).nowrap().grow(1.0))
         .child(unread)
         .child(find)
@@ -535,9 +539,8 @@ pub fn side_view(m: &Model) -> Option<SideView> {
             }
         })
         .collect();
-    let text = rooms
-        .iter()
-        .filter(|r| r.kind == RoomKind::Text)
+    let text = crate::text_workspace::ordered_nodes(s)
+        .into_iter()
         .map(|r| TextRoomView { room: r.clone(), here: r.id == s.current_text_room })
         .collect();
     let voice_ids: HashSet<u32> = s.rooms.rooms.iter().filter(|r| r.kind == RoomKind::Voice).map(|r| r.id).collect();
@@ -793,7 +796,8 @@ fn room_row(
         .cursor(remedy_ui::input::Cursor::Pointer)
         .focusable(true)
         .on_click(on_press);
-    row = row.child(w::icon(ui, if dot.is_some() { w::Icon::Volume } else { w::Icon::Note }, 16.0));
+    row = row.child(super::node_style::stripe(ui, fs, move |_| Some(id)))
+        .child(w::icon(ui, if dot.is_some() { w::Icon::Volume } else { w::Icon::Note }, 16.0));
     if let Some(occupied) = dot {
         let v = if selected {
             "here"
@@ -841,7 +845,15 @@ fn room_row(
     let r2 = row.clone();
     let row = row.bind(move || r2.state(States::SELECTED, selected))
         .semantics(remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::ListItem).action(remedy_ui::a11y::Action::Click).label(name.to_owned()).selected(selected));
-    crate::stage::node_context(fs, row, id)
+    if fs.with(|m| with_session(m, |s| s.is_dm)) { return row; }
+    let f = fs.clone();
+    let row = crate::stage::node_context(&f, row, id);
+    let (u, f, anchor) = (ui.clone(), fs.clone(), row.clone());
+    let label = if dot.is_some() { tf!("Options for voice node {}", name) } else { tf!("Options for text node {}", name) };
+    let options = w::icon_button(ui, w::Icon::Settings, label, move || {
+        let _ = w::menu(&u, &anchor, super::node_style::options(&f, id));
+    }).variant("quiet");
+    w::row(ui).fill_width().align(Align::Center).child(row.grow(1.0).layout(|l| l.min_width = Length::Px(0.0))).child(options)
 }
 
 /// A member under a voice room or in "Not in voice": avatar (lit while they speak), name,

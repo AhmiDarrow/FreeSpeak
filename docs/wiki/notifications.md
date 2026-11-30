@@ -21,6 +21,12 @@ You can choose:
 
 To hear what each one sounds like, use the buttons after **Hear them:** under the switches. The sounds play on the speaker chosen in Settings → Voice.
 
+## Personal melodies
+
+Open **Settings → Chat → Personal melodies**. Choose **Mention**, **Message**, **Joins**, or **Leaves**, then tap notes from C to B. Each note or rest takes one of eight beats. For example, give mentions a rising **C E G** and voice departures a falling **G E C**. Press **Play** to hear the selected melody.
+
+Each change saves on this device and applies across hubs. **Remove last beat** undoes the last note or rest. **Use usual chime** restores the selected event's theme or node sound. Muted nodes stay quiet, and event switches and volume controls still apply to incoming events.
+
 ## New-message notice
 
 Settings → Chat → **Notify on a new message** is on by default.

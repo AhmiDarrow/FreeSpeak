@@ -18,7 +18,7 @@ In the quick switcher, use **Show** to choose a destination type. With **All des
 
 ## Writing messages
 
-- **Enter**: send.
+- **Enter**: send by default. With **Settings → Chat → Enter starts a new line** turned on, Enter adds a line and **Ctrl + Enter** (**Command + Enter** on macOS) sends.
 - **Shift + Enter**: new line.
 - **Tab**: finish an emoji name you started with `:`.
 - **Up arrow** in an empty message box: edit your last message.
@@ -39,6 +39,7 @@ On a text or voice node, open the context menu and choose **Personal shortcuts**
 
 - **Alt + Up** switches back to the previous text node.
 - **Alt + Down** opens the next unread text node.
+- **Alt + Shift + Down** opens the next text node you pinned in this hub.
 - **F6** focuses the message box.
 
 Open **Chat panel options → Text nodes** for the node picker, draft and unread indicators, and draft actions.

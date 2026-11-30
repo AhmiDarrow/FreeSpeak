@@ -2175,7 +2175,7 @@ impl Model {
         let Screen::Session(s) = &mut self.screen else {
             return;
         };
-        let mut chime: Option<crate::sounds::Chime> = None;
+        let mut chime = None;
         let mut bits = 0u32;
         let mut notify: Option<(String, String)> = None;
         let mut heard: Vec<(u32, String, String, bool)> = Vec::new();
@@ -2232,9 +2232,9 @@ impl Model {
                 if allowed && away {
                     let directed = mention || (reply && mode == NodeAlertMode::Directed);
                     if directed && mention_chime_ok(&mut self.mention_chimes, m.sender_leaf, now_ms) {
-                        chime = Some(crate::sounds::Chime::Mention);
+                        chime = Some((room, crate::sounds::Chime::Mention));
                     } else if chime.is_none() && mode == NodeAlertMode::Follow {
-                        chime = Some(crate::sounds::Chime::Message);
+                        chime = Some((room, crate::sounds::Chime::Message));
                     }
                 }
                 if allowed && !focused && self.settings.notify_on_message {
@@ -2331,17 +2331,19 @@ impl Model {
             if s.rooms.voice_room_of(own) == Some(room) {
                 let after = s.rooms.voice_peers_of(own);
                 if after.len() > before.len() {
-                    chime = Some(crate::sounds::Chime::Join);
+                    chime = Some((room, crate::sounds::Chime::Join));
                 } else if after.len() < before.len() {
-                    chime = Some(crate::sounds::Chime::Leave);
+                    chime = Some((room, crate::sounds::Chime::Leave));
                 }
             }
         }
         if chime.is_some() {
             bits |= dirty::VOICE;
         }
-        if let Some(c) = chime {
-            crate::sounds::play(&self.settings, c);
+        if let Some((room, c)) = chime {
+            let volume = crate::text_workspace::node_preference(s, room).map_or(100, |p| p.volume);
+            let theme = crate::text_workspace::node_themes(s, room).sound;
+            crate::sounds::play_at(&self.settings, c, volume, theme, crate::text_workspace::node_file(s, room, false));
         }
         self.plugins.voice_changed(s);
         for (room, author, text, mention) in heard {
@@ -2645,6 +2647,7 @@ pub fn note_incoming_text(s: &mut SessionState, sender_leaf: u32, room_id: u32, 
 }
 
 pub fn apply_room_state(s: &mut SessionState, state: RoomState) {
+    crate::text_workspace::reconcile_node_preferences(s, &state);
     s.rooms = state;
     reconcile_text_access(s);
 }

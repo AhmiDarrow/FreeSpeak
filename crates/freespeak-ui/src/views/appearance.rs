@@ -380,6 +380,10 @@ pub fn tab(ui: &Ui, fs: &Fs) -> El {
             .child(s::toggle(ui, fs, t("Navigation rail on the right"), |s| s.navigation_right, |s, v| s.navigation_right = v))
             .child(s::toggle(ui, fs, t("Node sidebar on the right"), |s| s.nodes_right, |s, v| s.nodes_right = v))
             .child(s::toggle(ui, fs, t("Screen sharing panel on the left"), |s| s.share_left, |s, v| s.share_left = v))
+            .child(s::slider_setting(ui, fs, t("Docked chat width"), (260.0, 640.0, 10.0),
+                |s| f64::from(s.chat_dock_width), |s, v| s.chat_dock_width = v.round() as u16, |v| format!("{v:.0} px")))
+            .child(s::slider_setting(ui, fs, t("Stacked chat height"), (25.0, 60.0, 1.0),
+                |s| f64::from(s.chat_stack_percent), |s, v| s.chat_stack_percent = v.round() as u8, |v| format!("{v:.0}%")))
             .child(super::workspaces::settings(ui, fs)))
         .child(sec(t("Skin")).child(skin_part))
         .child(sec(t("Fonts")).child(fonts))

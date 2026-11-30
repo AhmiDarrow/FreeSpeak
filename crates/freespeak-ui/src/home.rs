@@ -41,6 +41,8 @@ pub struct HomeState {
     pub shown: bool,
     /// The page on screen (0: the first one).
     pub page: u64,
+    /// This device's preferred Home page in this hub. Zero follows the hub's order.
+    pub start_page: u64,
     /// Why the last edit was refused, until the next edit.
     pub rejected: Option<String>,
     /// Why the last act was refused, until the next act.
@@ -53,10 +55,14 @@ pub struct HomeState {
     asked: Option<Instant>,
     /// Home changed while it was not on screen: ask again when it is.
     stale: bool,
+    /// Home opened on a cached layout. Pick its landing page again when the fresh layout arrives.
+    landing_on_refresh: bool,
 }
 
 impl HomeState {
-    fn new(token: usize, dm: bool) -> Self {
+    fn new(token: usize, s: &SessionState) -> Self {
+        let start_page = std::fs::read_to_string(s.session_dir.join("home-start-page.txt"))
+            .ok().and_then(|text| text.trim().parse().ok()).unwrap_or(0);
         HomeState {
             token,
             home: None,
@@ -64,14 +70,16 @@ impl HomeState {
             widgets: RefCell::default(),
             rev: 0,
             data_rev: 0,
-            shown: !dm,
-            page: 0,
+            shown: !s.is_dm && !s.compose.workspace.has_destination(),
+            page: start_page,
+            start_page,
             rejected: None,
             refused: None,
             answered: 0,
             sending: None,
             asked: None,
             stale: true,
+            landing_on_refresh: false,
         }
     }
 
@@ -98,9 +106,9 @@ fn with_state<T>(s: &SessionState, f: impl FnOnce(&mut HomeState) -> T) -> T {
     STATES.with(|all| {
         let mut all = all.borrow_mut();
         all.retain(|k, _| *k == key);
-        let h = all.entry(key).or_insert_with(|| HomeState::new(token, s.is_dm || s.compose.workspace.has_destination()));
+        let h = all.entry(key).or_insert_with(|| HomeState::new(token, s));
         if h.token != token {
-            *h = HomeState::new(token, s.is_dm || s.compose.workspace.has_destination());
+            *h = HomeState::new(token, s);
         }
         f(h)
     })
@@ -139,6 +147,10 @@ pub fn set_shown(s: &SessionState, on: bool) {
         }
         h.shown = on;
         if on {
+            h.landing_on_refresh = h.stale || h.asked.is_some();
+            if let Some(home) = &h.home {
+                h.page = landing_page(home, h.start_page);
+            }
             refresh(s, h);
         }
     });
@@ -230,9 +242,10 @@ fn set_home(s: &SessionState, h: &mut HomeState, home: Home) {
     let wanted = data_blocks(&home);
     let keep: HashSet<u64> = wanted.iter().copied().collect();
     h.data.retain(|b, _| keep.contains(b));
-    if !home.pages.iter().any(|p| p.id == h.page) {
-        h.page = home.pages.first().map_or(0, |p| p.id);
+    if h.landing_on_refresh || !home.pages.iter().any(|p| p.id == h.page) {
+        h.page = landing_page(&home, h.start_page);
     }
+    h.landing_on_refresh = false;
     h.home = Some(home);
     h.asked = None;
     h.rev += 1;
@@ -254,6 +267,8 @@ pub fn apply(s: &SessionState, ev: SpaceEvent) {
             }
             if let Some(home) = home {
                 set_home(s, h, *home);
+            } else {
+                h.landing_on_refresh = false;
             }
         }
         SpaceEvent::HomeChanged { version } => {
@@ -375,5 +390,22 @@ pub fn pump(s: &SessionState) {
 
 /// Shows page `id`.
 pub fn set_page(s: &SessionState, id: u64) {
-    with_state(s, |h| h.page = id);
+    with_state(s, |h| {
+        h.landing_on_refresh = false;
+        h.page = id;
+    });
+}
+
+fn landing_page(home: &Home, preferred: u64) -> u64 {
+    home.pages.iter().find(|p| p.id == preferred).or(home.pages.first()).map_or(0, |p| p.id)
+}
+
+/// Changes only the local landing page. Keep the current tab open until Home opens again.
+pub fn prefer_current_page(s: &SessionState, prefer: bool) -> freespeak_core::error::Result<()> {
+    with_state(s, |h| {
+        let id = if prefer { h.page } else { 0 };
+        freespeak_core::storage::atomic_write(&s.session_dir.join("home-start-page.txt"), id.to_string().as_bytes())?;
+        h.start_page = id;
+        Ok(())
+    })
 }

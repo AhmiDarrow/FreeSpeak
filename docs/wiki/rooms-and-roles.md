@@ -23,6 +23,28 @@ If you have permission to edit nodes, choose **Rename node** or press **F2** whi
 
 Hover over the node in the list and press the small cross at the end of the row (**Delete this node**). You only see it if you are allowed to edit nodes.
 
+### Give each node its own colour and sound
+
+In **Hub settings → Appearance → Node colours**, hosts can choose Ocean, Forest, Plum, or Amber for each text or voice node. In the Traditional interface, the colour marks the node in the sidebar, the heading of an open text node, and the ring of a joined voice node.
+
+For an exact brand colour on a headless hub, stop the host and edit `host-settings.txt` in its data folder. For example, `node_colour=2,ce902f` gives node 2 an amber accent after restart. Use one line per node with its ID and six hexadecimal RGB digits.
+
+Open the options button beside a node, or right-click its name. Under **Colour on this device**, pick your own accent, use the hub colour, or use your skin colour. Under **Node chime volume**, choose 100%, 40%, or 0% of your usual event volume. For text nodes this controls messages and mentions. For voice nodes it controls the sounds when people join or leave. Speech volume, unread badges, and desktop notifications keep their own settings.
+
+FreeSpeak saves your choices on this device for each hub. You can change a voice node’s options before joining it.
+
+### Node backgrounds and sound themes
+
+Open **Hub settings → Appearance → Node backgrounds and sounds**. Each text and voice node has two independent choices. For example, a planning node can have the drafting marks of **Workshop** behind the chat and the low chimes of **Tidepool** for new messages. **Observatory** adds a star pattern or bright bell tones. A voice node shows its pattern behind the voice ring and uses its sound theme when people arrive or leave.
+
+Select **Choose background image** for a PNG, JPEG, or WebP, or **Choose WAV chime** for a PCM WAV up to three seconds long. Inspect the picture or press **Play**, then select **Share with everyone in this hub** to publish a compact copy. Everyone in the hub receives shared media, including files assigned to restricted nodes.
+
+Members can use **Preview hub file** from the node’s background or sound menu. To replace it, choose a file in that menu and select **Use on this device**. Closing the preview keeps the current choice. A personal file stays available under **Custom file** when you switch to **Off** or follow the hub again. **Remove my file** clears that saved copy.
+
+In the options beside a node, open **Node background** or **Node sound theme** to choose a personal preset, select **Off**, or return to **Follow hub setting**. The choices stay on this device. **Default** sound uses your current interface’s event sounds. Chimes respect your global sound switches and node chime volume. **Stronger contrast** hides the decorative backgrounds.
+
+For a headless host, the corresponding line in `host-settings.txt` is `node_theme=2,tidepool,workshop` for node 2, a Tidepool background, and Workshop chimes. Use `default`, `off`, `tidepool`, `observatory`, or `workshop` in either position.
+
 ### Who may add and change nodes
 
 The host decides, in Settings → Host → **Nodes**:

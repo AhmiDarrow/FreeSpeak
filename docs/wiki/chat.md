@@ -10,6 +10,8 @@ Every hub has text nodes. Each message is encrypted on your device before it is 
 
 Press **Shift + Enter** to start a new line without sending.
 
+If you usually write several paragraphs, turn on **Settings → Chat → Enter starts a new line**. Enter then adds a line to your draft. Press **Ctrl + Enter** (**Command + Enter** on macOS) or click **Send** when you're ready. The same keys work when replying or editing. This preference is saved on your device for every hub.
+
 ## Format your messages
 
 You can style text with simple marks. Type this:
@@ -32,6 +34,18 @@ What each one does:
 - Two bars on each side make a **spoiler**. It stays hidden until someone clicks it. Click again to hide it.
 
 To turn formatting off, go to Settings → Chat and switch off **Format messages**. It is on by default.
+
+## Pin your regular text nodes
+
+Choose **Pin this text node** from the node's sidebar options. In an open chat you can also find it under **Chat panel options → Text nodes**. Pinned nodes appear first in the text-node list and in **Go to text node**, where each has a **Pinned** label. The hub's order is kept within each group.
+
+Use **Alt + Shift + Down** or **Next pinned text node** to cycle through your pins. To remove one, open it and choose **Unpin this text node**. Pins are saved in this hub's encrypted workspace on your device.
+
+## Give docked chat more space
+
+Open **Chat panel options** and choose **Move panel left** or **Move panel right**. Under **Settings → Appearance → Panel layout**, adjust **Docked chat width** for wide windows or **Stacked chat height** for narrow ones. For example, you can keep chat slim beside a screen share on a monitor and give it half the window on a phone.
+
+FreeSpeak remembers both sizes on this device. The defaults are 300 pixels wide and 34% of the available height. When chat and screen sharing share a dock, they use the same column. With panels on opposite sides, FreeSpeak limits their size to keep the hub visible.
 
 ## History
 

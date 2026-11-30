@@ -229,6 +229,114 @@ fn reading_state_and_retained_history_survive_a_fresh_model() {
     assert_eq!(run.session(|s| s.unread.get(&room).copied()), None);
 }
 
+#[test]
+fn multiline_writing_keeps_enter_in_the_draft_until_the_send_shortcut() {
+    use remedy_ui::input::{Key, KeyEvent, Modifiers};
+    use freespeak_ui::model::ChatLine;
+    let mut run = start("traditional", "1280x800");
+    let room = run.session(|s| s.current_text_room);
+    freespeak_ui::stage::open_text(&run.fs, room);
+    run.settle(3);
+    let field = run.app.find(Role::MultilineTextInput, "Message").unwrap();
+    field.focus();
+    run.app.type_text("First paragraph");
+    run.fs.act(|m| m.change_settings(|s| s.enter_newline = true));
+    run.settle(2);
+    let enter = |run: &mut Run, modifiers| run.app.key(KeyEvent::press(Key::Enter).with_modifiers(modifiers));
+    enter(&mut run, Modifiers::NONE);
+    run.app.type_text("Second paragraph");
+    let message = "First paragraph\nSecond paragraph";
+    assert_eq!(run.session(|s| s.draft.clone()), message);
+    let primary = Modifiers::primary(run.app.ui().unwrap().platform());
+    let mut composing = KeyEvent::press(Key::Enter).with_modifiers(primary);
+    composing.composing = true;
+    run.app.key(composing);
+    let mut repeat = KeyEvent::press(Key::Enter).with_modifiers(primary);
+    repeat.repeat = true;
+    run.app.key(repeat);
+    assert_eq!(run.session(|s| s.draft.clone()), message);
+    enter(&mut run, primary);
+    run.settle(5);
+    assert!(run.session(|s| s.draft.is_empty()));
+    assert_eq!(run.session(|s| s.messages.iter().filter(|e| matches!(&e.line, ChatLine::Text(m) if m.text == message)).count()), 1);
+    run.fs.act(|m| m.change_settings(|s| s.enter_newline = false));
+    run.settle(2);
+    run.app.type_text("Default");
+    enter(&mut run, Modifiers::SHIFT);
+    run.app.type_text("again");
+    assert_eq!(run.session(|s| s.draft.clone()), "Default\nagain");
+    enter(&mut run, Modifiers::NONE);
+    run.settle(3);
+    assert!(run.session(|s| s.draft.is_empty()));
+}
+
+#[test]
+fn text_node_pins_survive_reopening_and_cycle_in_hub_order() {
+    use remedy_ui::input::{Key, KeyEvent, Modifiers};
+    let mut run = start("traditional", "1280x800");
+    populate(&mut run);
+    let hub = run.session(|s| s.roster_id.unwrap());
+    let lounge = run.room_id("Lounge").unwrap();
+    let other = run.room_id("Off-topic").unwrap();
+    let action = |run: &mut Run, name: &str| {
+        assert!(run.app.press(Role::Button, "Chat panel options"));
+        assert!(run.app.press(Role::MenuItem, "Text nodes"));
+        assert!(run.app.press(Role::MenuItem, name));
+        run.settle(3);
+    };
+    let first = |run: &Run| run.fs.with(|m| freespeak_ui::views::session::side_view(m).unwrap().text[0].room.id);
+    assert!(run.app.press(Role::Button, "Options for text node Off-topic"));
+    assert!(run.app.press(Role::MenuItem, "Pin this text node"));
+    run.settle(3);
+    assert_eq!(first(&run), other);
+    freespeak_ui::stage::open_text(&run.fs, lounge);
+    run.settle(3);
+    action(&mut run, "Pin this text node");
+    assert_eq!(first(&run), lounge);
+    run.fs.act(|m| { m.leave_session(); m.open_space(hub); });
+    run.settle(10);
+    assert_eq!(first(&run), lounge);
+    assert!(run.app.press(Role::Button, "Chat panel options"));
+    assert!(run.app.press(Role::MenuItem, "Text nodes"));
+    assert!(run.app.press(Role::MenuItem, "Go to text node"));
+    let choices: Vec<_> = run.names().into_iter().filter_map(|(role, name)| (role == Role::MenuItem).then_some(name)).collect();
+    let lounge_choice = choices.iter().find(|name| name.starts_with("Lounge · Pinned")).unwrap_or_else(|| panic!("{choices:?}"));
+    assert!(run.app.press(Role::MenuItem, lounge_choice));
+    run.settle(3);
+    for expected in [other, lounge] {
+        let mut key = KeyEvent::press(Key::ArrowDown);
+        key.modifiers = Modifiers { alt: true, shift: true, ..Modifiers::NONE };
+        run.app.key(key);
+        run.settle(3);
+        assert_eq!(run.session(|s| s.current_text_room), expected);
+    }
+    action(&mut run, "Unpin this text node");
+    assert_eq!(first(&run), other);
+}
+
+#[test]
+fn docked_chat_resizes_the_transcript_on_wide_and_narrow_windows() {
+    use freespeak_core::settings::PanelDock;
+    std::env::set_var("FREESPEAK_CI_QUIET", "1");
+    for (size, wide) in [("1280x800", true), ("420x800", false)] {
+        let mut run = start("traditional", size);
+        populate(&mut run);
+        run.fs.act(|m| m.change_settings(|s| s.chat_panel.dock = PanelDock::Right));
+        run.settle(4);
+        let bounds = |run: &Run| run.app.find(Role::List, "Messages").unwrap().bounds().unwrap();
+        let before = bounds(&run);
+        run.fs.act(|m| m.change_settings(|s| { s.chat_dock_width = 480; s.chat_stack_percent = 55; }));
+        run.settle(4);
+        let after = bounds(&run);
+        if wide {
+            assert!((after.width() - before.width() - 180.0).abs() < 2.0, "{before:?} -> {after:?}");
+        } else {
+            assert!(after.height() > before.height() + 80.0, "{before:?} -> {after:?}");
+            assert!((after.width() - before.width()).abs() < 2.0);
+        }
+    }
+}
+
 fn chat_and_sharing_panel_placement() {
     use freespeak_core::settings::{PanelDock, Settings};
     let mut run = start("traditional", "1280x800");

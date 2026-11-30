@@ -226,6 +226,49 @@ fn stack_fraction(side: PanelDock, full_chat: bool, share: PanelPlacement) -> f3
     }
 }
 
+#[cfg(test)]
+#[test]
+fn chat_size_accounts_for_shared_and_opposite_docks() {
+    let left = PanelPlacement { dock: PanelDock::Left, floating: false };
+    let right = PanelPlacement { dock: PanelDock::Right, floating: false };
+    assert_eq!(dock_sizes(980.0, left, right, (640, 60)), [360.0, 300.0]);
+    assert_eq!(dock_sizes(980.0, left, left, (640, 60)), [640.0, 0.0]);
+    let [share, chat] = dock_sizes(420.0, right, left, (640, 60));
+    assert!((chat + share - 0.75).abs() < 0.001);
+    assert_eq!(dock_sizes(420.0, right, right, (640, 60)), [0.0, 0.6]);
+}
+
+/// Width in layout pixels, or a fraction of window height when the docks stack.
+fn dock_sizes(width: f32, chat: PanelPlacement, share: PanelPlacement, preferred: (u16, u8)) -> [f32; 2] {
+    let narrow = width < STACK_WIDTH;
+    let docked = |p: PanelPlacement| p.dock != PanelDock::Theme
+        && !(p.floating && crate::views::session::can_detach_nodes());
+    let share_size = if narrow { 0.34 } else { DOCK_WIDTH };
+    let opposite = if docked(share) && share.dock != chat.dock { share_size } else { 0.0 };
+    // Leave the theme at least 320 layout pixels, or a quarter of the stacked window.
+    let chat_size = if narrow { (f32::from(preferred.1) / 100.0).min(0.75 - opposite) }
+        else { f32::from(preferred.0).min(width - 320.0 - opposite) };
+    [PanelDock::Left, PanelDock::Right].map(|side| {
+        if docked(chat) && chat.dock == side { chat_size }
+        else if docked(share) && share.dock == side { share_size }
+        else { 0.0 }
+    })
+}
+
+fn workspace_sizes(fs: &Fs) -> Memo<[f32; 2]> {
+    let chat = Panel::Chat.watch_workspace(fs);
+    let share = Panel::Share.watch_workspace(fs);
+    let f = fs.clone();
+    let full = watch_full_chat(fs);
+    Memo::new(move || {
+        f.revs.settings.get();
+        let preferred = f.with(|m| (m.settings.chat_dock_width, m.settings.chat_stack_percent));
+        let mut sizes = dock_sizes(f.width.get(), chat.get(), share.get(), preferred);
+        if f.width.get() < STACK_WIDTH && full.get() && is_docked(chat.get(), PanelDock::Right) { sizes[1] = stack_fraction(PanelDock::Right, true, share.get()); }
+        sizes
+    })
+}
+
 /// The theme's responsive layout uses the area left beside the panels.
 pub(crate) fn stage_space(fs: &Fs) -> Fs {
     let mut stage = fs.clone();
@@ -233,33 +276,20 @@ pub(crate) fn stage_space(fs: &Fs) -> Fs {
     stage.height = remedy_ui::reactive::Signal::new(760.0);
     let (w, h) = (stage.width, stage.height);
     let f = fs.clone();
-    let places = (Panel::Chat.watch_workspace(fs), Panel::Share.watch_workspace(fs));
-    let full_chat = watch_full_chat(fs);
+    let sizes = workspace_sizes(fs);
     let _ = remedy_ui::reactive::Effect::new(move || {
         let (width, height) = (f.width.get(), f.height.get());
-        let (chat, share) = (places.0.get(), places.1.get());
-        let sides = [PanelDock::Left, PanelDock::Right].into_iter()
-            .filter(|&side| is_docked(chat, side) || is_docked(share, side));
+        let used = sizes.get().iter().sum::<f32>();
         let narrow = width < STACK_WIDTH;
-        if narrow {
-            let full = full_chat.get();
-            let stacked: f32 = sides.map(|side| stack_fraction(side, full, share)).sum();
-            w.set_if_changed(width);
-            h.set_if_changed(height * (1.0 - stacked));
-        } else {
-            w.set_if_changed((width - sides.count() as f32 * DOCK_WIDTH).max(320.0));
-            h.set_if_changed(height);
-        }
+        w.set_if_changed(if narrow { width } else { width - used });
+        h.set_if_changed(if narrow { height * (1.0 - used) } else { height });
     });
     stage
 }
 
 /// Put the moved panels outside the stage, so custom themes keep their own layout.
 pub(crate) fn workspace(ui: &Ui, fs: &Fs, win: &Window, stage: El) -> El {
-    let places = (Panel::Chat.watch_workspace(fs), Panel::Share.watch_workspace(fs));
-    let any_docked = Memo::new(move || [places.0.get(), places.1.get()].into_iter()
-        .any(|p| p.dock != PanelDock::Theme && !(p.floating && crate::views::session::can_detach_nodes())));
-    let full_chat = watch_full_chat(fs);
+    let sizes = workspace_sizes(fs);
     let column = |dock| {
         let one = |panel: Panel| {
             let p = panel.watch_workspace(fs);
@@ -270,17 +300,15 @@ pub(crate) fn workspace(ui: &Ui, fs: &Fs, win: &Window, stage: El) -> El {
             }, move || content(&u, &f, &window, panel)).el().grow(1.0)
                 .layout(|l| l.min_height = Length::Px(0.0))
         };
-        let (chat, share) = (Panel::Chat.watch_workspace(fs), Panel::Share.watch_workspace(fs));
         let col = w::column(ui).child(one(Panel::Share)).child(one(Panel::Chat));
         let small = fs.width;
         let copy = col.clone();
         col.bind(move || {
             let narrow = small.get() < STACK_WIDTH;
-            let share = share.get();
-            let fraction = stack_fraction(dock, full_chat.get(), share);
-            let _ = copy.clone().hidden(!is_docked(chat.get(), dock) && !is_docked(share, dock)).layout(|l| {
-                l.width = if narrow { Length::Percent(1.0) } else { Length::Px(DOCK_WIDTH) };
-                l.height = if narrow { Length::Percent(fraction) } else { Length::Auto };
+            let size = sizes.get()[usize::from(dock == PanelDock::Right)];
+            let _ = copy.clone().hidden(size == 0.0).layout(|l| {
+                l.width = if narrow { Length::Percent(1.0) } else { Length::Px(size) };
+                l.height = if narrow { Length::Percent(size) } else { Length::Auto };
                 l.min_height = Length::Px(0.0);
                 l.shrink = 0.0;
             });
@@ -294,7 +322,7 @@ pub(crate) fn workspace(ui: &Ui, fs: &Fs, win: &Window, stage: El) -> El {
     let (copy, width, settings) = (row.clone(), fs.width, fs.revs.settings);
     row.bind(move || {
         settings.get();
-        let narrow = width.get() < STACK_WIDTH && any_docked.get();
+        let narrow = width.get() < STACK_WIDTH && sizes.get() != [0.0; 2];
         let _ = copy.clone().layout(|l| {
             l.axis = if narrow { Axis::Column } else { Axis::Row };
             l.reverse = !narrow && crate::lang::is_rtl();

@@ -219,6 +219,313 @@ fn host_window(dir: &Path) -> (Fs, TestApp) {
     (fs, app)
 }
 
+#[test]
+fn shared_node_colours_and_local_chimes_survive_reopening() {
+    use freespeak_ui::fs::Overlay;
+    let (htmp, mtmp) = (Temp::new("colour-host"), Temp::new("colour-member"));
+    let (host, mut editor) = host_window(&htmp.0);
+    let hub = host.with(|m| m.session_ref().unwrap().roster_id.unwrap());
+    host.overlay.set(Overlay::HubSettings(hub));
+    editor.frames(3);
+    assert!(editor.press(Role::Tab, "Appearance"));
+    editor.frames(3);
+    assert!(editor.press(Role::Button, "Node colours"));
+    editor.frames(2);
+    assert!(editor.press(Role::ComboBox, "General · Voice"), "{:?}", names(&editor));
+    editor.frames(2);
+    assert!(editor.press(Role::Option, "Forest"));
+    editor.frames(3);
+    let member = model(&mtmp.0);
+    member.act(|m| { m.home_draft = invite(&host); m.start_join(); });
+    let mut app = window(&member);
+    until(&mut app, "host colour on the joining device", |a| has(a, "Options for voice node General") && member.with(|m|
+        m.session_ref().and_then(|s| s.space_policy.as_ref()).and_then(|hs| hs.node_colours.get(&2)).copied() == Some(0x389664)
+    ));
+    let open = |app: &mut TestApp, node, submenu| {
+        assert!(app.press(Role::Button, node), "{:?}", names(app));
+        app.frames(2);
+        assert!(app.press(Role::MenuItem, submenu), "{:?}", names(app));
+        app.frames(2);
+    };
+    open(&mut app, "Options for voice node General", "Colour on this device");
+    assert!(app.press(Role::MenuItemRadio, "Plum"));
+    app.frames(3);
+    open(&mut app, "Options for text node General", "Node chime volume");
+    assert!(app.press(Role::MenuItemRadio, "0%"));
+    app.frames(3);
+    let id = member.with(|m| m.session_ref().unwrap().roster_id.unwrap());
+    member.act(|m| { m.leave_session(); m.open_space(id); });
+    until(&mut app, "reopened hub", |a| has(a, "Options for voice node General"));
+    open(&mut app, "Options for voice node General", "Colour on this device");
+    assert_eq!(app.node(Role::MenuItemRadio, "Plum").unwrap().checked, Some(true));
+    assert!(app.press(Role::MenuItemRadio, "Use hub colour"));
+    app.frames(3);
+    open(&mut app, "Options for text node General", "Node chime volume");
+    assert_eq!(app.node(Role::MenuItemRadio, "0%").unwrap().checked, Some(true));
+    assert!(app.press(Role::MenuItemRadio, "100%"));
+    app.frames(3);
+    open(&mut app, "Options for voice node General", "Node chime volume");
+    assert_eq!(app.node(Role::MenuItemRadio, "100%").unwrap().checked, Some(true));
+    assert!(member.with(|m| !m.in_voice()));
+}
+
+fn sample_node_pixels(member: &Fs, app: &mut TestApp, role: Role, name: &str) -> Vec<u8> {
+    let bounds = app.find(role, name).unwrap().bounds().unwrap();
+    let captured = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let result = captured.clone();
+    member.app().unwrap().windows()[0].snapshot(move |im| *result.borrow_mut() = im);
+    app.frames(1);
+    let image = captured.borrow_mut().take().unwrap();
+    let x = (bounds.min.x + bounds.width() * 0.26) as usize;
+    let y = (bounds.min.y + bounds.height() * 0.5) as usize;
+    let width = image.width as usize;
+    (y..y + 12).flat_map(|row| image.pixels[(row * width + x) * 4..(row * width + x + 16) * 4].iter().copied()).collect::<Vec<_>>()
+}
+
+#[test]
+fn node_backgrounds_and_sounds_can_be_overridden_independently() {
+    use freespeak_ui::fs::Overlay;
+    use freespeak_core::host_settings::{NodeTheme, NodeThemes};
+    let (htmp, mtmp) = (Temp::new("themes-host"), Temp::new("themes-member"));
+    let (host, mut editor) = host_window(&htmp.0);
+    let hub = host.with(|m| m.session_ref().unwrap().roster_id.unwrap());
+    host.overlay.set(Overlay::HubSettings(hub));
+    editor.frames(3);
+    assert!(editor.press(Role::Tab, "Appearance"));
+    editor.frames(3);
+    assert!(editor.press(Role::Button, "Node backgrounds and sounds"));
+    for (control, preset) in [
+        ("General · Text · Node background", "Tidepool"),
+        ("General · Text · Node sound theme", "Workshop"),
+        ("General · Voice · Node background", "Workshop"),
+        ("General · Voice · Node sound theme", "Observatory"),
+    ] {
+        editor.frames(3);
+        assert!(editor.press(Role::ComboBox, control), "{:?}", names(&editor));
+        editor.frames(2);
+        assert!(editor.press(Role::Option, preset));
+    }
+    let member = model(&mtmp.0);
+    member.act(|m| { m.home_draft = invite(&host); m.start_join(); });
+    let mut app = window(&member);
+    until(&mut app, "node themes from the host", |a| has(a, "Options for text node General") && member.with(|m| {
+        m.session_ref().and_then(|s| s.space_policy.as_ref()).is_some_and(|hs|
+            hs.node_themes.get(&1) == Some(&NodeThemes { background: NodeTheme::Tidepool, sound: NodeTheme::Workshop }) &&
+            hs.node_themes.get(&2) == Some(&NodeThemes { background: NodeTheme::Workshop, sound: NodeTheme::Observatory }))
+    }));
+    let menu = |app: &mut TestApp, setting: &str| {
+        assert!(app.press(Role::Button, "Options for text node General"));
+        app.frames(2);
+        assert!(app.press(Role::MenuItem, setting));
+        app.frames(2);
+    };
+    let choose = |app: &mut TestApp, setting: &str, preset: &str| {
+        menu(app, setting);
+        assert!(app.press(Role::MenuItemRadio, preset));
+        app.frames(4);
+    };
+    freespeak_ui::stage::open_text(&member, 1);
+    until(&mut app, "open text node", |a| a.find(Role::List, "Messages").is_some());
+    let sample = |app: &mut TestApp, role, name: &str| sample_node_pixels(&member, app, role, name);
+    let background_pixels = |app: &mut TestApp| sample(app, Role::List, "Messages");
+    let tidepool = background_pixels(&mut app);
+    choose(&mut app, "Node sound theme", "Off");
+    assert_eq!(background_pixels(&mut app), tidepool);
+    freespeak_ui::stage::join_voice(&member, 2);
+    until(&mut app, "voice ring with the host background", |a| a.find(Role::Group, "The ring").is_some());
+    let workshop = sample(&mut app, Role::Group, "The ring");
+    assert!(app.press(Role::Button, "Options for voice node General"));
+    app.frames(2);
+    assert!(app.press(Role::MenuItem, "Node background"));
+    app.frames(2);
+    assert!(app.press(Role::MenuItemRadio, "Off"));
+    app.frames(4);
+    assert_ne!(sample(&mut app, Role::Group, "The ring"), workshop);
+    freespeak_ui::stage::join_voice(&member, 0);
+    until(&mut app, "text node after leaving voice", |a| a.find(Role::Group, "The ring").is_none());
+    choose(&mut app, "Node background", "Observatory");
+    let stars = background_pixels(&mut app);
+    assert_ne!(stars, tidepool, "the text node renders its selected background");
+    choose(&mut app, "Node background", "Off");
+    assert_ne!(background_pixels(&mut app), stars);
+    let id = member.with(|m| m.session_ref().unwrap().roster_id.unwrap());
+    member.act(|m| { m.leave_session(); m.open_space(id); });
+    until(&mut app, "saved text node", |a| a.find(Role::List, "Messages").is_some() && has(a, "Options for text node General"));
+    for setting in ["Node background", "Node sound theme"] {
+        menu(&mut app, setting);
+        assert_eq!(app.node(Role::MenuItemRadio, "Off").unwrap().checked, Some(true));
+        assert!(app.press(Role::MenuItemRadio, "Follow hub setting"));
+        app.frames(4);
+    }
+    assert_eq!(background_pixels(&mut app), tidepool);
+}
+
+#[test]
+fn members_preview_shared_node_media_and_apply_personal_files() {
+    use freespeak_ui::fs::Overlay;
+    let (htmp, mtmp) = (Temp::new("media-host"), Temp::new("media-member"));
+    let (host, mut editor) = host_window(&htmp.0);
+    let hub = host.with(|m| m.session_ref().unwrap().roster_id.unwrap());
+    host.overlay.set(Overlay::HubSettings(hub));
+    editor.frames(3);
+    assert!(editor.press(Role::Tab, "Appearance"));
+    editor.frames(3);
+    assert!(editor.press(Role::Button, "Node backgrounds and sounds"));
+    editor.frames(3);
+
+    let pic = htmp.0.join("background.png");
+    image::RgbImage::from_pixel(48, 32, image::Rgb([64, 110, 200])).save(&pic).unwrap();
+    let wav = htmp.0.join("chime.wav");
+    let mut wave = b"RIFF".to_vec();
+    wave.extend_from_slice(&40u32.to_le_bytes());
+    wave.extend_from_slice(b"WAVEfmt ");
+    wave.extend_from_slice(&16u32.to_le_bytes());
+    wave.extend_from_slice(&[1, 0, 1, 0]);
+    wave.extend_from_slice(&8000u32.to_le_bytes());
+    wave.extend_from_slice(&8000u32.to_le_bytes());
+    wave.extend_from_slice(&[1, 0, 8, 0]);
+    wave.extend_from_slice(b"data");
+    wave.extend_from_slice(&4u32.to_le_bytes());
+    wave.extend_from_slice(&[0, 127, 255, 127]);
+    std::fs::write(&wav, wave).unwrap();
+
+    for (label, path) in [("Choose background image", &pic), ("Choose WAV chime", &wav)] {
+        editor.host().answer_dialog(vec![path.clone()]);
+        assert!(editor.press(Role::Button, label));
+        until(&mut editor, "preview before sharing", |a| has(a, "Share with everyone in this hub"));
+        assert!(editor.press(Role::Button, "Share with everyone in this hub"));
+        editor.frames(4);
+    }
+    let shared = host.with(|m| m.host_settings.node_media.clone());
+    assert_eq!(shared.len(), 2);
+    let member = model(&mtmp.0);
+    member.act(|m| { m.home_draft = invite(&host); m.start_join(); });
+    let mut app = window(&member);
+    until(&mut app, "shared files", |a| has(a, "Options for text node General") && member.with(|m|
+        m.session_ref().and_then(|s| s.space_policy.as_ref()).is_some_and(|h| h.node_media == shared)));
+    let menu = |a: &mut TestApp, setting: &str| {
+        assert!(a.press(Role::Button, "Options for text node General"));
+        a.frames(2);
+        assert!(a.press(Role::MenuItem, setting));
+        a.frames(2);
+    };
+    freespeak_ui::stage::open_text(&member, 1);
+    until(&mut app, "open text node", |a| a.find(Role::List, "Messages").is_some());
+    let pixels = |app: &mut TestApp| sample_node_pixels(&member, app, Role::List, "Messages");
+    let shared_pixels = pixels(&mut app);
+    image::RgbImage::from_pixel(48, 32, image::Rgb([255, 32, 0])).save(&pic).unwrap();
+    for (setting, label, path) in [("Node background", "Choose background image", pic), ("Node sound theme", "Choose WAV chime", wav)] {
+        menu(&mut app, setting);
+        assert!(app.press(Role::MenuItem, "Preview hub file"));
+        app.frames(3);
+        assert!(app.press(Role::Button, "Close"));
+        app.frames(3);
+        menu(&mut app, setting);
+        app.host().answer_dialog(vec![path.clone()]);
+        assert!(app.press(Role::MenuItem, label));
+        until(&mut app, "personal preview to dismiss", |a| has(a, "Use on this device"));
+        assert!(app.press(Role::Button, "Close"));
+        app.frames(3);
+        menu(&mut app, setting);
+        assert!(app.find(Role::MenuItem, "Preview my file").is_none());
+        app.host().answer_dialog(vec![path.clone()]);
+        assert!(app.press(Role::MenuItem, label));
+        until(&mut app, "personal preview", |a| has(a, "Use on this device"));
+        assert!(app.press(Role::Button, "Use on this device"));
+        app.frames(4);
+        std::fs::remove_file(path).unwrap();
+        if setting == "Node background" {
+            let personal_pixels = pixels(&mut app);
+            assert_ne!(personal_pixels, shared_pixels);
+            let hub = member.with(|m| m.session_ref().unwrap().roster_id.unwrap());
+            member.act(|m| { m.leave_session(); m.open_space(hub); });
+            until(&mut app, "personal background after reopening", |a|
+                a.find(Role::List, "Messages").is_some() && has(a, "Options for text node General"));
+            assert_eq!(pixels(&mut app), personal_pixels);
+        }
+        menu(&mut app, setting);
+        assert!(app.find(Role::MenuItem, "Preview my file").is_some());
+        assert_eq!(app.node(Role::MenuItemRadio, "Custom file").unwrap().checked, Some(true));
+        assert!(app.press(Role::MenuItemRadio, "Off"));
+        app.frames(3);
+        menu(&mut app, setting);
+        assert_eq!(app.node(Role::MenuItemRadio, "Off").unwrap().checked, Some(true));
+        assert!(app.press(Role::MenuItemRadio, "Custom file"));
+        app.frames(3);
+        menu(&mut app, setting);
+        assert!(app.press(Role::MenuItem, "Remove my file"));
+        app.frames(3);
+        menu(&mut app, setting);
+        assert_eq!(app.node(Role::MenuItemRadio, "Follow hub setting").unwrap().checked, Some(true));
+        assert!(app.find(Role::MenuItem, "Preview my file").is_none());
+        assert!(app.press(Role::MenuItemRadio, "Follow hub setting"));
+        app.frames(3);
+    }
+    assert_eq!(pixels(&mut app), shared_pixels);
+    assert_eq!(host.with(|m| m.host_settings.node_media.clone()), shared);
+    assert!(editor.press(Role::ComboBox, "General · Text · Node sound theme"));
+    editor.frames(2);
+    assert!(editor.press(Role::Option, "Off"));
+    until(&mut app, "host removed only the shared chime", |_| member.with(|m|
+        m.session_ref().and_then(|s| s.space_policy.as_ref()).is_some_and(|h|
+            h.node_media.len() == 1 && h.node_media.contains_key(&(1, true)))));
+
+}
+
+#[test]
+fn hosts_order_home_pages_and_members_choose_their_own_landing_page() {
+    use freespeak_ui::home;
+    let (htmp, mtmp) = (Temp::new("landing-host"), Temp::new("landing-member"));
+    let (host, mut editor) = host_window(&htmp.0);
+    host.with(|m| {
+        let Live::Host(h) = &m.session_ref().unwrap().live else { unreachable!() };
+        let mut layout = h.home().unwrap();
+        layout.pages.push(Page {
+            id: 200, title: "Events".into(), icon: String::new(), visible_to: vec![], sections: vec![Section::new(201)],
+        });
+        h.replace_home(layout).unwrap();
+    });
+    until(&mut editor, "Events tab", |a| a.node(Role::Tab, "Events").is_some());
+    assert!(editor.press(Role::Tab, "Events"));
+    assert!(editor.press(Role::Button, "Edit Home"));
+    editor.frames(3);
+    assert!(editor.press(Role::Button, "Move page"));
+    editor.frames(2);
+    assert!(editor.press(Role::MenuItem, "Make hub’s starting page"));
+    until(&mut editor, "the hub's new page order", |_| host.with(|m| {
+        home::read(m, |_, h| h.home.as_ref().unwrap().pages[0].id == 200).unwrap_or(false)
+    }));
+
+    let member = model(&mtmp.0);
+    member.act(|m| { m.home_draft = invite(&host); m.start_join(); });
+    let mut app = window(&member);
+    let page = || member.with(|m| home::read(m, |_, h| h.page));
+    until(&mut app, "the hub's Events landing page", |a| page() == Some(200) && has(a, "Start here on this device"));
+    assert!(app.press(Role::Tab, "Home"));
+    until(&mut app, "the original Home page", |_| page() == Some(1));
+    assert!(app.press(Role::Button, "Start here on this device"));
+    until(&mut app, "the saved preference", |a| has(a, "Use hub’s starting page"));
+    let hub = member.with(|m| m.session_ref().unwrap().roster_id.unwrap());
+    member.act(|m| { m.leave_session(); m.open_space(hub); });
+    until(&mut app, "personal page after rejoining", |a| page() == Some(1) && has(a, "Use hub’s starting page"));
+    assert!(app.press(Role::Button, "Use hub’s starting page"));
+    freespeak_ui::stage::open_text(&member, 1);
+    member.act(|m| home::set_shown(m.session_ref().unwrap(), true));
+    until(&mut app, "the hub's default again", |_| page() == Some(200));
+    assert!(app.press(Role::Button, "Start here on this device"));
+    host.with(|m| {
+        let Live::Host(h) = &m.session_ref().unwrap().live else { unreachable!() };
+        let mut layout = h.home().unwrap();
+        layout.pages[0].visible_to = vec![freespeak_core::roles::ROLE_OWNER];
+        h.replace_home(layout).unwrap();
+    });
+    until(&mut app, "the first page visible to the member", |a| {
+        page() == Some(1) && a.node(Role::Tab, "Events").is_none()
+    });
+    assert!(app.press(Role::Button, "Use hub’s starting page"));
+    until(&mut app, "the single-page Home", |a| !has(a, "Use hub’s starting page") && !has(a, "Start here on this device"));
+}
+
 fn banner_place(fs: &Fs) -> Place {
     fs.with(|m| {
         let Screen::Session(s) = &m.screen else { unreachable!() };
