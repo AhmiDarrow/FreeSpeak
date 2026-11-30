@@ -318,7 +318,8 @@ pub fn session_screen(ui: &Ui, workspace: &Fs, win: &Window) -> El {
             let _ = holder.clone().child(el.grow(1.0));
         });
     });
-    crate::panels::workspace(ui, workspace, win, body)
+    let panels = crate::panels::workspace(ui, workspace, win, body);
+    crate::nook::roaming::workspace(ui, workspace, panels)
 }
 
 /// Ctrl+Shift+T: back to Traditional. Under a Required space theme only a theme that

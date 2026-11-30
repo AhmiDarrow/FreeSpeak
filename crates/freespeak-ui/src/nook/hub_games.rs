@@ -1,0 +1,675 @@
+//! Turn-based hub games. A round advances only when its player presses a control.
+mod diagram;
+mod strategy;
+
+use super::{games, interaction::Visitor, resident, Fs};
+use remedy_ui::{
+    core::Insets,
+    layout::Length,
+    reactive::{untrack, Signal},
+    widgets as w, El, Ui,
+};
+use std::{cell::RefCell, rc::Rc};
+
+pub(super) fn title(id: &str) -> &'static str {
+    resident(id).map_or("Fetch the ribbon", |r| r.game)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Board {
+    Echo {
+        phrase: [usize; 3],
+        beat: usize,
+        covered: bool,
+    },
+    Parcel {
+        lane: i8,
+        gate: usize,
+    },
+    Wick {
+        low: i8,
+        high: i8,
+        buoy: i8,
+    },
+    Smudge {
+        at: usize,
+        lines: u8,
+    },
+    Fader {
+        bass: u8,
+        hat: u8,
+    },
+    Bonus {
+        points: u8,
+        combo: bool,
+    },
+    Stub {
+        station: usize,
+        stamped: bool,
+    },
+    Dewey {
+        leaf: u8,
+        jar: u8,
+    },
+    Lyra {
+        star: usize,
+        lit: u8,
+    },
+    Hertz {
+        dial: i8,
+        station: i8,
+    },
+    Cinder {
+        toast: [u8; 2],
+        side: usize,
+    },
+    Riffle {
+        ripple: u8,
+        power: u8,
+    },
+    Purl {
+        room: usize,
+        key: bool,
+    },
+    Fetch {
+        distance: u8,
+    },
+}
+
+const GATES: [(i8, i8); 3] = [(1, 2), (-1, 1), (0, 0)];
+const STOPS: [&str; 4] = ["Depot", "Museum", "Market", "Terminus"];
+const STARS: [&str; 5] = ["Den", "Tail", "Wing", "Crown", "Moon"];
+const PADS: [&str; 3] = ["Tap", "Clap", "Knock"];
+
+impl Board {
+    fn new(id: &str, seed: u32) -> Self {
+        use Board::*;
+        match id {
+            "echo" => Echo {
+                phrase: [
+                    seed as usize % 3,
+                    (seed as usize / 3 + 1) % 3,
+                    (seed as usize / 7 + 2) % 3,
+                ],
+                beat: 0,
+                covered: false,
+            },
+            "parcel" => Parcel { lane: 1, gate: 0 },
+            "wick" => Wick {
+                low: 1,
+                high: 9,
+                buoy: 1 + (seed % 9) as i8,
+            },
+            "smudge" => Smudge { at: 0, lines: 0 },
+            "fader" => Fader { bass: 0, hat: 0 },
+            "bonus" => Bonus {
+                points: 0,
+                combo: false,
+            },
+            "stub" => Stub {
+                station: 0,
+                stamped: false,
+            },
+            "dewey" => Dewey { leaf: 0, jar: 0 },
+            "lyra" => Lyra { star: 0, lit: 1 },
+            "hertz" => Hertz {
+                dial: 0,
+                station: 3 + (seed % 6) as i8,
+            },
+            "cinder" => Cinder {
+                toast: [0, 0],
+                side: 0,
+            },
+            "riffle" => Riffle {
+                ripple: 0,
+                power: 4,
+            },
+            "purl" => Purl {
+                room: 0,
+                key: false,
+            },
+            _ => Fetch { distance: 0 },
+        }
+    }
+
+    fn controls(&self) -> &'static [&'static str] {
+        use Board::*;
+        match self {
+            Echo { covered: false, .. } => &["Cover rhythm"],
+            Echo { .. } => &PADS,
+            Parcel { .. } => &["Bank left", "Glide straight", "Bank right"],
+            Wick { .. } => &["Ring near buoy", "Ring middle buoy", "Ring far buoy"],
+            Smudge { .. } => &["Nib A", "Nib B", "Nib C", "Nib D"],
+            Fader { .. } => &["Add kick", "Add hi-hat", "Cut a kick"],
+            Bonus { .. } => &["Left bumper", "Right bumper", "Take the ramp"],
+            Stub { .. } => &["Local train", "Express train", "Stamp ticket"],
+            Dewey { .. } => &["Fill leaf", "Pour into jar", "Empty jar"],
+            Lyra { .. } => &["Hop one star", "Leap two stars"],
+            Hertz { .. } => &["Down one", "Up one", "Scan three", "Lock signal"],
+            Cinder { .. } => &["Warm over coals", "Turn stick", "Serve toast"],
+            Riffle { .. } => &["Short skip", "Long skip", "Skim to recharge"],
+            Purl { .. } => &["Raise shield", "Search chest", "Unlock keep"],
+            Fetch { .. } => &["Roll ribbon", "Toss ribbon", "Catch ribbon"],
+        }
+    }
+
+    fn contact(&self, action: usize) -> remedy_ui::core::Point {
+        use Board::*;
+        let (x, y) = match self {
+            Echo { beat, .. } => (30. + 42. * beat.saturating_sub(1).min(2) as f32, 16.),
+            Parcel { lane, gate } => (12. + 36. * (*gate as f32), 6. + 9. * (*lane as f32)),
+            Wick { low, high, .. } => (
+                6. + 14. * [*low, (low + high) / 2, *high][action.min(2)] as f32,
+                11.,
+            ),
+            Smudge { at, .. } => [(55., 16.), (76., 4.), (89., 24.), (14., 23.)][*at],
+            Fader { bass, hat } => {
+                let (level, y) = if action == 1 {
+                    (*hat, 20.)
+                } else {
+                    (*bass, 9.)
+                };
+                (28. + 42. * level.saturating_sub(1) as f32, y)
+            }
+            Bonus { points, .. } => (10. + 11. * points.saturating_sub(1) as f32, 14.),
+            Stub { station, .. } => (12. + 40. * (*station as f32), 15.),
+            Dewey { .. } => {
+                if action == 0 {
+                    (38., 16.)
+                } else {
+                    (99., 16.)
+                }
+            }
+            Lyra { star, .. } => {
+                [(10., 22.), (39., 9.), (72., 18.), (101., 6.), (132., 17.)][*star]
+            }
+            Hertz { dial, .. } => (10. + 13. * (*dial as f32), 18.),
+            Cinder { side, .. } => (56. + 26. * (*side as f32), 16.),
+            Riffle { ripple, .. } => (10. + 20. * (*ripple as f32), 16.),
+            Purl { room, .. } => (26. + 43. * (*room as f32), 16.),
+            Fetch { distance } => (12. + 28. * (*distance as f32), 16.),
+        };
+        remedy_ui::core::Point::new(x, y)
+    }
+
+    fn status(&self) -> String {
+        use Board::*;
+        match self {
+            Echo { phrase, covered: false, .. } => format!("Remember Echo’s phrase: {}.", phrase.map(|i| PADS[i]).join(" · ")),
+            Echo { beat, .. } => format!("Repeat Echo’s phrase · {beat} of 3 beats."),
+            Parcel { lane, gate } => {
+                let (wind, target) = GATES[*gate];
+                format!("Mailbox {} of 3 · fly from lane {} to {}. Wind {}.", gate+1, lane+1,target+1,match wind {1 => "pushes right", -1 => "pushes left", _ => "is still"})
+            }
+            Wick { low, high, .. } => format!("Find the ferry in the fog. Near bell {low} · middle bell {} · far bell {high}.", (low+high)/2),
+            Smudge { at, lines } => format!("Draw AB, BC, CA and AD once each. Nib at {} · {} of 4 lines.", ["A","B","C","D"][*at], lines.count_ones()),
+            Fader { bass, hat } => format!("Mix 2 kicks and 3 hats. Each kick also opens one hat. Current mix: {bass} kicks · {hat} hats."),
+            Bonus { points, combo } => format!("Bank exactly 11. Bumpers score 2 or 3. The ramp scores 4 after a left bumper. Score {points} · ramp {}.", if *combo {"lit"} else {"dark"}),
+            Stub { station, stamped } => format!("Stamp your ticket at Museum, then reach Terminus. Local travels one stop, express two. Depot → Museum → Market → Terminus → Depot. At {} · ticket {}.", STOPS[*station], if *stamped {"stamped"} else {"blank"}),
+            Dewey { leaf, jar } => format!("Leave exactly 2 drops in the leaf. Leaf {leaf}/5 · jar {jar}/3. Pour until the jar is full."),
+            Lyra { star, lit } => format!("Light all five stars without landing twice. Finish at Moon. At {} · lit: {}.", STARS[*star], (0..5).filter(|i| lit & (1 << i) != 0).map(|i| STARS[i]).collect::<Vec<_>>().join(", ")),
+            Hertz { dial, station } => format!("Tune by ear, then lock. Dial {dial}/9 · {}.", match (dial-station).abs() {0=>"clear music",1=>"a faint melody",2=>"a hint of rhythm",_=>"static"}),
+            Cinder { toast, side } => format!("Toast each side twice, then serve. Side A {} / 2 · side B {} / 2 · {} faces the coals.",toast[0],toast[1],["A","B"][*side]),
+            Riffle { ripple, power } => format!("Reach ripple 6. Skip 1 or 2 for that much power. Recharge on even ripples. Ripple {ripple}/6 · power {power}/4."),
+            Purl { room, key } => format!("{} · {}.", ["A bramble guards the bridge", "A chest stands by the keep", "The keep door is locked"][*room], if *key {"holding the brass key"} else {"button shield ready"}),
+            Fetch { distance } => format!("Land the ribbon three steps away, then catch it. Distance {distance}."),
+        }
+    }
+
+    // Invalid moves leave a playable position and a short clue. Completion is explicit.
+    fn turn(&mut self, action: usize) -> (bool, &'static str) {
+        use Board::*;
+        if action >= self.controls().len() {
+            return (false, "");
+        }
+        let won = match self {
+            Echo {
+                phrase,
+                beat,
+                covered,
+            } => {
+                if !*covered {
+                    *covered = true;
+                    false
+                } else if phrase[*beat] == action {
+                    *beat += 1;
+                    *beat == 3
+                } else {
+                    *beat = 0;
+                    *covered = false;
+                    return (false, "Echo plays the phrase again.");
+                }
+            }
+            Parcel { lane, gate } => {
+                let (wind, target) = GATES[*gate];
+                let landing = (*lane + action as i8 - 1 + wind).clamp(0, 2);
+                if landing != target {
+                    return (false, "Parcel circles for another approach.");
+                }
+                *lane = landing;
+                *gate += 1;
+                *gate == 3
+            }
+            Wick { low, high, buoy } => {
+                let middle = [*low, (*low + *high) / 2, *high][action];
+                if middle < *buoy {
+                    *low = middle + 1;
+                    return (false, "Wick hears the ferry farther out.");
+                }
+                if middle > *buoy {
+                    *high = middle - 1;
+                    return (false, "The ferry answers closer to shore.");
+                }
+                true
+            }
+            Smudge { at, lines } => {
+                let edge = match ((*at).min(action), (*at).max(action)) {
+                    (0, 1) => 1,
+                    (1, 2) => 2,
+                    (0, 2) => 4,
+                    (0, 3) => 8,
+                    _ => 0,
+                };
+                if edge == 0 || *lines & edge != 0 {
+                    return (false, "Follow an unused line.");
+                }
+                *lines |= edge;
+                *at = action;
+                if action == 3 && *lines != 15 {
+                    *at = 0;
+                    *lines = 0;
+                    return (false, "That was the tail! Draw the loop first.");
+                }
+                *lines == 15
+            }
+            Fader { bass, hat } => {
+                match action {
+                    0 => {
+                        *bass = (*bass + 1) % 4;
+                        *hat = (*hat + 1) % 4;
+                    }
+                    1 => *hat = (*hat + 1) % 4,
+                    _ => *bass = (*bass + 3) % 4,
+                }
+                (*bass, *hat) == (2, 3)
+            }
+            Bonus { points, combo } => {
+                if action == 2 && !*combo {
+                    return (false, "Light the ramp with the left bumper.");
+                }
+                *points += [2, 3, 4][action];
+                *combo = action == 0;
+                if *points > 11 {
+                    *points = 0;
+                    *combo = false;
+                    return (false, "Tilt! Bonus feeds you a fresh token.");
+                }
+                *points == 11
+            }
+            Stub { station, stamped } => {
+                if action == 2 {
+                    if *station != 1 {
+                        return (false, "The stamp is at Museum.");
+                    }
+                    *stamped = true;
+                } else {
+                    *station = (*station + action + 1) % 4;
+                }
+                *station == 3 && *stamped
+            }
+            Dewey { leaf, jar } => {
+                match action {
+                    0 => *leaf = 5,
+                    1 => {
+                        let drops = (*leaf).min(3 - *jar);
+                        *leaf -= drops;
+                        *jar += drops;
+                    }
+                    _ => *jar = 0,
+                }
+                *leaf == 2
+            }
+            Lyra { star, lit } => {
+                let next = (*star + action + 1) % 5;
+                if *lit & (1 << next) != 0 || (next == 4 && lit.count_ones() != 4) {
+                    *star = 0;
+                    *lit = 1;
+                    return (false, "Lyra returns to Den. Save Moon for last.");
+                }
+                *star = next;
+                *lit |= 1 << next;
+                *lit == 31
+            }
+            Hertz { dial, station } => {
+                match action {
+                    0 => *dial = (*dial + 9) % 10,
+                    1 => *dial = (*dial + 1) % 10,
+                    2 => *dial = (*dial + 3) % 10,
+                    _ => return (*dial == *station, "Listen for clear music before locking."),
+                }
+                false
+            }
+            Cinder { toast, side } => {
+                match action {
+                    0 => {
+                        toast[*side] += 1;
+                        if toast[*side] > 2 {
+                            *toast = [0, 0];
+                            return (false, "A singed edge! Cinder offers a fresh marshmallow.");
+                        }
+                    }
+                    1 => *side = 1 - *side,
+                    _ => return (*toast == [2, 2], "Both sides need to be golden."),
+                }
+                false
+            }
+            Riffle { ripple, power } => {
+                if action == 2 {
+                    if *ripple % 2 != 0 {
+                        return (false, "The still pools are on even ripples.");
+                    }
+                    *power = 4;
+                } else {
+                    let cost = action as u8 + 1;
+                    if cost > *power || *ripple + cost > 6 {
+                        return (false, "Try a shorter skip or recharge.");
+                    }
+                    *power -= cost;
+                    *ripple += cost;
+                }
+                *ripple == 6
+            }
+            Purl { room, key } => {
+                match (*room, action) {
+                    (0, 0) => *room = 1,
+                    (1, 1) => {
+                        *key = true;
+                        *room = 2;
+                    }
+                    (2, 2) if *key => return (true, ""),
+                    _ => return (false, "Purl points back at the obstacle."),
+                }
+                false
+            }
+            Fetch { distance } => {
+                match action {
+                    0 => *distance = (*distance + 1) % 5,
+                    1 => *distance = (*distance + 2) % 5,
+                    _ => return (*distance == 3, "Aim three steps away."),
+                }
+                false
+            }
+        };
+        (won, "")
+    }
+}
+
+pub(super) fn dock(ui: &Ui, fs: &Fs) -> El {
+    let holder = w::column(ui).fill_width();
+    let (out, ui, fs) = (holder.clone(), ui.clone(), fs.clone());
+    holder.bind(move || {
+        let active = fs.nook.visitor.get().filter(|v| v.game_open.get());
+        untrack(|| {
+            out.clear();
+            if let Some(v) = active {
+                let _ = out.clone().child(game_panel(&ui, &fs, v));
+            }
+        });
+    })
+}
+
+// The displayed position is also the authoritative board. A cancelled reply never lands.
+struct Round {
+    board: Rc<RefCell<Board>>,
+    mind: RefCell<strategy::Player>,
+    visitor: Rc<Visitor>,
+    fs: Fs,
+    diagram: El,
+    busy: Signal<bool>,
+    message: Signal<String>,
+    controls_version: Signal<u8>,
+}
+
+impl Round {
+    fn finish(&self, lead: &str) {
+        let v = &self.visitor;
+        if !v.playing.replace(false) {
+            return;
+        }
+        let note = format!(
+            "{lead} {} · {}",
+            title(&v.id),
+            super::interaction::reply(&v.id, super::interaction::Touch::Play)
+        );
+        self.message.set(note.clone());
+        games::finish(&self.fs, &v.id, note);
+        if v.still {
+            (v.end_game)(true);
+            (v.dismiss)();
+        }
+        self.controls_version.update(|n| *n = n.wrapping_add(1));
+    }
+
+    fn play(self: &Rc<Self>, action: usize) {
+        let v = &self.visitor;
+        if !v.playing.get() || self.busy.get_untracked().unwrap_or(true) {
+            return;
+        }
+        let mut board = self.board.borrow_mut();
+        let prior = board.clone();
+        let (won, hint) = board.turn(action);
+        if !won && prior == *board {
+            self.message.set(
+                format!("{hint} Your turn. {}", board.status())
+                    .trim_start()
+                    .into(),
+            );
+            return;
+        }
+        self.diagram.repaint();
+        if won {
+            let target = board.contact(action);
+            drop(board);
+            v.partner
+                .borrow_mut()
+                .play(target, false, true, v.still, || {});
+            self.finish("You finish the round.");
+            return;
+        }
+
+        let reply = self.mind.borrow_mut().choose(&board);
+        let choice = board.controls()[reply];
+        let mut next = board.clone();
+        let (win, _) = next.turn(reply);
+        // Ring the selected buoy before the search interval narrows.
+        let target = if matches!(*board, Board::Wick { .. }) {
+            board.contact(reply)
+        } else {
+            next.contact(reply)
+        };
+        self.busy.set(true);
+        self.message.set(
+            format!("{hint} {} chooses {choice}. {}", v.name, board.status())
+                .trim_start()
+                .into(),
+        );
+        drop(board);
+        let weak = Rc::downgrade(self);
+        let land = move || {
+            let Some(round) = weak.upgrade().filter(|r| r.visitor.playing.get()) else {
+                return;
+            };
+            let lead = format!("{} played {choice}.", round.visitor.name);
+            let changed = prior.controls() != next.controls();
+            if !win {
+                round
+                    .message
+                    .set(format!("{lead} Your turn. {}", next.status()));
+            }
+            *round.board.borrow_mut() = next;
+            round.diagram.repaint();
+            if win {
+                round.finish(&lead);
+            } else if changed {
+                round.controls_version.update(|n| *n = n.wrapping_add(1));
+            }
+            round.busy.set(false);
+        };
+        if v.still {
+            v.partner
+                .borrow_mut()
+                .play(target, false, false, true, || {});
+            (v.act)(
+                super::interaction::Touch::Play,
+                remedy_ui::core::Point::ZERO,
+            );
+            land();
+        } else {
+            v.partner
+                .borrow_mut()
+                .play(target, !hint.is_empty(), win, false, land);
+        }
+    }
+}
+
+fn game_panel(ui: &Ui, fs: &Fs, visitor: Rc<Visitor>) -> El {
+    let seed = fs
+        .nook
+        .book
+        .borrow()
+        .memories
+        .get(&visitor.id)
+        .map_or(0, |m| m.games);
+    let board = Board::new(&visitor.id, seed);
+    let message = Signal::new(format!(
+        "{} Your turn. {}",
+        strategy::Player::style(&board),
+        board.status()
+    ));
+    let busy = Signal::new(false);
+    let board = Rc::new(RefCell::new(board));
+    let weak = Rc::downgrade(&visitor);
+    let diagram = diagram::view(ui, board.clone())
+        .semantics(
+            remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Image)
+                .label(format!("{} game board", visitor.name)),
+        )
+        .on_resize(move |_| {
+            if let Some(v) = weak.upgrade().filter(|v| v.still && v.playing.get()) {
+                (v.act)(
+                    super::interaction::Touch::Play,
+                    remedy_ui::core::Point::ZERO,
+                );
+            }
+        });
+    visitor
+        .partner
+        .borrow_mut()
+        .mount(diagram.clone(), board.borrow().contact(0));
+    let layout_version = Signal::new(0u8);
+    let round = Rc::new(Round {
+        board,
+        mind: RefCell::default(),
+        visitor: visitor.clone(),
+        fs: fs.clone(),
+        diagram: diagram.clone(),
+        busy,
+        message,
+        controls_version: layout_version,
+    });
+    let toolbar = w::wrap(ui).gap(4.);
+    let (u, row) = (ui.clone(), toolbar.clone());
+    let toolbar = toolbar.bind(move || {
+        layout_version.get();
+        untrack(|| {
+            row.clear();
+            if !round.visitor.playing.get() {
+                return;
+            }
+            for (i, label) in round.board.borrow().controls().iter().enumerate() {
+                let round = round.clone();
+                let _ = row.clone().child(
+                    super::button(&u, *label, move || round.play(i)).disabled(move || busy.get()),
+                );
+            }
+        });
+    });
+    let v = visitor.clone();
+    let close = super::button(ui, "Close game", move || {
+        v.game_open.set(false);
+    });
+    let heading = w::wrap(ui)
+        .align(remedy_ui::layout::Align::Center)
+        .gap(8.)
+        .child(w::heading(
+            ui,
+            3,
+            format!("{} · {}", visitor.name, title(&visitor.id)),
+        ))
+        .child(
+            w::column(ui)
+                .padding(Insets::symmetric(0., 28.))
+                .child(ui.el("board_headroom").height(62.))
+                .child(diagram),
+        )
+        .child(close);
+    w::column(ui)
+        .padding(Insets::symmetric(4., 8.))
+        .gap(2.)
+        .fill_width()
+        .layout(|l| l.max_height = Length::Px(164.))
+        .scroll()
+        .child(heading)
+        .child(w::text(ui, move || message.get()))
+        .child(toolbar)
+        .on_removed(move || {
+            let celebrating = visitor.partner.borrow().winning();
+            visitor.partner.borrow_mut().reset();
+            if visitor.playing.replace(false) || celebrating {
+                (visitor.end_game)(false);
+            }
+            (visitor.dismiss)();
+            busy.dispose();
+            message.dispose();
+            layout_version.dispose();
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{HashSet, VecDeque};
+
+    #[test]
+    fn every_resident_has_a_distinct_winnable_game() {
+        let mut titles = HashSet::new();
+        let mut controls = HashSet::new();
+        for r in &super::super::RESIDENTS {
+            assert!(titles.insert(title(r.id)));
+            assert!(controls.insert(Board::new(r.id, 0).controls()));
+            for seed in 0..12 {
+                let start = Board::new(r.id, seed);
+                let mut seen = HashSet::from([start.clone()]);
+                let mut queue = VecDeque::from([start]);
+                let mut won = false;
+                while let Some(board) = queue.pop_front() {
+                    for i in 0..board.controls().len() {
+                        let mut next = board.clone();
+                        if next.turn(i).0 {
+                            won = true;
+                            break;
+                        }
+                        assert!(!next.status().is_empty());
+                        if seen.insert(next.clone()) {
+                            queue.push_back(next);
+                        }
+                    }
+                    if won {
+                        break;
+                    }
+                }
+                assert!(won, "{} / {seed}", r.name);
+            }
+        }
+    }
+}

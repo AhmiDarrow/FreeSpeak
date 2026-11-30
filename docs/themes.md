@@ -1,5 +1,7 @@
 # Making a theme
 
+Each bundled theme has an animated resident. Visit [the Nook](nook.md) to care for it or import a custom mascot.
+
 A FreeSpeak **theme** is a whole way of presenting a hub: where the nodes are, how people
 and talk are shown, and how you reach the controls. FreeSpeak ships thirteen (Traditional
 and twelve more); anyone can make their own from **markup** (`.rui`), **RemedyLua** and **art**,

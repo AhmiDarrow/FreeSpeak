@@ -54,6 +54,7 @@ impl Revs {
 /// What the window shows over the screens: Settings, the guide, or finding messages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
+    Nook,
     None,
     Settings,
     HubSettings([u8; 16]),
@@ -72,6 +73,7 @@ pub struct Fs {
     pub revs: Revs,
     /// Settings or the guide over the current screen.
     pub overlay: Signal<Overlay>,
+    pub(crate) nook: crate::nook::Home,
     pub unread_jump: Signal<Option<freespeak_core::bots::MessageId>>,
     /// The window's width in logical pixels: narrow windows (a phone) fold the session's
     /// rooms and members into a drawer.
@@ -101,6 +103,7 @@ impl Fs {
     /// The views' handle on `model`.
     pub fn new(model: Model) -> Self {
         Fs {
+            nook: crate::nook::Home::open(&model.data_dir),
             model: Rc::new(RefCell::new(model)),
             revs: Revs::new(),
             overlay: Signal::new(Overlay::None),

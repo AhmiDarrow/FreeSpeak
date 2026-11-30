@@ -94,6 +94,10 @@ pub struct HostSettings {
     pub theme: String,
     /// The host's square rail icon, normalized to a small PNG before publishing.
     pub hub_icon: Vec<u8>,
+    /// Empty for no roaming resident, "theme" for the local companion, or a resident ID.
+    pub hub_mascot: String,
+    /// Four 64px cells for members without the custom resident installed.
+    pub hub_mascot_sheet: Vec<u8>,
     /// A custom theme's package: its SHA-256 (64 hex digits), size in bytes,
     /// name, author, version and theme API, as the host announces them.
     /// Members fetch the package from the host and check the hash and size
@@ -220,6 +224,8 @@ impl Default for HostSettings {
             relay: String::new(),
             theme: String::new(),
             hub_icon: Vec::new(),
+            hub_mascot: String::new(),
+            hub_mascot_sheet: Vec::new(),
             theme_sha256: String::new(),
             theme_size: 0,
             theme_name: String::new(),
@@ -446,6 +452,8 @@ impl HostSettings {
                 }
                 "theme_policy" => s.theme_policy = ThemePolicy::parse(&v),
                 "theme_fallback" => s.theme_fallback = parse_bool(&v),
+                "hub_mascot" if v.len() <= 64 && v.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) => s.hub_mascot = v,
+                "hub_mascot_sheet" => s.hub_mascot_sheet = decode_hub_icon(&v).unwrap_or_default(),
                 "hub_icon" => s.hub_icon = decode_hub_icon(&v).unwrap_or_default(),
                 "host_reads" => s.host_reads = parse_bool(&v),
                 "room_bot" => {
@@ -661,6 +669,12 @@ impl HostSettings {
         }
         pair("theme_policy", self.theme_policy.as_str());
         pair("theme_fallback", if self.theme_fallback { "1" } else { "0" });
+        if !self.hub_mascot.is_empty() {
+            pair("hub_mascot", &self.hub_mascot);
+            if !self.hub_mascot_sheet.is_empty() {
+                pair("hub_mascot_sheet", &crate::theme_pkg::hex(&self.hub_mascot_sheet));
+            }
+        }
         if !self.hub_icon.is_empty() {
             pair("hub_icon", &crate::theme_pkg::hex(&self.hub_icon));
         }
@@ -929,6 +943,17 @@ fn unquote(v: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_mascot_survives_member_policy_roundtrip() {
+        assert!(!HostSettings::default().to_text().contains("hub_mascot"));
+        let sheet = crate::avatar::encode_png(&[127; 4 * 128 * 128], 128, 128).unwrap();
+        let host = HostSettings { hub_mascot: "guest123".into(), hub_mascot_sheet: sheet.clone(), ..HostSettings::default() };
+        let received = HostSettings::parse(&crate::space::for_members(&host).to_text());
+        assert_eq!(received.hub_mascot, "guest123");
+        assert_eq!(received.hub_mascot_sheet, sheet);
+        assert!(HostSettings::parse("hub_mascot=../invalid").hub_mascot.is_empty());
+    }
 
     #[test]
     fn hub_icon_is_carried_in_member_policy() {

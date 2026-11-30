@@ -1732,7 +1732,8 @@ pub fn hub_screen(ui: &Ui, fs: &Fs) -> El {
                         1 => crate::views::host::permissions(&u2, &f2, keep),
                         2 => w::column(&u2).fill_width().gap(u2.theme().spacing.unit * 4.0)
                             .child(crate::views::hub_icon::editor(&u2, &f2, id, &hub_name))
-                            .child(crate::views::host::space_theme(&u2, &f2)),
+                            .child(crate::views::host::space_theme(&u2, &f2))
+                            .child(crate::nook::roaming::host_picker(&u2, &f2)),
                         3 => crate::views::host::hub_plugins(&u2, &f2, id),
                         _ => crate::views::host::tab(&u2, &f2, keep),
                     };

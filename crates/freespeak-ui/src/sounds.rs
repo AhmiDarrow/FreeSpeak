@@ -120,6 +120,17 @@ pub fn play(settings: &Settings, chime: Chime) {
 pub fn preview(settings: &Settings, chime: Chime) {
     let volume = f32::from(settings.sound_volume) / 100.0;
     let pcm = theme_sound(chime, volume).unwrap_or_else(|| render(chime, volume));
+    play_samples(settings, pcm);
+}
+
+/// A short, user-triggered note from a resident's musical game.
+pub(crate) fn nook_note(settings: &Settings, hz: f32) {
+    if settings.sounds && settings.sound_volume > 0 {
+        play_samples(settings, notes(&[(hz, 0, 140)], f32::from(settings.sound_volume) / 100.0));
+    }
+}
+
+fn play_samples(settings: &Settings, pcm: Vec<i16>) {
     if pcm.is_empty() {
         return;
     }

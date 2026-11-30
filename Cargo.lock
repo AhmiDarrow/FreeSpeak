@@ -1754,12 +1754,15 @@ dependencies = [
 name = "freespeak-ui"
 version = "0.5.0"
 dependencies = [
+ "base64",
  "crossbeam-channel",
  "freespeak-core",
  "freespeak-lua",
  "freespeak-video",
+ "image",
  "remedy-ui",
  "remedy-ui-fonts",
+ "serde",
  "serde_json",
  "windows-sys 0.61.2",
  "x11-dl",
