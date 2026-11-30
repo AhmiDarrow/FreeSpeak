@@ -17,7 +17,8 @@ fn theme_resident_lives_in_the_widget_and_remembers_play() {
         .filter_map(|n| run.app.ui()?.element_by_node_id(n.id))
         .find(|el| el.bounds().is_some_and(|r| r.width() > 85.0))
         .expect("the habitat portrait");
-    let layers = art.parent().unwrap();
+    // The image lives in a scoped portrait wrapper. Its parent holds the crossfade layers.
+    let layers = art.parent().and_then(|portrait| portrait.parent()).unwrap();
     assert_eq!(layers.child_elements().len(), 1);
     assert!(run.press("Settle for a nap"));
     assert_eq!(layers.child_elements().len(), 2, "the outgoing pose remains during the blend");
