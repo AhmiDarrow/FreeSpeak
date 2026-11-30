@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use freespeak_core::rooms::{GENERAL_VOICE_ROOM_ID, NO_VOICE_ROOM_ID};
 use freespeak_core::voice::VoiceConfig;
 use freespeak_ui::logic::GuiLaunch;
 use freespeak_ui::model::{Live, Model, Screen};
@@ -34,7 +35,15 @@ fn the_microphone_follows_the_seat_in_a_voice_room() {
     assert!(matches!(m.screen, Screen::Session(_)), "the hub did not start: {:?}", m.error);
     assert!(!voice_on(&m), "opening the hub opened the microphone before it had a seat");
 
-    // The host is seated in General once the room list is in.
+    // Wait for the room list so the same action used by the UI can join General.
+    let end = Instant::now() + Duration::from_secs(10);
+    while !matches!(&m.screen, Screen::Session(s) if s.rooms.room(GENERAL_VOICE_ROOM_ID).is_some()) {
+        assert!(Instant::now() < end, "the voice room did not arrive");
+        m.tick();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!voice_on(&m), "loading the room list opened the microphone");
+    freespeak_ui::views::session::switch_voice(&mut m, GENERAL_VOICE_ROOM_ID);
     let end = Instant::now() + Duration::from_secs(10);
     while !voice_on(&m) && Instant::now() < end {
         m.tick();
@@ -42,11 +51,13 @@ fn the_microphone_follows_the_seat_in_a_voice_room() {
     }
     assert!(voice_on(&m), "seated in a voice room, voice did not start");
 
-    // The seat goes: voice stops for real, so it can be started again.
-    if let Screen::Session(s) = &mut m.screen {
-        s.rooms.occupancy.clear();
+    // Leaving the voice room must stop the engine so it can be started again.
+    freespeak_ui::views::session::switch_voice(&mut m, NO_VOICE_ROOM_ID);
+    let end = Instant::now() + Duration::from_secs(10);
+    while voice_on(&m) && Instant::now() < end {
+        m.tick();
+        std::thread::sleep(Duration::from_millis(20));
     }
-    m.sync_voice();
     assert!(!voice_on(&m), "without a seat the microphone stayed open");
     let Screen::Session(s) = &m.screen else { unreachable!() };
     let Live::Host(h) = &s.live else { unreachable!("hosting") };
