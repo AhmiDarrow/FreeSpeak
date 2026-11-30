@@ -277,7 +277,10 @@ fn constellation(ui: &Ui, fs: &Fs, s: &Star) -> El {
         Star::Place(p) => stage::go_to(&f, p),
     });
     w::tooltip(&el, if voice { t("Fly there: join this voice node") } else { t("Fly there") });
-    el
+    match s {
+        Star::Room(r) => stage::node_context(fs, el, r.id),
+        Star::Place(_) => el,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

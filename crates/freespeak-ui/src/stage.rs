@@ -292,6 +292,131 @@ pub fn open_text(fs: &Fs, id: u32) {
     });
 }
 
+/// Shared node actions for native and themed room controls.
+pub(crate) fn node_context(fs: &Fs, target: El, id: u32) -> El {
+    use crate::lang::t;
+    use remedy_ui::{input::{Key, Modifiers}, widgets as w};
+
+    let (f, ui) = (fs.clone(), target.ui().clone());
+    let (keys, key_ui) = (f.clone(), ui.clone());
+    let target = target.focusable(true).on_key_capture(move |event| {
+        if !event.pressed || event.repeat || event.key != Key::F(2) || event.modifiers != Modifiers::NONE {
+            return false;
+        }
+        let Some((hub, _, true, _)) = keys.with(|m| node_actions(m, id)) else { return false };
+        rename_node(&key_ui, &keys, hub, id);
+        true
+    });
+    w::context_menu(&target, move || {
+        let Some((hub, _, may_edit, unread)) = f.with(|m| node_actions(m, id)) else { return Vec::new() };
+        let mut items = Vec::new();
+        if may_edit {
+            let (f, ui) = (f.clone(), ui.clone());
+            items.push(w::MenuItem::new(t("Rename node"), move || rename_node(&ui, &f, hub, id)).shortcut("F2"));
+        }
+        if unread {
+            let f = f.clone();
+            items.push(w::MenuItem::new(t("Mark node as read"), move || {
+                crate::text_workspace::mark_visible_node_read(&f, Some(hub), id);
+            }));
+        }
+        items.extend(crate::views::node_style::options(&f, id));
+        items.push(crate::views::node_shortcuts::menu(&ui, &f, hub, id));
+        if let Some(notifications) = crate::views::node_notifications::menu(&f, hub, id) {
+            items.push(notifications);
+        }
+        let f = f.clone();
+        items.push(w::MenuItem::new(t("Copy node name"), move || {
+            f.act_on(0, |m| {
+                if let Some((_, name, _, _)) = node_actions(m, id).filter(|(current, _, _, _)| *current == hub) {
+                    m.copy_text = Some(name);
+                }
+            });
+        }));
+        items
+    })
+}
+
+/// Move through the node buttons in a vertical sidebar with the arrow keys.
+pub(crate) fn node_list_keys(list: El) -> El {
+    use remedy_ui::input::{Key, Modifiers};
+
+    let list_view = list.clone();
+    list.on_key(move |event| {
+        if !event.pressed || event.modifiers != Modifiers::NONE {
+            return false;
+        }
+        if !matches!(event.key, Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End) {
+            return false;
+        }
+        let nodes: Vec<_> = list_view.child_elements().into_iter()
+            .filter(|el| el.info().is_some_and(|i| i.focusable && !i.hidden)).collect();
+        let Some(current) = nodes.iter().position(El::is_focused) else { return false };
+        let next = match event.key {
+            Key::ArrowUp => (current + nodes.len() - 1) % nodes.len(),
+            Key::ArrowDown => (current + 1) % nodes.len(),
+            Key::Home => 0,
+            Key::End => nodes.len() - 1,
+            _ => return false,
+        };
+        nodes[next].focus_visibly();
+        nodes[next].scroll_into_view();
+        true
+    })
+}
+
+fn node_actions(m: &Model, id: u32) -> Option<([u8; 16], String, bool, bool)> {
+    use freespeak_core::roles::{PERM_MANAGE_ROOMS, PERM_VIEW};
+    let s = m.session_ref().filter(|s| !s.is_dm)?;
+    let room = s.rooms.room(id)?;
+    if !s.is_host && !s.role_state.has(&s.own_fp, Some(id), PERM_VIEW) {
+        return None;
+    }
+    let may_edit = s.is_host || s.role_state.has(&s.own_fp, None, PERM_MANAGE_ROOMS)
+        || s.space_policy.as_ref().is_some_and(|p| p.members_can_edit_rooms);
+    Some((s.roster_id?, room.name.clone(), may_edit, room.kind == RoomKind::Text && s.unread.get(&id).is_some_and(|n| *n > 0)))
+}
+
+fn rename_node(ui: &Ui, fs: &Fs, hub: [u8; 16], id: u32) {
+    use freespeak_core::rooms::{normalize_room_name, RoomOp};
+    use remedy_ui::widgets as w;
+    use std::rc::Rc;
+    use crate::lang::t;
+    let Some((_, name, true, _)) = fs.with(|m| node_actions(m, id)).filter(|(current, _, _, _)| *current == hub) else { return };
+    let close = Signal::new(false);
+    let field = w::text_input(ui, t("Node name")).select_all_on_focus();
+    field.set_value(&name);
+    w::text_edit_menu(&field);
+    let value = field.clone();
+    let error = Signal::new(String::new());
+    let f = fs.clone();
+    let save = Rc::new(move || {
+        let name = match normalize_room_name(&value.value()) {
+            Ok(name) => name,
+            Err(err) => { error.set(crate::lang::error(&err)); return; }
+        };
+        let ok = f.act(|m| {
+            let Some((current_hub, current, true, _)) = node_actions(m, id) else { return false };
+            current_hub == hub && (current == name || crate::views::session::room_op(m, RoomOp::Rename { id, name }))
+        });
+        if ok {
+            close.set(true);
+        } else {
+            error.set(t("Could not rename this node.").to_owned());
+        }
+    });
+    let enter = save.clone();
+    let field = field.on_submit(move || enter());
+    let form = w::column(ui).width(280.0).layout(crate::views::narrow_dialog).gap(ui.theme().spacing.unit * 2.0)
+        .child(w::field(ui, t("Node name"), field.el()))
+        .child(w::text(ui, move || error.get()).variant("error"))
+        .child(w::wrap(ui).gap(ui.theme().spacing.unit * 2.0)
+            .child(w::button(ui, t("Save"), move || save()).variant("primary"))
+            .child(w::button(ui, t("Cancel"), move || close.set(true))));
+    let modal = w::modal(ui, t("Rename node"), form, true);
+    let _ = modal.body().bind(move || { if close.get() { modal.close(); } });
+}
+
 /// A room's press: voice rooms are joined, text rooms opened.
 pub fn enter(fs: &Fs, room: &Room) {
     if room.voice {

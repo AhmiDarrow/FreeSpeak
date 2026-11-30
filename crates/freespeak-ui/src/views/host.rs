@@ -1185,7 +1185,7 @@ pub fn space_theme(ui: &Ui, fs: &Fs) -> El {
         rev.get();
         f2.with(|m| m.host_settings.theme.is_empty() || m.host_settings.theme_policy != ThemePolicy::Required)
     };
-    s::section(ui, t("Theme of this hub"))
+    let theme = s::section(ui, t("Theme of this hub"))
         .child(s::help(ui, t("A theme is a whole way of presenting the hub. Built-in themes are on every member's device already.")))
         .child(w::field(ui, t("Theme"), s::host_choice(ui, fs, t("Theme"), themes, |hs| hs.theme.clone(), |hs, v| hs.theme = v)))
         .child(w::field(ui, t("For members"), s::host_segmented(ui, fs, t("For members"), policies, |hs| hs.theme_policy, |hs, v| hs.theme_policy = v)).disabled(none))
@@ -1196,7 +1196,102 @@ pub fn space_theme(ui: &Ui, fs: &Fs) -> El {
             let f = fs.clone();
             move || f.act(Model::persist_host)
         }).variant("quiet"))
-        .child(room_art(ui, fs)).into()
+        .child(room_art(ui, fs));
+    w::column(ui).fill_width().gap(ui.theme().spacing.unit * 4.0)
+        .child(theme).child(s::section(ui, t("Node colours")).child(node_colours(ui, fs)))
+        .child(s::section(ui, t("Node backgrounds and sounds")).child(node_themes(ui, fs)))
+}
+
+fn node_themes(ui: &Ui, fs: &Fs) -> El {
+    use freespeak_core::host_settings::{NodeTheme, NodeThemes};
+    let mut fields = w::column(ui).fill_width().gap(ui.theme().spacing.unit * 2.0);
+    for room in fs.with(|m| m.host_settings.rooms.clone()) {
+        let id = room.id;
+        let kind = if room.kind == freespeak_core::rooms::RoomKind::Voice { t("Voice") } else { t("Text") };
+        let node = format!("{} · {kind}", room.name);
+        fields = fields.child(w::heading(ui, 3, node.clone()));
+        for background in [true, false] {
+            let label = if background { t("Node background") } else { t("Node sound theme") };
+            let (u, f) = (ui.clone(), fs.clone());
+            let selector = w::column(ui);
+            let copy = selector.clone();
+            let title = format!("{node} · {label}");
+            let f2 = f.clone();
+            let has_file = Memo::new(move || {
+                f2.revs.settings.get();
+                f2.with(|m| m.host_settings.node_media.contains_key(&(id, background)))
+            });
+            let selector = selector.bind(move || {
+                let present = has_file.get();
+                let options = NodeTheme::ALL.into_iter().chain(present.then_some(NodeTheme::File)).filter(|theme| !background || *theme != NodeTheme::Default)
+                    .map(|theme| (super::node_style::theme_label(theme).to_owned(), theme)).collect();
+                let choice = s::host_choice(&u, &f, &title, options, move |hs| {
+                    let theme = hs.node_themes.get(&id).copied().unwrap_or_default();
+                    match (background, theme.background) {
+                        (true, NodeTheme::Default) => NodeTheme::Off,
+                        (true, preset) => preset,
+                        (false, _) => theme.sound,
+                    }
+                }, move |hs, choice| {
+                    if choice != NodeTheme::File { hs.node_media.remove(&(id, background)); }
+                    let theme = hs.node_themes.entry(id).or_default();
+                    if background {
+                        theme.background = if choice == NodeTheme::Off { NodeTheme::Default } else { choice };
+                    } else {
+                        theme.sound = choice;
+                    }
+                    if *theme == NodeThemes::default() { hs.node_themes.remove(&id); }
+                });
+                copy.clear();
+                let _ = copy.clone().child(choice);
+            });
+            let (f, dir, room_name, kind) = (fs.clone(), fs.with(|m| m.editing_host_dir.clone()), room.name.clone(), room.kind);
+            let apply: super::node_media::Apply = std::rc::Rc::new(move |f, data| f.act(|m| {
+                if m.editing_host_dir != dir || !m.host_settings.rooms.iter().any(|r| r.id == id && r.kind == kind && r.name == room_name) { return; }
+                m.host_settings.node_media.insert((id, background), data.into());
+                let themes = m.host_settings.node_themes.entry(id).or_default();
+                if background { themes.background = NodeTheme::File; } else { themes.sound = NodeTheme::File; }
+                m.persist_host();
+            }));
+            let pick = w::button(ui, super::node_media::choose_label(background), move || {
+                super::node_media::choose(&f, background, true, apply.clone());
+            });
+            let (f, u) = (fs.clone(), ui.clone());
+            let preview = show(ui, move || has_file.get(), move || {
+                let f = f.clone();
+                w::button(&u, t("Preview hub file"), move || {
+                    let file = f.with(|m| m.host_settings.node_media.get(&(id, background)).cloned());
+                    if let Some(file) = file { super::node_media::preview(&f, background, file.to_string(), true, None); }
+                })
+            }).el();
+            fields = fields.child(w::field(ui, label, selector)).child(w::wrap(ui).gap(8.0).child(pick).child(preview));
+        }
+    }
+    fields
+}
+
+fn node_colours(ui: &Ui, fs: &Fs) -> El {
+    let mut fields = w::column(ui).fill_width().gap(ui.theme().spacing.unit * 2.0);
+    let rooms = fs.with(|m| m.host_settings.rooms.clone());
+    for room in rooms {
+        let id = room.id;
+        let kind = if room.kind == freespeak_core::rooms::RoomKind::Voice { t("Voice") } else { t("Text") };
+        let label = format!("{} · {kind}", room.name);
+        let mut options: Vec<_> = std::iter::once((t("Default").to_owned(), None))
+            .chain(super::node_style::palette().map(|(label, c)| (label.to_owned(), Some(c)))).collect();
+        if let Some(c) = fs.with(|m| m.host_settings.node_colours.get(&id).copied()) {
+            if !options.iter().any(|(_, value)| *value == Some(c)) {
+                options.push((format!("#{c:06x}"), Some(c)));
+            }
+        }
+        let choice = s::host_choice(ui, fs, &label, options,
+            move |hs| hs.node_colours.get(&id).copied(),
+            move |hs, value| {
+                if let Some(c) = value { hs.node_colours.insert(id, c); } else { hs.node_colours.remove(&id); }
+            });
+        fields = fields.child(w::field(ui, &label, choice));
+    }
+    fields
 }
 
 /// The Host tab.

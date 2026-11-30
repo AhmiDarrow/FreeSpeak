@@ -89,7 +89,7 @@ See [Screen sharing](screen-sharing.md).
 
 ## GIF search says it is off
 
-Online GIF search needs four things: you turned it on, you chose a route, you saved your own GIPHY key, and the host allows it. The GIPHY tab tells you which one is missing. See [Privacy and security](privacy-and-security.md).
+Online GIF search requires opt-in, a route, and permission from the hub host. The GIPHY tab tells you which one is missing. See [Privacy and security](privacy-and-security.md).
 
 ## I lost my computer
 

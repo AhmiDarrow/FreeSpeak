@@ -44,6 +44,13 @@ pub fn rail(ui: &Ui, fs: &Fs) -> El {
                 name: f.name.clone(),
                 unread: f.unread,
             }));
+            v.sort_by_key(|tile| {
+                let (friend, id) = match &tile.place {
+                    Place::Space(id) => (false, id),
+                    Place::Friend(id) => (true, id),
+                };
+                (friend, !m.navigation.is_favorite(id))
+            });
             v
         })
     });
@@ -87,7 +94,6 @@ pub fn rail(ui: &Ui, fs: &Fs) -> El {
             Place::Friend(_) => w::text(&u, crate::views::initials(&name)).variant("rail-letters"),
         };
         let here_place = place.clone();
-        
         let place_menu = place.clone();
         let el = tile(&u, letters, move || tip.clone(), move || {
             let id = match &here_place {
@@ -115,19 +121,11 @@ pub fn rail(ui: &Ui, fs: &Fs) -> El {
                 }
             });
         });
-        if let Place::Space(id) = place_menu {
-            let f = fs6.clone();
-            let tile = w::context_menu(&el, move || super::home::hub_menu(&f, id));
-            let (f, ui) = (fs6.clone(), u.clone());
-            let more = remedy_ui::show(&u, move || current.get() == Some(id), move || {
-                let anchor = w::button(&ui, t("More"), || {}).variant("quiet");
-                let (button, ui, f) = (anchor.clone(), ui.clone(), f.clone());
-                anchor.on_click(move || { w::menu(&ui, &button, super::home::hub_menu(&f, id)); })
-            }).el();
-            w::column(&u).align(Align::Center).child(tile).child(more)
-        } else {
-            el
-        }
+        let f = fs6.clone();
+        w::context_menu(&el, move || match place_menu {
+            Place::Space(id) => super::home::hub_menu(&f, id),
+            Place::Friend(id) => super::home::friend_menu(&f, id),
+        })
     });
     let line = w::divider(ui, false).width(unit * 9.0);
     let f_jump = fs.clone();
@@ -202,7 +200,11 @@ pub fn rail(ui: &Ui, fs: &Fs) -> El {
     let mascot = tile(ui, crate::nook::widget(ui, fs), || t("Visit the Nook").to_owned(),
         move || overlay.get() == Overlay::Nook, false, None,
         move || overlay.update(|o| *o = if *o == Overlay::Nook { Overlay::None } else { Overlay::Nook }));
-    let foot = w::column(ui).gap(unit * 2.0).align(Align::Center).child(w::column(ui).align(Align::Center).child(mascot).child(crate::nook::interaction::rail(ui, fs))).child(panels).child(nodes).child(find).child(help).child(settings);
+    let move_rail = super::Sidebar::Navigation.move_button(ui, fs);
+    let workspaces = super::workspaces::rail_button(ui, fs);
+    let foot = w::column(ui).gap(unit * 2.0).align(Align::Center)
+        .child(w::column(ui).align(Align::Center).child(mascot).child(crate::nook::interaction::rail(ui, fs)))
+        .child(panels).child(nodes).child(move_rail).child(workspaces).child(find).child(help).child(settings);
     w::column(ui)
         .width(60.0)
         .layout(|l| l.shrink = 0.0)

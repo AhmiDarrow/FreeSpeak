@@ -132,25 +132,17 @@ fn radio(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
     let top = if wide { top.child(brand(ui)) } else { top };
     let top = top.child(dial(ui, fs, rooms, now).grow(1.0));
     let body: El = if wide {
-        w::row(ui)
-            .fill_width()
-            .grow(1.0)
-            .gap(gap)
-            .align(Align::Stretch)
+        let meters = w::column(ui).grow(1.0).gap(gap)
+            .layout(|l| { l.min_width = Length::Px(0.0); l.min_height = Length::Px(0.0); })
+            .child(stage::share_stage(ui, fs, win))
+            .child(meters(ui, fs, people, now, true));
+        let content = w::row(ui).grow(1.0).gap(gap).align(Align::Stretch)
+            .layout(|l| l.min_width = Length::Px(0.0))
+            .child(meters).child(tape(ui, fs).width(380.0).layout(|l| l.shrink = 0.0));
+        let row = w::row(ui).fill_width().grow(1.0).gap(gap).align(Align::Stretch)
             .layout(|l| l.min_height = Length::Px(0.0))
-            .child(presets(ui, fs, true))
-            .child(
-                w::column(ui)
-                    .grow(1.0)
-                    .gap(gap)
-                    .layout(|l| {
-                        l.min_width = Length::Px(0.0);
-                        l.min_height = Length::Px(0.0);
-                    })
-                    .child(stage::share_stage(ui, fs, win))
-                    .child(meters(ui, fs, people, now, true)),
-            )
-            .child(tape(ui, fs).width(380.0).layout(|l| l.shrink = 0.0))
+            .child(presets(ui, fs, true)).child(content);
+        crate::views::Sidebar::Navigation.layout(fs, row)
     } else {
         // On a phone what does not fit scrolls, so the tape never runs on under the console.
         w::scroll(ui).fill_width().grow(1.0).layout(|l| l.min_height = Length::Px(0.0)).child(
@@ -434,7 +426,7 @@ fn band(ui: &Ui, fs: &Fs, rooms: Memo<Vec<Room>>, now: Memo<Option<Now>>, ids: V
     // The station keys: equal widths, so each sits under its mark on the dial.
     let mut keys = w::row(ui).fill_width().gap(unit).align(Align::Stretch);
     for (i, id) in ids.iter().enumerate() {
-        keys = keys.child(station_key(ui, rooms, *id, i, n, selected, go.clone()));
+        keys = keys.child(station_key(ui, fs, rooms, *id, i, n, selected, go.clone()));
     }
     let content = w::column(ui)
         .fill_width()
@@ -514,7 +506,7 @@ fn paint_dial(cx: &mut PaintCx<'_>, n: usize, shown: f32, sel: usize) {
     kit::circle(cx, bottom, 5.0, kit::radial(Point::new(bottom.x - 1.5, bottom.y - 1.5), 6.0, k.glow.mix_oklab(Color::WHITE, 0.5), k.glow));
 }
 
-fn station_key(ui: &Ui, rooms: Memo<Vec<Room>>, id: u32, i: usize, n: usize, selected: Signal<usize>, go: Rc<dyn Fn(usize)>) -> El {
+fn station_key(ui: &Ui, fs: &Fs, rooms: Memo<Vec<Room>>, id: u32, i: usize, n: usize, selected: Signal<usize>, go: Rc<dyn Fn(usize)>) -> El {
     let unit = ui.theme().spacing.unit;
     let room = Memo::new(move || rooms.with(|v| v.iter().find(|r| r.id == id).cloned()));
     let th = ui.theme();
@@ -580,7 +572,7 @@ fn station_key(ui: &Ui, rooms: Memo<Vec<Room>>, id: u32, i: usize, n: usize, sel
         },
     );
     w::tooltip(&el, room.get_untracked().ok().flatten().map_or_else(String::new, |r| if r.voice { t("A voice station: press to listen in and talk").to_owned() } else { t("A text station: press to read it").to_owned() }));
-    el
+    stage::node_context(fs, el, id)
 }
 
 // ----- Presets: spaces and friends -----

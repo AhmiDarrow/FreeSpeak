@@ -649,6 +649,115 @@ fn the_giveaway_recipe_picks_from_those_who_entered() {
 }
 
 #[test]
+fn card_trail_members_can_branch_from_the_same_card() {
+    let mut e = engine_with(recipe("card_trail", &[
+        ("command", "!Wander"),
+        ("pages", "inn | Welcome | Choose a road, {member.name}.\nsea | The sea | Waves roll in.\nhill | Hilltop | You see the inn."),
+        ("paths", "inn | Go west | sea\ninn | Climb | hill\nhill | Return | inn"),
+    ]));
+    let out = e.handle(&said("!wander"), 1000);
+    let Action::Card { id, room, text, buttons, .. } = &out[0].action else { panic!("{out:?}") };
+    assert_eq!((*room, text.as_str()), (3, "Choose a road, Alice."));
+    assert_eq!(buttons, &[("Go west".into(), "trail:sea".into()), ("Climb".into(), "trail:hill".into())]);
+    let press = |msg, member, key| Event::Button { room: 3, msg, member, id: format!("trail:{key}"), to: 50 };
+    let sea = e.handle(&press(*id, alice(), "sea"), 1001);
+    assert!(matches!(&sea[0].action, Action::Card { title, buttons, .. } if title == "The sea" && buttons.is_empty()));
+    let bob = MemberRef { id: 8, name: "Bob".into(), ..alice() };
+    let hill = e.handle(&press(*id, bob.clone(), "hill"), 1002);
+    let Action::Card { id: hill_id, title, .. } = &hill[0].action else { panic!("{hill:?}") };
+    assert_eq!(title, "Hilltop");
+    let back = e.handle(&press(*hill_id, bob, "inn"), 1003);
+    assert!(matches!(&back[0].action, Action::Card { text, .. } if text == "Choose a road, Bob."));
+}
+
+#[test]
+fn lantern_ferry_example_opens_from_its_configured_command() {
+    let config = BotConfig::parse(50, include_str!("../../../docs/examples/lantern-ferry.bot"), None).unwrap();
+    let mut engine = engine_with(config);
+    let out = engine.handle(&said("!ferry"), 1000);
+    assert!(matches!(&out[0].action, Action::Card { title, buttons, .. } if title == "The last ferry" && buttons.len() == 2));
+}
+
+#[test]
+fn card_trail_reports_broken_and_unreachable_paths() {
+    for (paths, error) in [
+        ("dock | Follow | missing", "unknown destination"),
+        ("missing | Follow | dock", "unknown starting card"),
+        ("dock | Stay | dock", "no path"),
+        ("dock | Walk | light\ndock | Walk | dock", "distinct label"),
+    ] {
+        let err = Engine::validate(&recipe("card_trail", &[("paths", paths)])).unwrap_err();
+        assert!(err.to_string().contains(error), "{err}");
+    }
+}
+
+#[test]
+fn prompt_decks_deal_every_card_once_per_node_or_member() {
+    let cards = ["A \"quoted\" card", "Sketch café ☕", "{member.name}"];
+    let list = cards.join("\n");
+    for personal in [false, true] {
+        let deal = if personal { "member" } else { "node" };
+        let config = recipe("prompt_deck", &[("deal", deal), ("command", "!Quest"), ("cards", &list)]);
+        let mut e = engine_with(config.clone());
+        e.set_open_rooms([(50, [3, 4].into())].into());
+        let mut hands = [Vec::new(), Vec::new()];
+        assert!(e.handle(&said("!draw"), 1000).is_empty());
+        for round in 0..3 {
+            for (hand, draws) in hands.iter_mut().enumerate() {
+                let room = if personal { 3 + round % 2 } else { 3 + hand as u32 };
+                let mut member = alice();
+                if (personal && hand == 1) || (!personal && round == 1) {
+                    member.fingerprint = "fp-bob".into();
+                    member.id = 8;
+                }
+                let ev = Event::Message { room, msg: [1; 16], member, text: Some("!QUEST".into()) };
+                let out = e.handle(&ev, 1001 + u64::from(round));
+                assert_eq!(out.len(), 1, "{out:?}");
+                let Action::Send { text, room: to, reply_to } = &out[0].action else { panic!("{out:?}") };
+                assert_eq!((*to, *reply_to), (room, Some([1; 16])));
+                draws.push(text.clone());
+            }
+            if round == 0 {
+                e.put(config.clone(), 1001).unwrap();
+            }
+        }
+        for mut draws in hands {
+            draws.sort();
+            assert_eq!(draws, cards);
+        }
+        assert_eq!(sends(&e.handle(&said("!quest"), 1005)).len(), 1);
+        e.put(recipe("prompt_deck", &[("deal", deal), ("cards", "Only card")]), 1006).unwrap();
+        assert_eq!(sends(&e.handle(&said("!draw"), 1007)), ["Only card"]);
+    }
+}
+
+#[test]
+fn the_default_deck_lets_members_draw_separately_in_the_same_node() {
+    let mut e = engine_with(recipe("prompt_deck", &[("cards", "Amber\nBlue")]));
+    let mut shared = Vec::new();
+    let mut personal = Vec::new();
+    for now in [1001, 1002] {
+        shared.extend(sends(&e.handle(&said("!draw"), now)));
+        personal.extend(sends(&e.handle(&said("!draw me"), now)));
+        if now == 1001 {
+            assert!(e.value(50, Scope::Space, "", "deck.node.3").is_some());
+            assert!(e.value(50, Scope::Space, "", "deck.member.fp-alice").is_some());
+        }
+    }
+    for mut hand in [shared, personal] {
+        hand.sort();
+        assert_eq!(hand, ["Amber", "Blue"]);
+    }
+}
+
+#[test]
+fn prompt_deck_rejects_invalid_settings() {
+    for field in [("cards", "Same\n Same "), ("command", "!"), ("command", "two words"), ("deal", "everyone")] {
+        assert!(Engine::validate(&recipe("prompt_deck", &[field])).is_err(), "{field:?}");
+    }
+}
+
+#[test]
 fn every_recipe_builds_with_its_defaults_and_example_settings() {
     let example = |k: &str| match k {
         "room" | "report_room" => "1",

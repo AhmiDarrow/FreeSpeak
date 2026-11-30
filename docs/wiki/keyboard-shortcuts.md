@@ -11,22 +11,35 @@ These are the keys FreeSpeak understands. Most can be changed in Settings → Ge
 - **Tab** and **Shift + Tab**: move between buttons and boxes.
 - **Space** or **Enter**: press the button in focus.
 
-- **Ctrl + K** (**Command + K** on macOS): open the quick switcher for hubs, friends, and nodes in the open hub. Enter opens the first match.
-- **Ctrl + Shift + K** (**Command + Shift + K** on macOS): open Catch up.
+- **Ctrl + K** (**Command + K** on macOS) opens the quick switcher. While typing, use **Up** and **Down** to choose a match and **Enter** to open it. Enter opens the first match if you haven’t chosen one.
+- **Ctrl + Shift + K** (**Command + Shift + K** on macOS) opens Catch up. Use the checkmark beside a node to mark it as read while keeping your place.
+
+In the quick switcher, use **Show** to choose a destination type. With **All destinations** selected, start your search with `*` for hubs, `@` for friends, `#` for text nodes, or `!` for voice nodes. Node results are from the open hub.
 
 ## Writing messages
 
-- **Enter**: send.
+- **Enter**: send by default. With **Settings → Chat → Enter starts a new line** turned on, Enter adds a line and **Ctrl + Enter** (**Command + Enter** on macOS) sends.
 - **Shift + Enter**: new line.
 - **Tab**: finish an emoji name you started with `:`.
 - **Up arrow** in an empty message box: edit your last message.
 - **Esc**: cancel an edit or a reply.
 - **/** at the start: show bot commands.
 
+## Nodes
+
+- **Up** and **Down** move between node rows in Treehouse and Arcade. **Home** and **End** go to the first or last row.
+- **Shift + F10** or the **Menu** key opens the menu for the focused node.
+- **F2** renames the focused node if you have permission to edit it.
+
+### Personal node shortcuts
+
+On a text or voice node, open the context menu and choose **Personal shortcuts**. **Pin node** puts it at the top of Quick Switcher. **Personal label** gives it a searchable name on this device. Quick Switcher still shows the hub's name for the node alongside your label. Select **Pinned nodes** to see only your pins in the open hub.
+
 ## Text nodes
 
 - **Alt + Up** switches back to the previous text node.
 - **Alt + Down** opens the next unread text node.
+- **Alt + Shift + Down** opens the next text node you pinned in this hub.
 - **F6** focuses the message box.
 
 Open **Chat panel options → Text nodes** for the node picker, draft and unread indicators, and draft actions.

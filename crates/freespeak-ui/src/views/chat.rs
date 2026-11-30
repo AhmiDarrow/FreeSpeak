@@ -276,7 +276,9 @@ pub fn chat(ui: &Ui, fs: &Fs) -> El {
         });
     });
     let unit = ui.theme().spacing.unit;
+    let background = super::node_style::background(fs, false);
     let panel = w::column(ui).grow(1.0).fill_width()
+        .paint(move |cx| super::node_style::paint_background(cx, background.get()))
         .child(game_files(ui, fs)).child(transcript).child(composer(ui, fs));
     let (view, height) = (panel.clone(), fs.room_height);
     panel.bind(move || {
@@ -833,14 +835,12 @@ pub fn text_body(ui: &Ui, fs: &Fs, l: &TextLine) -> El {
     let mut col = w::column(ui).fill_width().gap(unit);
     attach_local_message_actions(fs, &col, l);
     if let Some((who, quote)) = &l.reply {
-        col = col.child(
-            w::row(ui)
-                .gap(unit * 2.0)
-                .padding(crate::views::ins(0.0, 0.0, 0.0, unit * 2.0))
-                .variant("quote")
-                .child(w::text(ui, who.clone()).variant("strong"))
-                .child(w::text(ui, quote.clone()).variant("muted").nowrap()),
-        );
+        let mut context = w::column(ui).fill_width().variant("quote")
+            .padding(Insets::symmetric(unit, unit * 2.5));
+        if !who.is_empty() {
+            context = context.child(w::text(ui, who.clone()).variant("quote-author").nowrap().truncate());
+        }
+        col = col.child(context.child(w::text(ui, quote.clone()).variant("quote-excerpt").nowrap().truncate()));
     }
     if l.deleted {
         return col.child(w::text(ui, t("This message was deleted.")).variant("muted"));
@@ -1391,6 +1391,11 @@ fn game_files(ui: &Ui, fs: &Fs) -> El {
     .el()
 }
 
+pub(crate) fn multiline_send_hint(ui: &Ui) -> String {
+    let shortcut = if Modifiers::primary(ui.platform()) == Modifiers::META { "Command+Enter" } else { "Ctrl+Enter" };
+    tf!("Press {} to send your message.", shortcut)
+}
+
 /// The message box: what it replies to or edits, the text, emoji and stickers, Attach,
 /// GIFs, Send; `:name` completion and the bots' slash commands under it.
 pub fn composer(ui: &Ui, fs: &Fs) -> El {
@@ -1409,8 +1414,16 @@ pub fn composer(ui: &Ui, fs: &Fs) -> El {
             })
         })
     });
-    // Several lines: Enter sends, Shift+Enter starts a new line.
-    let field = w::text_area(ui, t("Message")).submit_on_enter(true);
+    let f = fs.clone();
+    let multiline = Memo::new(move || {
+        f.revs.settings.get();
+        f.with(|m| m.settings.enter_newline)
+    });
+    let field = w::text_area(ui, t("Message"));
+    let mode_field = field.clone();
+    let _ = remedy_ui::reactive::Effect::new(move || {
+        mode_field.clone().submit_on_enter(!multiline.get());
+    });
     let field = field.placeholder(t("Write a message   (:name for emoji)"));
     let draft = Signal::new(String::new());
     // The model's draft (an edit, a completion, a slash command) shows in the box.
@@ -1455,14 +1468,20 @@ pub fn composer(ui: &Ui, fs: &Fs) -> El {
     let field = field.on_submit(move || s2());
     let (f5, f6, f7) = (fs.clone(), fs.clone(), fs.clone());
     let fld3 = field.clone();
+    let send_key = Modifiers::primary(ui.platform());
+    let send_shortcut = send.clone();
     // The box sees these before the field would (a multi-line field moves its caret with
     // the Up arrow and takes Tab).
     field.intercept_keys(move |e| {
-        if !e.pressed {
+        if !e.pressed || e.composing {
             return false;
         }
         let empty = fld3.value().is_empty();
         match e.key {
+            Key::Enter if multiline.get() && e.modifiers == send_key => {
+                if !e.repeat { send_shortcut(); }
+                true
+            }
             Key::ArrowUp if empty && e.modifiers == Modifiers::NONE => {
                 f5.act(Model::edit_last_message);
                 true
@@ -1504,6 +1523,8 @@ pub fn composer(ui: &Ui, fs: &Fs) -> El {
     let gifs_open = Signal::new(false);
     let gifs = w::button(ui, t("GIFs"), move || gifs_open.update(|o| *o = !*o)).variant("quiet");
     let send_b = w::button(ui, t("Send"), move || send()).variant("primary");
+    let hint = multiline_send_hint(ui);
+    w::tooltip(&send_b, move || if multiline.get() { hint.clone() } else { t("Send your message (Enter)").to_owned() });
     // One line: the box takes what the buttons leave; in a room under 520 px wide the box
     // has its own line and the buttons go under it.
     let narrow = Signal::new(false);

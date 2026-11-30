@@ -111,8 +111,6 @@ pub struct Model {
     pub smoke: bool,
     /// Running the picture tour (`--shot-tour`, [`crate::tour`]).
     pub tour: bool,
-    /// The user's own GIPHY key, read from its sealed file.
-    pub giphy_key: Option<String>,
     /// FreeSpeak's own emoji and stickers: the user's sticker folder and recent picks.
     pub art: emoji::Art,
     pub roster: Roster,
@@ -657,7 +655,6 @@ impl Model {
             unreadable.push(keep_unreadable(&Roster::path(&data_dir), &e));
             Roster::default()
         });
-        let giphy_key = freespeak_core::giphy::load_key(&data_dir).ok().flatten();
         let screen = if first_run_needed(&data_dir) && !identity_is_host(&data_dir) && !identity_is_client(&data_dir) {
             Screen::FirstRun(FirstRunState {
                 step: FirstStep::Welcome,
@@ -690,7 +687,6 @@ impl Model {
             status,
             smoke,
             tour,
-            giphy_key,
             art: emoji::Art::default(),
             roster,
             navigation: crate::views::navigation::Navigation::load(&data_dir),
@@ -2179,7 +2175,7 @@ impl Model {
         let Screen::Session(s) = &mut self.screen else {
             return;
         };
-        let mut chime: Option<crate::sounds::Chime> = None;
+        let mut chime = None;
         let mut bits = 0u32;
         let mut notify: Option<(String, String)> = None;
         let mut heard: Vec<(u32, String, String, bool)> = Vec::new();
@@ -2214,26 +2210,34 @@ impl Model {
                     || s.compose.workspace.anchors.contains_key(&room);
                 // Only where the sealed message says it names this member, and its text agrees.
                 let mention = s.is_dm || (m.mention && mentions_name(&m.text, &self.settings.display_name));
+                let reply = away && m.rich.as_ref().and_then(|rich| rich.reply_to).is_some_and(|id| {
+                    s.messages.iter().rev().any(|entry| matches!(&entry.line, ChatLine::Text(original)
+                        if original.msg_id == id && original.sender_leaf == s.own_leaf && resolve_text_room(original.room_id) == room))
+                });
                 if away {
                     if m.msg_id != [0; 16] {
                         s.unread_first.entry(room).or_insert(m.msg_id);
                     }
-                    let reply = m.rich.as_ref().and_then(|rich| rich.reply_to).is_some_and(|id| {
-                        s.messages.iter().rev().any(|entry| matches!(&entry.line, ChatLine::Text(original)
-                            if original.msg_id == id && original.sender_leaf == s.own_leaf && resolve_text_room(original.room_id) == room))
-                    });
                     if (mention && !s.is_dm) || reply {
                         let entry = s.attention.entry(room).or_default();
                         entry.mentions = entry.mentions.saturating_add(u32::from(mention && !s.is_dm));
                         entry.replies = entry.replies.saturating_add(u32::from(reply));
                     }
                 }
-                if mention && away && mention_chime_ok(&mut self.mention_chimes, m.sender_leaf, now_ms) {
-                    chime = Some(crate::sounds::Chime::Mention);
-                } else if away && chime.is_none() {
-                    chime = Some(crate::sounds::Chime::Message);
+                use freespeak_core::settings::NodeAlertMode;
+                let mode = s.roster_id.filter(|_| !s.is_dm).map_or(NodeAlertMode::Follow, |hub| {
+                    self.settings.node_notifications(hub, room).mode_at(now_ms)
+                });
+                let allowed = mode.allows(mention || reply);
+                if allowed && away {
+                    let directed = mention || (reply && mode == NodeAlertMode::Directed);
+                    if directed && mention_chime_ok(&mut self.mention_chimes, m.sender_leaf, now_ms) {
+                        chime = Some((room, crate::sounds::Chime::Mention));
+                    } else if chime.is_none() && mode == NodeAlertMode::Follow {
+                        chime = Some((room, crate::sounds::Chime::Message));
+                    }
                 }
-                if !focused && self.settings.notify_on_message {
+                if allowed && !focused && self.settings.notify_on_message {
                     let room = s.rooms.room(resolve_text_room(m.room_id)).map(|r| r.name.clone()).unwrap_or_default();
                     let shown = crate::markdown::plain(&m.text).chars().take(140).collect::<String>();
                     notify = Some(if self.settings.notify_show_text && !shown.is_empty() {
@@ -2327,17 +2331,19 @@ impl Model {
             if s.rooms.voice_room_of(own) == Some(room) {
                 let after = s.rooms.voice_peers_of(own);
                 if after.len() > before.len() {
-                    chime = Some(crate::sounds::Chime::Join);
+                    chime = Some((room, crate::sounds::Chime::Join));
                 } else if after.len() < before.len() {
-                    chime = Some(crate::sounds::Chime::Leave);
+                    chime = Some((room, crate::sounds::Chime::Leave));
                 }
             }
         }
         if chime.is_some() {
             bits |= dirty::VOICE;
         }
-        if let Some(c) = chime {
-            crate::sounds::play(&self.settings, c);
+        if let Some((room, c)) = chime {
+            let volume = crate::text_workspace::node_preference(s, room).map_or(100, |p| p.volume);
+            let theme = crate::text_workspace::node_themes(s, room).sound;
+            crate::sounds::play_at(&self.settings, c, volume, theme, crate::text_workspace::node_file(s, room, false));
         }
         self.plugins.voice_changed(s);
         for (room, author, text, mention) in heard {
@@ -2641,6 +2647,7 @@ pub fn note_incoming_text(s: &mut SessionState, sender_leaf: u32, room_id: u32, 
 }
 
 pub fn apply_room_state(s: &mut SessionState, state: RoomState) {
+    crate::text_workspace::reconcile_node_preferences(s, &state);
     s.rooms = state;
     reconcile_text_access(s);
 }
@@ -3222,7 +3229,6 @@ impl Model {
             &freespeak_core::gifs::GifSearchConfig::from_settings(&self.settings),
             self.settings.http_proxy.as_deref(),
             host_allows,
-            self.giphy_key.is_some(),
         )
     }
 

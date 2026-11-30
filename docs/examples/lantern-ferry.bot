@@ -1,0 +1,5 @@
+name=Lantern Ferry
+recipe=card_trail
+set.command=ferry
+set.pages=pier | The last ferry | The ferryman offers you the helm. Which bank do you aim for?\nmarket | Night market | A glassblower catches the lamplight in a bottle and hands it to you.\nmarsh | Reed marsh | You cut the engine. In the reeds, a thousand fireflies blink back.
+set.paths=pier | Follow the lanterns | market\npier | Steer into the reeds | marsh\nmarket | Take the ferry back | pier

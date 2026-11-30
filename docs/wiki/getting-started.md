@@ -94,3 +94,21 @@ At the top are the buttons **Host a hub**, **Join with invite** and **Add friend
 - [Joining a hub](joining.md)
 - [Voice](voice.md)
 - [Keyboard shortcuts](keyboard-shortcuts.md)
+
+## Keeping hubs and friends handy
+
+Right-click a hub or friend in the navigation rail and choose **Add to favorites**. Favorites appear first in their group and at the top of the quick switcher. FreeSpeak saves them on this device.
+
+## Customize your personal Home feed
+
+Open **Customize Home → Feed sections**. Show or hide **Online now**, **Friends**, **Hubs you host**, **Hubs you've joined**, **Favorites**, and **Unread conversations**. Drag sections in the editor or use their up and down arrows to change the order.
+
+The feed uses the presence and unread information already available on this device. **Restore default feed** brings back the initial sections and order. You can change your Home background and music from the same panel.
+
+Choose **Home views → Save current view** to keep a named copy of the current section order and visibility. For example, put **Unread conversations** and **Favorites** first in a view for catching up, and save another view for browsing hubs. Switch between them from **Home views**. Under **Manage Home views**, you can rename a view, update it from the current feed, or remove it. FreeSpeak saves up to 12 views on this device.
+
+### Group friends and hubs into collections
+
+Choose **Customize Home → New collection** and give it a name. Open a friend's or hub's menu, choose **Collections**, and check every group where you want it to appear. Uncheck a group to remove that entry. The options beside each collection let you rename, reorder, or remove it. Removing a collection keeps the friends and hubs in your roster.
+
+Your collections are saved on this device. Use **Feed sections** to move or hide the **Collections** section, and use **Home views** to save layouts with or without it.

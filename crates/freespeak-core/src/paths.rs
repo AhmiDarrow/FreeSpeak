@@ -182,10 +182,6 @@ impl DataDir {
         self.root.join("bot-dm-allow.txt")
     }
 
-    /// The user's own GIPHY API key, sealed with the local identity.
-    pub fn giphy_key(&self) -> PathBuf {
-        self.root.join("giphy-key.bin")
-    }
 }
 
 impl AsRef<Path> for DataDir {

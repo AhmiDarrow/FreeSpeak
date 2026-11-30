@@ -475,13 +475,7 @@ fn shell(ui: &Ui, fs: &Fs, win: &Window, ptt: &ForegroundPtt) -> El {
         .align(Align::Stretch)
         .child(rail)
         .child(main);
-    let workspace = root.clone();
-    let (rev, f) = (fs.revs.settings, fs.clone());
-    let root = root.bind(move || {
-        rev.get();
-        let reverse = f.with(|m| m.settings.navigation_right) != crate::lang::is_rtl();
-        let _ = workspace.clone().layout(|l| l.reverse = reverse);
-    });
+    let root = views::Sidebar::Navigation.layout(fs, root);
     // On the window itself, so they work when nothing has focus too.
     keys(fs, &ui.root(), ptt);
     // Everything that can be used says what it does when the pointer rests on it.

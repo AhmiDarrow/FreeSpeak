@@ -32,7 +32,6 @@ pub fn unavailable_text(why: Unavailable) -> &'static str {
         Unavailable::HostRoute => t("Searching through the host is not available yet. Choose Direct or My proxy in Settings > Chat."),
         Unavailable::CustomProvider => t("Only GIPHY is built in. Turn online search off and on again in Settings > Chat to use it."),
         Unavailable::NoProxy => t("Set a proxy in Settings > Chat, or choose Direct."),
-        Unavailable::NoKey => t("Add your own GIPHY API key in Settings > Chat to search."),
     }
 }
 
@@ -189,7 +188,7 @@ impl Panel {
 
     /// Asks for a page. `offset` 0 starts the results over; a later offset of the same
     /// `query` adds to them.
-    pub fn search(&self, app: &App, route: Route, key: String, query: Query, rating: String, offset: u32) {
+    pub fn search(&self, app: &App, route: Route, query: Query, rating: String, offset: u32) {
         let s = &self.s;
         let append = offset > 0 && s.shown.get_untracked().ok().flatten().as_ref() == Some(&query);
         if !append {
@@ -202,7 +201,7 @@ impl Panel {
         let (me, app2, route2) = (self.clone(), app.clone(), route.clone());
         let done = app.completion(move |result: Result<giphy::Page, String>| me.page_arrived(&app2, &route2, gen, append, result));
         std::thread::spawn(move || {
-            let result = giphy::fetch_page(&route, &key, &query, &rating, offset).map_err(|e| crate::lang::error(&e));
+            let result = giphy::fetch_page(&route, &query, &rating, offset).map_err(|e| crate::lang::error(&e));
             done.complete(result);
         });
     }

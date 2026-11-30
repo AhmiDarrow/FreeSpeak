@@ -1407,7 +1407,7 @@ fn card(ui: &Ui, fs: &Fs, d: Deco, line: &crate::views::chat::Line, seed: u64) -
 pub struct Shell {
     pub deco: Deco,
     pub bg: Rgb,
-    /// Builds the art, with the panels on its `left` (or none) and `right`.
+    /// Builds the art, optional node sidebar, and chat.
     #[allow(clippy::type_complexity)]
     pub build: Rc<dyn Fn(&Ui, &Fs, bool) -> (El, Option<El>, El)>,
 }
@@ -1427,7 +1427,7 @@ pub fn shell(ui: &Ui, fs: &Fs, win: &Window, s: Shell) -> El {
         untrack(|| {
             holder.clear();
             let unit = u.theme().spacing.unit;
-            let (art, left, right) = (s.build)(&u, &f, wide);
+            let (art, nodes, chat) = (s.build)(&u, &f, wide);
             let top = top_bar(&u, &f, now, wide).style(Style::new().background(col(d.bar))).paint(move |cx| planks(cx, d.bar, d.bar_dark, d.bar_light, 16.0, 7));
             let bar = w::wrap(&u)
                 .fill_width()
@@ -1440,25 +1440,45 @@ pub fn shell(ui: &Ui, fs: &Fs, win: &Window, s: Shell) -> El {
                 .child(controls(&u, &f, d, now, people));
             let share = stage::share_stage(&u, &f, &win);
             let mid = if wide {
-                let mut row = w::row(&u).grow(1.0).fill_width().align(Align::Stretch).layout(|l| l.min_height = Length::Px(0.0));
-                if let Some(l) = left {
-                    row = row.child(l.width(230.0).layout(|l| l.shrink = 0.0));
+                let content = w::row(&u).grow(1.0).align(Align::Stretch)
+                    .layout(|l| { l.min_height = Length::Px(0.0); l.min_width = Length::Px(0.0); })
+                    .child(art.grow(1.0).layout(|l| l.min_width = Length::Px(0.0)))
+                    .child(chat.width(360.0).layout(|l| l.shrink = 0.0));
+                if let Some(nodes) = nodes {
+                    let docks = crate::views::Sidebar::Nodes;
+                    let side = nodes.width(230.0).layout(|l| l.shrink = 0.0);
+                    let row = w::row(&u).grow(1.0).fill_width().align(Align::Stretch)
+                        .layout(|l| l.min_height = Length::Px(0.0)).child(side).child(content);
+                    docks.layout(&f, row)
+                } else {
+                    content.fill_width()
                 }
-                row.child(art.grow(1.0).layout(|l| l.min_width = Length::Px(0.0))).child(right.width(360.0).layout(|l| l.shrink = 0.0))
             } else {
                 // A phone scrolls the scene, the side list and the messages as one page, so
                 // none of them is squeezed to nothing; the messages keep a readable height.
                 let mut c = w::column(&u).fill_width();
                 c = c.child(art.height(300.0).fill_width().layout(|l| l.shrink = 0.0));
-                if let Some(l) = left {
-                    c = c.child(l.fill_width().layout(|l| l.shrink = 0.0));
+                if let Some(nodes) = nodes {
+                    c = c.child(nodes.fill_width().layout(|l| l.shrink = 0.0));
                 }
-                let c = c.child(right.height(460.0).fill_width().layout(|l| l.shrink = 0.0));
+                let c = c.child(chat.height(460.0).fill_width().layout(|l| l.shrink = 0.0));
                 w::scroll(&u).grow(1.0).fill_width().layout(|l| l.min_height = Length::Px(0.0)).child(c)
             };
             let _ = holder.clone().child(top).child(share).child(mid).child(bar);
         });
     })
+}
+
+/// Keep the placement control inside the themed sidebar.
+pub fn node_sidebar(ui: &Ui, fs: &Fs, deco: Deco, body: El, wide: bool) -> El {
+    let body = if wide {
+        w::column(ui).gap(ui.theme().spacing.unit).layout(|l| l.min_height = Length::Px(0.0))
+            .child(w::row(ui).justify(Justify::End).child(crate::views::Sidebar::Nodes.move_button(ui, fs)))
+            .child(body.grow(1.0))
+    } else {
+        body
+    };
+    panel(ui, deco, body)
 }
 
 /// A side panel of the shell: dark wood (or deck) with padding.

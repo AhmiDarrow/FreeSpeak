@@ -1039,6 +1039,7 @@ fn chat(ui: &Ui, fs: &Fs) -> El {
         .child(notifications(ui, fs))
         .child(history(ui, fs))
         .child(sounds(ui, fs))
+        .child(personal_melodies(ui, fs))
         .child(received_files(ui, fs))
         .child(scanning(ui, fs))
         .child(privacy(ui, fs))
@@ -1048,6 +1049,8 @@ fn chat_options(ui: &Ui, fs: &Fs) -> El {
     section(ui, t("Chat")).opened()
         .child(toggle(ui, fs, t("Show timestamps"), |s| s.show_timestamps, |s, v| s.show_timestamps = v))
         .child(toggle(ui, fs, t("Compact message list"), |s| s.compact_chat, |s, v| s.compact_chat = v))
+        .child(toggle_about(ui, fs, t("Enter starts a new line"), &crate::views::chat::multiline_send_hint(ui),
+            |s| s.enter_newline, |s, v| s.enter_newline = v))
         .child(toggle(ui, fs, t("Show pictures in the chat"), |s| s.inline_images, |s, v| s.inline_images = v))
         .child(toggle(ui, fs, t("Play animated GIFs"), |s| s.animate_gifs, |s, v| s.animate_gifs = v))
         .child(toggle(ui, fs, t("Reduce motion (hold animations on the first frame)"), |s| s.reduced_motion, |s, v| s.reduced_motion = v))
@@ -1148,6 +1151,53 @@ fn sounds(ui: &Ui, fs: &Fs) -> El {
         .child(help(ui, t("The sounds are made by FreeSpeak itself and play on the speaker chosen in Voice."))).into()
 }
 
+fn personal_melodies(ui: &Ui, fs: &Fs) -> El {
+    use crate::sounds::{self, Chime};
+    use freespeak_core::settings::MELODY_BEATS;
+
+    let event = Signal::new(0usize);
+    let unit = ui.theme().spacing.unit;
+    let pick = w::segmented(ui, t("Event"), &[t("Mention"), t("Message"), t("Joins"), t("Leaves")], event);
+    let (f, rev) = (fs.clone(), fs.revs.settings);
+    let score = Memo::new(move || {
+        rev.get();
+        f.with(|m| m.settings.melodies[event.get()].clone())
+    });
+    let current = w::text(ui, move || {
+        let melody = score.get();
+        if melody.is_empty() { t("Using the usual chime").to_owned() }
+        else { melody.chars().map(|note| note.to_string()).collect::<Vec<_>>().join("  ") }
+    });
+    let mut keys = w::wrap(ui).gap(unit);
+    for note in ['C', 'D', 'E', 'F', 'G', 'A', 'B', '-'] {
+        let label = if note == '-' { t("Rest").to_owned() } else { note.to_string() };
+        let f = fs.clone();
+        keys = keys.child(w::button(ui, label, move || {
+            let i = event.get();
+            f.act_on(0, move |m| m.change_settings(|s| {
+                if s.melodies[i].len() < MELODY_BEATS { s.melodies[i].push(note); }
+            }));
+        }).disabled(move || score.get().len() >= MELODY_BEATS));
+    }
+    let mut actions = w::wrap(ui).gap(unit);
+    let f = fs.clone();
+    actions = actions.child(w::button(ui, t("Play"), move || {
+        f.with(|m| sounds::preview(&m.settings, Chime::EDITABLE[event.get()]));
+    }));
+    for (label, clear) in [(t("Remove last beat"), false), (t("Use usual chime"), true)] {
+        let f = fs.clone();
+        actions = actions.child(w::button(ui, label, move || {
+            let i = event.get();
+            f.act_on(0, move |m| m.change_settings(|s| {
+                if clear { s.melodies[i].clear(); } else { s.melodies[i].pop(); }
+            }));
+        }).variant("quiet").disabled(move || score.get().is_empty()));
+    }
+    section(ui, t("Personal melodies"))
+        .child(help(ui, t("Choose an event, then add up to eight notes or rests. Each change is saved on this device.")))
+        .child(pick).child(current).child(keys).child(actions).into()
+}
+
 fn received_files(ui: &Ui, fs: &Fs) -> El {
     let choices = vec![
         (t("Take pictures, ask for the rest").to_owned(), "pictures".to_owned()),
@@ -1201,9 +1251,8 @@ fn scanning(ui: &Ui, fs: &Fs) -> El {
     .child(updates)
 }
 
-/// Route, rating and the user's own API key for GIPHY search.
+/// Route and rating for GIPHY search.
 fn giphy(ui: &Ui, fs: &Fs) -> El {
-    use freespeak_core::giphy;
     let unit = ui.theme().spacing.unit;
     let routes = vec![(t("Off").to_owned(), "off".to_owned()), (t("My proxy").to_owned(), "proxy".to_owned()), (t("Direct (leaks my IP)").to_owned(), "direct".to_owned())];
     let ratings: Vec<(String, String)> = [("g", "G"), ("pg", "PG"), ("pg-13", "PG-13"), ("r", "R")].iter().map(|(v, l)| ((*l).to_owned(), (*v).to_owned())).collect();
@@ -1217,82 +1266,12 @@ fn giphy(ui: &Ui, fs: &Fs) -> El {
     })
     .variant("error");
 
-    let hint_saved = t("Key saved on this device. Paste a new one to replace it.");
-    let hint_none = t("Paste the API key of your GIPHY app");
-    let key_field = Rc::new(std::cell::RefCell::new(None::<remedy_ui::TextField>));
-    let make = |hint: &'static str, slot: Rc<std::cell::RefCell<Option<remedy_ui::TextField>>>, u: Ui| {
-        move || {
-            let field = w::secret_input(&u, t("Your GIPHY API key")).placeholder(hint);
-            *slot.borrow_mut() = Some(field.clone());
-            field.el()
-        }
-    };
-    let (rev, f) = (fs.revs.settings, fs.clone());
-    let has_key = Memo::new(move || {
-        rev.get();
-        f.with(|m| m.giphy_key.is_some())
-    });
-    let field_el = show(ui, move || has_key.get(), make(hint_saved, key_field.clone(), ui.clone())).fallback(make(hint_none, key_field.clone(), ui.clone())).el();
-
-    let (f1, f2, f3, k1, k2) = (fs.clone(), fs.clone(), fs.clone(), key_field.clone(), key_field.clone());
-    let save = w::button(ui, t("Save key"), move || {
-        let draft = k1.borrow().as_ref().map(|k| k.take_secret().expose().trim().to_owned()).unwrap_or_default();
-        let back = draft.clone();
-        let saved = f1.act(move |m| match giphy::save_key(&m.data_dir, &draft) {
-            Ok(()) => {
-                m.giphy_key = Some(draft);
-                m.status = Some(t("GIPHY key saved on this device.").into());
-                true
-            }
-            Err(e) => {
-                m.error = Some(crate::lang::error(&e));
-                false
-            }
-        });
-        // A key that was not taken stays in the box to be corrected, as before.
-        if !saved {
-            if let Some(k) = k1.borrow().as_ref() {
-                k.set_value(&back);
-            }
-        }
-    })
-    .variant("quiet");
-    let remove = {
-        let u = ui.clone();
-        when(ui, move || has_key.get(), move || {
-            let (f, k) = (f2.clone(), k2.clone());
-            w::button(&u, t("Remove key"), move || {
-                if let Some(k) = k.borrow().as_ref() {
-                    let _ = k.take_secret();
-                }
-                f.act(|m| match giphy::clear_key(&m.data_dir) {
-                    Ok(()) => {
-                        m.giphy_key = None;
-                        m.status = Some(t("Removed the GIPHY key from this device.").into());
-                    }
-                    Err(e) => m.error = Some(crate::lang::error(&e)),
-                });
-            })
-            .variant("quiet")
-        })
-    };
-    let get = w::button(ui, t("Get a free key…"), move || {
-        f3.act(|m| {
-            if let Err(e) = freespeak_core::update::open_url(giphy::DEVELOPERS_URL) {
-                m.error = Some(crate::lang::error(&e));
-            }
-        });
-    })
-    .variant("quiet");
     w::column(ui)
         .fill_width()
         .gap(unit * 3.0)
         .child(w::field(ui, t("Route search through"), segmented(ui, fs, t("Route search through"), routes, |s| s.gif_search_via.clone(), |s, v| s.gif_search_via = v)))
         .child(host_route)
         .child(w::field(ui, t("Content rating"), segmented(ui, fs, t("Content rating"), ratings, |s| s.gif_search_rating.clone(), |s, v| s.gif_search_rating = v)))
-        .child(w::field(ui, t("Your GIPHY API key"), field_el))
-        .child(w::wrap(ui).gap(unit * 2.0).child(save).child(remove).child(get))
-        .child(help(ui, t("FreeSpeak has no service of its own and ships no key. To get a free key, sign in at developers.giphy.com, choose Create an App, pick API, and paste the key here. It is stored on this device only, encrypted with your local identity, and sent only to GIPHY.")))
 }
 
 fn privacy(ui: &Ui, fs: &Fs) -> El {

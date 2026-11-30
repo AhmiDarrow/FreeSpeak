@@ -4,7 +4,7 @@
 //! included), so every skin styles them.
 
 use remedy_ui::core::Color;
-use remedy_ui::style::{ensure_contrast, States, StylePatch, StyleSheet, Theme};
+use remedy_ui::style::{ensure_contrast, BorderEdge, BorderSide, States, StylePatch, StyleSheet, Theme};
 
 /// Small text needs 4.5:1 against what is behind it (WCAG AA), in every skin.
 const AA: f32 = 4.5;
@@ -123,7 +123,14 @@ pub fn sheet(t: &Theme) -> StyleSheet {
     s.rule("column", Some("message"), States::FOCUS_WITHIN, StylePatch::new().background(mix(c.bg, c.text, 0.03)));
     s.rule("column", Some("message"), States::FOCUS_VISIBLE, StylePatch::new().outline(d.focus).outline_width(2.0));
     s.rule("row", Some("toolbar"), States::NONE, StylePatch::new().background(raised).border(d.line).border_width(1.0).radius(r));
-    s.rule("row", Some("quote"), States::NONE, StylePatch::new().border(d.line).border_width(0.0));
+    let quote = mix(c.panel, c.accent, 0.07).with_alpha(1.0);
+    let quote_ratio = if contrast { 7.0 } else { AA };
+    s.rule("column", Some("quote"), States::NONE, StylePatch::new().background(quote).radius(r)
+        .border_side(BorderEdge::Start, BorderSide::new(3.0, ensure_contrast(c.accent, quote, 3.0))));
+    s.rule("label", Some("quote-author"), States::NONE, StylePatch::new().text_size(small).weight(700.0)
+        .foreground(ensure_contrast(c.text, quote, quote_ratio)));
+    s.rule("label", Some("quote-excerpt"), States::NONE, StylePatch::new().text_size(small)
+        .foreground(ensure_contrast(c.muted, quote, quote_ratio)));
     s.rule("row", Some("reaction"), States::NONE, StylePatch::new().background(raised).radius(r));
     s.rule("row", Some("reaction"), States::HOVER, StylePatch::new().background(d.hover));
     s.rule("row", Some("reaction"), States::SELECTED, StylePatch::new().background(d.selected).border(c.accent).border_width(1.0));
@@ -205,6 +212,32 @@ pub fn sheet(t: &Theme) -> StyleSheet {
             .border(edge).border_width(1.0).radius(t.radii.medium.max(8.0))
             .shadow(shadow(7.0, 22.0, 0.32)));
     }
+    // Keep menu labels on a known surface, including over painted hub scenes.
+    // The leading edge follows the reading direction when a submenu is open.
+    let menu = mix(c.panel, c.card, 0.45).with_alpha(1.0);
+    let menu_ratio = if contrast { 7.0 } else { AA };
+    s.rule("menu", None, States::NONE, StylePatch::new().background(menu).background_layers([])
+        .foreground(ensure_contrast(c.text, menu, menu_ratio)));
+    for (variant, ink, tint) in [(None, c.text, c.accent), (Some("danger"), c.danger, c.danger)] {
+        s.rule("menu_item", variant, States::NONE, StylePatch::new()
+            .foreground(ensure_contrast(ink, menu, menu_ratio)));
+        for (state, amount) in [(States::SELECTED, 0.08), (States::FOCUS, 0.18), (States::FOCUS_VISIBLE, 0.18)] {
+            let surface = mix(menu, tint, amount);
+            let marker = ensure_contrast(tint, surface, 3.0);
+            let mut row = StylePatch::new().background(surface)
+                .foreground(ensure_contrast(ink, surface, menu_ratio))
+                .border_side(BorderEdge::Start, BorderSide::new(2.0, marker));
+            if state == States::FOCUS_VISIBLE {
+                row = row.outline(marker).outline_width(if contrast { 2.0 } else { 1.0 });
+            }
+            s.rule("menu_item", variant, state, row);
+        }
+    }
+    let keycap = mix(menu, c.muted, 0.09);
+    s.rule("menu_shortcut", None, States::NONE, StylePatch::new().background(keycap)
+        .foreground(ensure_contrast(c.muted, keycap, menu_ratio)).mono(true)
+        .border(edge).border_width(1.0).radius(r)
+        .padding(remedy_ui::core::Insets::symmetric(t.spacing.unit * 0.25, t.spacing.unit)));
     for kind in ["button", "icon_button", "rail_tile"] {
         s.rule(kind, None, States::NONE, StylePatch::new().background_layers(sheen.clone())
             .radius(t.radii.small.max(6.0)));
@@ -271,6 +304,39 @@ mod tests {
     use super::*;
     use freespeak_core::settings::Settings;
     use remedy_ui::style::{Shadow, StyleKey};
+
+    #[test]
+    fn menus_and_reply_quotes_read_on_every_theme_and_skin() {
+        let base = StylePatch::default();
+        for id in freespeak_core::skins::builtin_ids() {
+            let skin = freespeak_core::skins::builtin(id).unwrap();
+            for theme in crate::themes::all() {
+                let mut palette = crate::skin::theme(&skin).0;
+                (theme.tune)(&mut palette);
+                for high in [false, true] {
+                    if high { apply_preferences(&mut palette, &Settings { stronger_contrast: true, ..Settings::default() }); }
+                    let mut sheet = sheet(&palette);
+                    let mut get = |widget, variant, states| sheet.resolve(&StyleKey { widget, variant, states }, &base, &base);
+                    let key = get("menu_shortcut", "", States::NONE);
+                    let ratio = if high { 7.0 } else { AA };
+                    let readable = |fg: Color, bg: Color| fg.over(bg).contrast(bg) + 0.001 >= ratio;
+                    let quote = get("column", "quote", States::NONE);
+                    for label in ["quote-author", "quote-excerpt"] {
+                        assert!(readable(get("label", label, States::NONE).foreground, quote.background), "{id}/{} {label}", theme.id);
+                    }
+                    assert!(key.mono && readable(key.foreground, key.background), "{id}/{} shortcut", theme.id);
+                    for variant in ["", "danger"] {
+                        for state in [States::NONE, States::SELECTED, States::FOCUS, States::FOCUS_VISIBLE] {
+                            let row = get("menu_item", variant, state);
+                            let bg = if state == States::NONE { get("menu", "", state).background } else { row.background };
+                            assert!(readable(row.foreground, bg), "{id}/{} {variant} {state:?}", theme.id);
+                            if state == States::FOCUS_VISIBLE { assert!(row.outline_width >= 1.0); }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn accessibility_and_lightweight_styles_cover_every_built_in_theme() {

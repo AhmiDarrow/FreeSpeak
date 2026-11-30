@@ -379,7 +379,12 @@ pub fn tab(ui: &Ui, fs: &Fs) -> El {
         .child(sec(t("Panel layout"))
             .child(s::toggle(ui, fs, t("Navigation rail on the right"), |s| s.navigation_right, |s, v| s.navigation_right = v))
             .child(s::toggle(ui, fs, t("Node sidebar on the right"), |s| s.nodes_right, |s, v| s.nodes_right = v))
-            .child(s::toggle(ui, fs, t("Screen sharing panel on the left"), |s| s.share_left, |s, v| s.share_left = v)))
+            .child(s::toggle(ui, fs, t("Screen sharing panel on the left"), |s| s.share_left, |s, v| s.share_left = v))
+            .child(s::slider_setting(ui, fs, t("Docked chat width"), (260.0, 640.0, 10.0),
+                |s| f64::from(s.chat_dock_width), |s, v| s.chat_dock_width = v.round() as u16, |v| format!("{v:.0} px")))
+            .child(s::slider_setting(ui, fs, t("Stacked chat height"), (25.0, 60.0, 1.0),
+                |s| f64::from(s.chat_stack_percent), |s, v| s.chat_stack_percent = v.round() as u8, |v| format!("{v:.0}%")))
+            .child(super::workspaces::settings(ui, fs)))
         .child(sec(t("Skin")).child(skin_part))
         .child(sec(t("Fonts")).child(fonts))
         .child(ring)
@@ -421,58 +426,115 @@ fn theme_part(ui: &Ui, fs: &Fs) -> El {
     let unit = ui.theme().spacing.unit;
     let rev = fs.revs.settings;
     let rooms = fs.revs.rooms;
-    let tiles = w::wrap(ui).gap(unit * 2.0).semantics(remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Group).label(t("Theme").to_owned()));
+    let tiles = w::wrap(ui).gap(unit * 2.0).semantics(remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Group).label(t("Default theme").to_owned()));
     for info in crate::themes::all() {
         let _ = tiles.clone().child(theme_tile(ui, fs, info));
     }
     let people_part = people_themes(ui, fs);
-    // The space's theme: its name and policy, and (Optional) the switch to set it aside.
+    // The hub theme and its policy.
     let f1 = fs.clone();
     let space = remedy_ui::reactive::Memo::new(move || {
         rev.get();
         rooms.get();
         f1.with(|m| {
             let r = crate::themes::current(m);
-            let fp = crate::themes::space_of(m).map(|(fp, p)| (fp, p.theme_policy));
-            r.space_theme.clone().zip(fp).map(|(st, (fp, policy))| (st, fp, policy, r.why.clone()))
+            let (_, policy) = crate::themes::space_of(m)?;
+            let id = r.space_theme?;
+            let name = crate::themes::find(&id).map(|i| t(i.name).to_owned())
+                .or_else(|| (!policy.theme_name.is_empty()).then(|| tf!("{} by {}", policy.theme_name, policy.theme_author)))
+                .unwrap_or(id);
+            Some((name, policy.theme_policy, r.why))
         })
     });
-    let (u, f2) = (ui.clone(), fs.clone());
-    let space_part = remedy_ui::show(ui, move || space.with(Option::is_some), move || {
-        let Some((st, fp, policy, why)) = space.get() else { return w::column(&u) };
-        let name = crate::themes::find(&st).map(|i| t(i.name).to_owned()).or_else(|| {
-            f2.with(|m| crate::themes::space_of(m).filter(|(_, p)| !p.theme_name.is_empty()).map(|(_, p)| tf!("{} by {}", p.theme_name, p.theme_author)))
-        }).unwrap_or(st.clone());
-        let col = w::column(&u).fill_width().gap(unit * 2.0);
-        let col = match why {
-            crate::themes::Why::Fallback(w) | crate::themes::Why::Blocked(w) => col.child(s::help(&u, &w)),
-            _ => col,
-        };
-        if policy == freespeak_core::host_settings::ThemePolicy::Required {
-            col.child(s::help(&u, &tf!("This hub's host requires the {} theme here. Your choice below applies everywhere else.", name)))
-        } else {
-            let fp2 = fp.clone();
-            let own = s::setting(&f2, move |s| s.own_theme_in.contains(&fp), move |s, v| {
-                s.own_theme_in.retain(|x| x != &fp2);
-                if v {
-                    s.own_theme_in.push(fp2.clone());
-                }
-            });
-            col.child(s::help(&u, &tf!("This hub suggests the {} theme.", name)))
-                .child(w::switch(&u, t("Use my own theme in this hub"), own))
-        }
-    })
-    .el();
+    let notice = w::column(ui).fill_width().gap(unit * 2.0);
+    let (u, children) = (ui.clone(), notice.clone());
+    let space_part = notice.bind(move || {
+        let detail = space.get();
+        untrack(|| {
+            children.clear();
+            let Some((name, policy, why)) = detail else { return };
+            if let crate::themes::Why::Fallback(reason) | crate::themes::Why::Blocked(reason) = why {
+                let _ = children.clone().child(s::help(&u, &reason));
+            }
+            let text = if policy == freespeak_core::host_settings::ThemePolicy::Required {
+                tf!("This hub's host requires the {} theme here. Your choice below applies everywhere else.", name)
+            } else {
+                tf!("This hub suggests the {} theme.", name)
+            };
+            let _ = children.clone().child(s::help(&u, &text));
+        });
+    });
     let downloads = vec![(t("Ask first").to_owned(), "ask".to_owned()), (t("Allow").to_owned(), "allow".to_owned()), (t("Never").to_owned(), "never".to_owned())];
     w::column(ui)
         .fill_width()
         .gap(unit * 3.0)
         .child(s::help(ui, t("A theme is a whole way of presenting a hub: where the nodes are, how people and talk are shown, and how you reach the controls. Ctrl+Shift+T goes back to Traditional, except in a hub whose host requires its theme.")))
+        .child(space_part)
+        .child(personal_theme_picker(ui, fs))
+        .child(w::heading(ui, 3, t("Default theme")))
         .child(tiles)
         .child(people_part)
-        .child(space_part)
         .child(w::field(ui, t("Themes a hub sends"), s::segmented(ui, fs, t("Themes a hub sends"), downloads, |s| s.downloaded_themes.clone(), |s, v| s.downloaded_themes = v)))
         .child(s::help(ui, t("Built-in themes are never downloaded. A theme sent by a hub runs in a sandbox and can never change what the safety number, invites or permission prompts say.")))
+}
+
+fn personal_theme_picker(ui: &Ui, fs: &Fs) -> El {
+    use freespeak_core::settings::HubTheme;
+
+    let (f, rev) = (fs.clone(), fs.revs);
+    let choices = remedy_ui::reactive::Memo::new(move || {
+        rev.screen.get();
+        rev.rooms.get();
+        rev.settings.get();
+        f.with(|m| {
+            let (hub, fp) = crate::themes::personal_theme_hub(m)?;
+            let mut options = vec![
+                (t("Follow the hub or my default").to_owned(), HubTheme::Follow),
+                (t("Use my own theme in this hub").to_owned(), HubTheme::Default),
+            ];
+            options.extend(crate::themes::all().iter().map(|info| (t(info.name).to_owned(), HubTheme::Theme(info.id.to_owned()))));
+            options.extend(m.custom_themes.own().iter().map(|entry| {
+                (entry.pkg.manifest.name.clone(), HubTheme::Theme(entry.id.to_owned()))
+            }));
+            if let Some(choice @ HubTheme::Theme(id)) = m.settings.hub_themes.get(&hub) {
+                if !options.iter().any(|(_, value)| value == choice) {
+                    options.push((tf!("Unavailable theme: {}", id), choice.clone()));
+                }
+            }
+            Some((hub, fp, options))
+        })
+    });
+    let holder = w::column(ui).fill_width();
+    let (out, u, f) = (holder.clone(), ui.clone(), fs.clone());
+    holder.bind(move || {
+        let choices = choices.get();
+        untrack(|| {
+            out.clear();
+            let Some((hub, fp, choices)) = choices else { return };
+            let (names, values) = choices.into_iter().unzip();
+            let index = s::index_value(&f, values, move |m| {
+                m.settings.hub_themes.get(&hub).cloned().unwrap_or_else(|| {
+                    if m.settings.own_theme_in.contains(&fp) { HubTheme::Default } else { HubTheme::Follow }
+                })
+            }, move |m, choice| {
+                if crate::themes::personal_theme_hub(m).is_none_or(|(active, _)| active != hub) {
+                    return;
+                }
+                if let HubTheme::Theme(id) = &choice {
+                    if crate::themes::find(id).is_none() && !m.custom_themes.own().iter().any(|theme| theme.id == id) {
+                        return;
+                    }
+                    m.themes_set_aside.remove(id);
+                    m.theme_strikes.remove(id);
+                }
+                m.change_settings(|settings| {
+                    settings.hub_themes.insert(hub, choice);
+                });
+            });
+            let label = t("Theme for this hub");
+            let _ = out.clone().child(w::field(&u, label, w::select(&u, label, names, index)));
+        });
+    })
 }
 
 /// Themes people made (docs/themes.md): the person's own, each marked as someone else's

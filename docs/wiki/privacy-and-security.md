@@ -55,8 +55,9 @@ Searching GIPHY sends your search words and your IP address to GIPHY. To use it,
 
 1. You turn on **Enable online GIF search with GIPHY** in Settings → Chat → **Privacy**.
 2. You choose **Route search through**: **Direct** (GIPHY sees your IP address) or **My proxy**.
-3. You save your own free GIPHY key under **Your GIPHY API key**. Get one at [developers.giphy.com](https://developers.giphy.com/dashboard/).
-4. The host of the hub allows it.
+3. The host of the hub allows it.
+
+FreeSpeak uses its own GIPHY application key.
 
 When you send a GIF from GIPHY, your device downloads it and sends it encrypted. The people you send it to never contact GIPHY.
 

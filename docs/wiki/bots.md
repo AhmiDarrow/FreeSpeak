@@ -36,6 +36,36 @@ A **scope** is one thing a bot is allowed to do:
 
 ## Managing bots
 
+### Build a branching tour or story
+
+A **card trail** lets members explore a hub guide, game or story by pressing buttons in chat. Each choice posts the next card in the same node. Two people can choose different buttons on the opening card and follow both branches.
+
+To try it, copy `docs/examples/lantern-ferry.bot` from the FreeSpeak repository into your host console's working folder and run `/bot-add lantern-ferry.bot`. Open the text node to the bot using the node setup described below, then type `!ferry`. Take the lantern route to find a return trip, or steer into the reeds for an ending.
+
+To make your own, change `set.command` and edit these two lists in the bot file. Separate entries with a literal `\n`.
+
+- In `set.pages`, write each card as `key | title | text`. The first card opens the trail. Give each card a unique key such as `pier` or `night-market`.
+- In `set.paths`, write each button as `from key | button label | destination key`. Buttons appear in the order you list them. Link back to an earlier card for a loop, or leave a card without outgoing buttons for an ending.
+
+### Make a prompt deck for your hub
+
+Hosts can write a deck of up to 64 distinct cards for an art challenge, game night, or conversation starter. With the default settings, members type `!draw` to draw from the node's shared deck. Typing `!draw me` draws from their own deck, which follows them across nodes. Both commands reply in the node where the member asked. Each deck deals its cards in random order and starts a fresh round when empty.
+
+For example, save this as `sketch.bot` and run `/bot-add sketch.bot` in the host console.
+
+```ini
+name=Sketchbook
+recipe=prompt_deck
+set.command=sketch
+set.cards=Draw a street from memory.\nTurn a kitchen utensil into a character.\nSketch the view from an imaginary window.
+```
+
+Open the text node to the bot so it can hear `!sketch`. On a headless host, stop the server, add a `room_bot=<node id>,<bot id>` line to `host-settings.txt` in the host data folder, then restart. The console prints the bot ID when you add it. Members can then use `!sketch` together or `!sketch me` for a personal draw.
+
+In the settings file, separate cards with a literal `\n`. Set `set.deal=node` for shared rounds only or `set.deal=member` to give every member their own round. Changing the card list starts a new round on the next draw.
+
+### Manage invited bots
+
 Under **Bots in this hub** in Settings → Host:
 
 - Each bot is listed, with its scopes. Tick or untick a scope to change what that bot may do.

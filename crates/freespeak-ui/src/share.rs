@@ -78,6 +78,8 @@ pub struct Outgoing {
     pub sharer: Sharer,
     pub msgs: Receiver<OutMsg>,
     pub running: Option<Running>,
+    pub preview_open: bool,
+    pub preview: Arc<Mutex<Option<VideoSink>>>,
     /// What is shared, for the panel: a screen, or a window's title.
     pub what: String,
     pub paused: bool,
@@ -685,12 +687,30 @@ fn start_share(opts: ShareOptions, target: Target, sender: ScreenSender, sound: 
             }
         }
     };
-    let sharer = Sharer::start(opts, sink).map_err(|e| e.to_string())?;
+    let preview = Arc::new(Mutex::new(None::<VideoSink>));
+    let local = preview.clone();
+    let mut rgba = Vec::new();
+    let preview_frame = move |width: u32, height: u32, picture: &[u8]| {
+        let Some(sink) = local.try_lock().ok().and_then(|p| p.as_ref().filter(|s| s.is_open()).cloned()) else {
+            return;
+        };
+        let scale = (480.0 / width as f32).min(270.0 / height as f32).min(1.0);
+        let w = ((width as f32 * scale) as u32).max(1);
+        let h = ((height as f32 * scale) as u32).max(1);
+        freespeak_video::scale_bgra(picture, width as usize, height as usize, &mut rgba, w as usize, h as usize);
+        for px in rgba.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+        let _ = sink.push(Picture::packed(w, h, PixelFormat::Rgba, Arc::<[u8]>::from(rgba.as_slice())));
+    };
+    let sharer = Sharer::start_with_preview(opts, sink, Some(preview_frame)).map_err(|e| e.to_string())?;
     let out = Outgoing {
         sound: sound_share.take(),
         sharer,
         msgs,
         running: None,
+        preview_open: false,
+        preview,
         what: String::new(),
         paused: false,
         measured: (Instant::now(), 0, 0),
@@ -794,6 +814,22 @@ mod tests {
 
         let opts = ShareOptions { display: None, window: None, encoder_gpu: None, max_height: 360, fps: 30, kbps: 3000, processor_only: false };
         let (mut out, _) = start_share(opts, Target::Room, alice.screen_sender(), false).expect("starting the share");
+        #[cfg(feature = "test-host")]
+        let (mut app, preview) = {
+            let sink = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let saved = sink.clone();
+            let mut app = remedy_ui::testing::TestApp::new(remedy_ui::AppConfig::new("Share preview"), move |app| {
+                app.open(remedy_ui::WindowSpec::new("Share preview"), move |ui, _| {
+                    let (view, input) = remedy_ui::video::video_surface(ui, "Local share", remedy_ui::video::VideoFit::Contain);
+                    *saved.borrow_mut() = Some(input);
+                    let _ = ui.root().child(view.grow(1.0));
+                });
+            });
+            app.frames(2);
+            let preview = sink.borrow_mut().take().expect("local preview surface");
+            *out.preview.lock().unwrap() = Some(preview.clone());
+            (app, preview)
+        };
 
         let (mut viewer, mut info, mut keys, mut frames, mut shown, mut asked) = (None, None, 0u32, 0u32, None, false);
         let mut behind: Option<Instant> = None;
@@ -855,6 +891,12 @@ mod tests {
                 bob.send_screen_op(ScreenOp::KeyframeRequest { sharer: alice_leaf, stream_id: i.stream_id }).expect("ask");
             }
             std::thread::sleep(Duration::from_millis(5));
+        }
+        #[cfg(feature = "test-host")]
+        if shown.is_some() {
+            app.frames(4);
+            assert!(preview.stats().shown > 0, "the sharer's local video surface received a picture");
+            *out.preview.lock().unwrap() = None;
         }
         // Carol joins the space and the room after the share started: she is told about it, gets
         // its key, asks for a stand-alone picture and decodes it like Bob.

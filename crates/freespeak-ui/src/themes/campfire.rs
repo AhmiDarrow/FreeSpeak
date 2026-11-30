@@ -280,7 +280,7 @@ fn camp_scene(ui: &Ui, fs: &Fs, rooms_now: &[Room]) -> (El, Rc<Cell<bool>>) {
         let spot = kit::hotspot(ui, move || name.get().map(|r| kit::room_words(&r)).unwrap_or_default(), plate, hover, move || stage::open_text(&f, id))
             .justify(remedy_ui::layout::Justify::End);
         let gap = camp.sign_gap;
-        sc = sc.place_at(Anchor::rect(at.x + 18.0 - (gap - 8.0) / 2.0, at.y, gap - 8.0, SIGN.1 - 2.0), spot);
+        sc = sc.place_at(Anchor::rect(at.x + 18.0 - (gap - 8.0) / 2.0, at.y, gap - 8.0, SIGN.1 - 2.0), stage::node_context(fs, spot, id));
     }
     // Fires: voice rooms, with their seats told to screen readers.
     for (id, c) in camp.fires.iter().copied() {
@@ -343,7 +343,8 @@ fn place_room(ui: &Ui, fs: &Fs, sc: remedy_ui::stage::Scene, id: u32, r: Rect, h
             _ => stage::join_voice(&f, id),
         }
     };
-    sc.place_at(Anchor::rect(r.min.x, r.min.y, r.width(), r.height()), kit::hotspot(ui, move || room.get().map(|r| kit::room_words(&r)).unwrap_or_default(), plate, hover.unwrap_or(Signal::new(false)), press))
+    let spot = kit::hotspot(ui, move || room.get().map(|r| kit::room_words(&r)).unwrap_or_default(), plate, hover.unwrap_or(Signal::new(false)), press);
+    sc.place_at(Anchor::rect(r.min.x, r.min.y, r.width(), r.height()), stage::node_context(fs, spot, id))
 }
 
 /// Where your figure walks to for room `id`: the first seat of its fire, or the shore.

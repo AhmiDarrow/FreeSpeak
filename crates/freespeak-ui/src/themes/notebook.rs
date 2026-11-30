@@ -22,7 +22,7 @@ use std::rc::Rc;
 use remedy_ui::a11y::{Action, Role, Semantics};
 use remedy_ui::core::{Color, CornerRadii, Point, Rect, Size, Vec2};
 use remedy_ui::input::PointerPhase;
-use remedy_ui::layout::{Align, Length, Position};
+use remedy_ui::layout::{Align, Justify, Length, Position};
 use remedy_ui::paint::{Brush, Path, Stop};
 use remedy_ui::reactive::{Memo, Signal};
 use remedy_ui::style::{States, StylePatch, Theme};
@@ -133,8 +133,15 @@ fn stage_el(ui: &Ui, fs: &Fs, win: &Window) -> El {
 fn book(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
     let unit = ui.theme().spacing.unit;
     let page = page(ui, fs, win, wide);
+    let nodes = crate::views::Sidebar::Nodes;
+    let at_end = nodes.at_end(fs);
     let root = if wide {
-        w::row(ui).padding(ins(unit * 4.0, unit * 6.0, unit * 4.0, unit * 2.0)).align(Align::Stretch).child(tabs(ui, fs, false)).child(page)
+        let side = w::column(ui).layout(|l| { l.shrink = 0.0; l.min_height = Length::Px(0.0); })
+            .child(w::row(ui).justify(Justify::End).child(nodes.move_button(ui, fs)))
+            .child(tabs(ui, fs, false).grow(1.0));
+        let row = w::row(ui).padding(ins(unit * 4.0, unit * 4.0, unit * 4.0, unit * 4.0))
+            .align(Align::Stretch).child(side).child(page);
+        nodes.layout(fs, row)
     } else {
         w::column(ui).padding(ins(unit * 2.0, unit * 2.0, unit * 2.0, unit * 2.0)).child(tabs(ui, fs, true)).child(page)
     };
@@ -142,14 +149,13 @@ fn book(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
         .fill_width()
         .layout(|l| l.min_height = Length::Px(0.0))
         .style(StylePatch::new().background(ink::desk()))
-        .paint(move |cx| desk(cx, wide))
+        .paint(move |cx| desk(cx, wide, at_end.get() != cx.rtl))
 }
 
 /// The desk under the book and the book's purple cover peeking round the page.
-fn desk(cx: &mut PaintCx<'_>, wide: bool) {
+fn desk(cx: &mut PaintCx<'_>, wide: bool, tabs_on_right: bool) {
     let size = cx.size;
-    let rtl = cx.rtl;
-    let key = 0x6e6f_7465_0000 ^ u64::from(wide) ^ (u64::from(rtl) << 1) ^ ((size.width as u64) << 20) ^ ((size.height as u64) << 40);
+    let key = 0x6e6f_7465_0000 ^ u64::from(wide) ^ (u64::from(tabs_on_right) << 1) ^ ((size.width as u64) << 20) ^ ((size.height as u64) << 40);
     cx.cached(key, |cx| {
         let full = Rect::new(0.0, 0.0, size.width, size.height);
         if kit::draw_slot(cx, THEME, "desk", full) {
@@ -157,8 +163,8 @@ fn desk(cx: &mut PaintCx<'_>, wide: bool) {
         }
         cx.list.fill_rect(full, kit::glow(Point::new(size.width * 0.45, size.height * 0.4), size.width.max(size.height) * 0.8, rgb(0x283352)));
         // The cover, a little larger than the page, with its cloth weave.
-        // The tabs stick out of the cover's start side, so the cover leaves room there.
-        let (l, t, r) = match (wide, rtl) {
+        // Leave room beside the cover for the tabs.
+        let (l, t, r) = match (wide, tabs_on_right) {
             (true, false) => (118.0, 8.0, 8.0),
             (true, true) => (8.0, 8.0, 118.0),
             _ => (4.0, 46.0, 8.0),
@@ -396,6 +402,7 @@ fn tab(ui: &Ui, fs: &Fs, i: usize, r: &(u32, String, bool, bool, usize, u32), ph
         })
         .semantics(Semantics::new(Role::Tab).label(label).selected(here).action(Action::Click))
         .paint(move |cx| tab_art(cx, color, here, voice, count, unread, phone, id));
+    let el = stage::node_context(fs, el, id);
     if phone || here {
         el
     } else {

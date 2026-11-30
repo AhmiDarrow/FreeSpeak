@@ -13,7 +13,11 @@ pub mod host;
 pub mod home;
 pub mod home_board;
 pub mod navigation;
+pub(crate) mod node_notifications;
+pub(crate) mod node_shortcuts;
 pub(crate) mod hub_icon;
+pub(crate) mod node_style;
+mod node_media;
 pub mod pair;
 pub mod path_prompt;
 pub mod picker;
@@ -24,6 +28,7 @@ pub mod safety_intro;
 pub mod session;
 pub mod share;
 pub mod voice;
+mod workspaces;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -47,6 +52,68 @@ use crate::model::Screen;
 pub fn narrow_dialog(l: &mut remedy_ui::layout::LayoutStyle) {
     l.max_width = remedy_ui::layout::Length::Percent(1.0);
     l.min_width = remedy_ui::layout::Length::Px(0.0);
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Sidebar {
+    Navigation,
+    Nodes,
+}
+
+impl Sidebar {
+    fn side(self, s: &mut freespeak_core::settings::Settings) -> &mut bool {
+        match self {
+            Self::Navigation => &mut s.navigation_right,
+            Self::Nodes => &mut s.nodes_right,
+        }
+    }
+
+    fn on_right(self, fs: &Fs) -> remedy_ui::reactive::Memo<bool> {
+        let (f, rev) = (fs.clone(), fs.revs.settings);
+        remedy_ui::reactive::Memo::new(move || {
+            rev.get();
+            f.with(|m| match self {
+                Self::Navigation => m.settings.navigation_right,
+                Self::Nodes => m.settings.nodes_right,
+            })
+        })
+    }
+
+    pub(crate) fn at_end(self, fs: &Fs) -> remedy_ui::reactive::Memo<bool> {
+        let right = self.on_right(fs);
+        remedy_ui::reactive::Memo::new(move || right.get() != crate::lang::is_rtl())
+    }
+
+    /// Place the first child at the chosen edge, keeping existing elements and focus.
+    pub(crate) fn layout(self, fs: &Fs, row: El) -> El {
+        let target = row.clone();
+        let at_end = self.at_end(fs);
+        row.bind(move || { let _ = target.clone().layout(|l| l.reverse = at_end.get()); })
+    }
+
+    pub(crate) fn move_button(self, ui: &Ui, fs: &Fs) -> El {
+        use remedy_ui::a11y::{Action, Role, Semantics};
+        let right = self.on_right(fs);
+        let label = move || match (self, right.get()) {
+            (Self::Navigation, true) => t("Move navigation rail left"),
+            (Self::Navigation, false) => t("Move navigation rail right"),
+            (Self::Nodes, true) => t("Move node sidebar left"),
+            (Self::Nodes, false) => t("Move node sidebar right"),
+        }.to_owned();
+        let size = ui.theme().type_scale.body + 3.0;
+        let f = fs.clone();
+        let button = ui.el("icon_button").variant("quiet").align(Align::Center).justify(Justify::Center)
+            .layout(|l| l.direction = remedy_ui::layout::Direction::Ltr)
+            .child(crate::settings::hide_when(w::icon(ui, w::Icon::ArrowLeft, size), move || !right.get()))
+            .child(crate::settings::hide_when(w::icon(ui, w::Icon::ArrowRight, size), move || right.get()))
+            .on_click(move || f.act_on(0, |m| m.change_settings(|s| {
+                let side = self.side(s);
+                *side = !*side;
+            })))
+            .semantics(move || Semantics::new(Role::Button).label(label()).action(Action::Click));
+        w::tooltip(&button, label);
+        button
+    }
 }
 
 /// The connecting screen: what is happening, and that it stays on your machine.

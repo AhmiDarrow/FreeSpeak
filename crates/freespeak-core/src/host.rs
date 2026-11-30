@@ -4803,6 +4803,13 @@ impl HostCore {
         let id = rooms::apply_op_after(&mut settings.rooms, self.node, &op, self.room_ids.last)?;
         let overrides_changed = deleted.is_some_and(|id| settings.roles.clear_room_overrides(id));
         let recommendation_changed = settings.clear_ineligible_recommendations();
+        let appearance_changed = deleted.is_some_and(|id| {
+            let colour = settings.node_colours.remove(&id);
+            let theme = settings.node_themes.remove(&id);
+            let image = settings.node_media.remove(&(id, true));
+            let sound = settings.node_media.remove(&(id, false));
+            colour.is_some() || theme.is_some() || image.is_some() || sound.is_some()
+        });
         self.room_ids.reserve_through(id)?;
         settings.save(&self.dir.host_settings())?;
         self.host_settings = settings;
@@ -4817,7 +4824,7 @@ impl HostCore {
         }
 
         self.publish_rooms()?;
-        if recommendation_changed {
+        if recommendation_changed || appearance_changed {
             self.send_payload(space::policy_payload(&self.host_settings, &self.advertise))?;
         }
         Ok(())

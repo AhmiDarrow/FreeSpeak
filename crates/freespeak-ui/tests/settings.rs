@@ -181,6 +181,28 @@ fn flip(app: &mut TestApp, name: &str) {
 }
 
 #[test]
+fn personal_melodies_save_and_reset_each_event_independently() {
+    let (tmp, mut app, _) = open_settings("melodies", Some(SettingsTab::Chat));
+    for key in ["C", "Rest", "G"] {
+        assert!(app.press(Role::Button, key));
+        app.frames(1);
+    }
+    assert!(app.press(Role::Tab, "Leaves"));
+    app.frames(1);
+    assert!(app.press(Role::Button, "B"));
+    app.frames(1);
+    assert_eq!(saved(&tmp).melodies, ["C-G", "", "", "B"]);
+    assert!(app.press(Role::Tab, "Mention"));
+    app.frames(1);
+    assert!(app.press(Role::Button, "Remove last beat"));
+    app.frames(1);
+    assert_eq!(saved(&tmp).melodies[0], "C-");
+    assert!(app.press(Role::Button, "Use usual chime"));
+    app.frames(1);
+    assert_eq!(saved(&tmp).melodies, ["", "", "", "B"]);
+}
+
+#[test]
 fn general_saves_name_keys_and_switches() {
     let (tmp, mut app, fs) = open_settings("general", None);
     // A reroll is a new generated name, saved.
@@ -314,11 +336,12 @@ fn voice_saves_modes_delay_and_the_advanced_details() {
 }
 
 #[test]
-fn chat_saves_privacy_scanning_and_the_giphy_key() {
+fn chat_saves_giphy_preferences_without_requesting_a_key() {
     let (tmp, mut app, fs) = open_settings("chat", None);
     go_tab(&mut app, "Chat");
     let stamps = fs.with(|m| m.settings.show_timestamps);
     flip(&mut app, "Show timestamps");
+    flip(&mut app, "Enter starts a new line");
     flip(&mut app, "Scan inbound attachments with ClamAV");
     step_up(&mut app, "Message text size");
     assert!(app.press(Role::Tab, "Take everything"));
@@ -328,6 +351,7 @@ fn chat_saves_privacy_scanning_and_the_giphy_key() {
     type_into(&mut app, Role::TextInput, "HTTP proxy for opt-in network features", "http://p.test:80");
     let s = saved(&tmp);
     assert_eq!(s.show_timestamps, !stamps);
+    assert!(s.enter_newline);
     assert!(s.scan_enabled);
     assert_eq!(s.font_size, 15);
     assert_eq!(s.auto_receive, "all");
@@ -335,8 +359,7 @@ fn chat_saves_privacy_scanning_and_the_giphy_key() {
     assert_eq!(s.link_previews, freespeak_core::links::LinkPreviewMode::SenderOnly);
     assert_eq!(s.scan_bin.as_deref(), Some("clam"));
     assert_eq!(s.http_proxy.as_deref(), Some("http://p.test:80"));
-    // GIPHY: nothing shows until online search is on.
-    assert!(app.find(Role::PasswordInput, "Your GIPHY API key").is_none());
+    // GIPHY keeps the existing opt-in and route settings.
     flip(&mut app, "Enable online GIF search with GIPHY (off by default)");
     assert!(app.press(Role::Tab, "Direct (leaks my IP)"));
     assert!(app.press(Role::Tab, "PG"));
@@ -345,16 +368,9 @@ fn chat_saves_privacy_scanning_and_the_giphy_key() {
     assert_eq!(s.gif_search_provider, "giphy");
     assert_eq!(s.gif_search_via, "direct");
     assert_eq!(s.gif_search_rating, "pg");
-    // The key is kept sealed on this device, and taken away again.
-    type_into(&mut app, Role::PasswordInput, "Your GIPHY API key", "giphykey1234");
-    assert!(app.press(Role::Button, "Save key"));
-    app.frames(2);
-    assert_eq!(freespeak_core::giphy::load_key(&tmp.0).ok().flatten().as_deref(), Some("giphykey1234"));
-    assert_eq!(fs.with(|m| m.status.clone()).as_deref(), Some("GIPHY key saved on this device."));
-    assert!(app.press(Role::Button, "Remove key"));
-    app.frames(2);
-    assert!(freespeak_core::giphy::load_key(&tmp.0).ok().flatten().is_none());
-    assert!(app.find(Role::Button, "Remove key").is_none());
+    assert!(!app.reader_view().iter().any(|node| node.role == Role::PasswordInput));
+    assert!(app.find(Role::Button, "Get a free key…").is_none());
+    assert!(!tmp.0.join("giphy-key.bin").exists());
 }
 
 #[test]
@@ -366,7 +382,10 @@ fn appearance_saves_the_skin_the_scale_and_the_editor_writes_a_skin_file() {
     assert!(app.press(Role::Tab, "Subpixel"));
     flip(&mut app, "Sharp text");
     flip(&mut app, "Show the ring of people while I am in a voice node");
+    step_up(&mut app, "Docked chat width");
+    step_up(&mut app, "Stacked chat height");
     let s = saved(&tmp);
+    assert_eq!((s.chat_dock_width, s.chat_stack_percent), (310, 35));
     assert_eq!(s.skin, "light");
     assert_eq!(s.ui_scale, 130);
     assert_eq!(s.text_rendering, "subpixel");
@@ -717,6 +736,6 @@ fn animated_backgrounds_save_and_set_the_ambient_budget() {
     flip(&mut app, "Node sidebar on the right");
     flip(&mut app, "Screen sharing panel on the left");
     let layout = saved(&tmp);
-    assert!(layout.navigation_right && layout.nodes_right && layout.share_left);
+    assert!(!layout.navigation_right && !layout.nodes_right && layout.share_left);
 
 }

@@ -21,11 +21,28 @@ You can choose:
 
 To hear what each one sounds like, use the buttons after **Hear them:** under the switches. The sounds play on the speaker chosen in Settings → Voice.
 
+## Personal melodies
+
+Open **Settings → Chat → Personal melodies**. Choose **Mention**, **Message**, **Joins**, or **Leaves**, then tap notes from C to B. Each note or rest takes one of eight beats. For example, give mentions a rising **C E G** and voice departures a falling **G E C**. Press **Play** to hear the selected melody.
+
+Each change saves on this device and applies across hubs. **Remove last beat** undoes the last note or rest. **Use usual chime** restores the selected event's theme or node sound. Muted nodes stay quiet, and event switches and volume controls still apply to incoming events.
+
 ## New-message notice
 
 Settings → Chat → **Notify on a new message** is on by default.
 
 While FreeSpeak is in the background or hidden in the tray, a new message shows a desktop notification. By default it says who wrote and in which node, not what they wrote, because notifications can show on a locked screen and are kept by the system. To see the message itself, turn on **Show the message in the notification** under it. If many messages arrive at once you get one notification, not one for each.
+
+## Choose alerts for a text node
+
+Right-click a text node, or focus it and press **Shift+F10**, then open **Notifications**.
+
+- **Follow notification settings** uses the app-wide settings.
+- **Mentions and replies only** limits alerts to messages that mention you or reply to one of your messages.
+- **Quiet** silences desktop notices and message sounds from that node.
+- **Snooze for 1 hour** temporarily silences those alerts, then restores your previous mode. **Resume notifications** ends the snooze early.
+
+These choices are saved on this device for each hub and text node. The app-wide sound and desktop notification switches still apply. Quiet and snoozed nodes keep their unread counts, mentions, and replies in Catch up.
 
 ## Unread marks
 

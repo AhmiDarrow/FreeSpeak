@@ -4,7 +4,13 @@
 //! real window of its own.
 
 use freespeak_core::screen::{StreamId, Target};
-use remedy_ui::core::Insets;
+use freespeak_core::settings::{SHARE_STAGE_MAX_PERCENT, SHARE_STAGE_MIN_PERCENT};
+use std::cell::Cell;
+
+use remedy_ui::a11y::{Action, Role, Semantics};
+use remedy_ui::core::{Insets, Rect};
+use remedy_ui::input::{Buttons, Cursor, Key, PointerPhase};
+use remedy_ui::paint::Brush;
 use remedy_ui::layout::{Align, Length};
 use remedy_ui::reactive::{Memo, Signal};
 use remedy_ui::style::States;
@@ -173,8 +179,8 @@ fn side_width(window: f32) -> f32 {
     if window - RAIL - members < 620.0 { 232.0 } else { 264.0 }
 }
 
-/// The column beside the room while a share is set up, runs from here or is watched: the
-/// ring, small, over the share running from this device and the form that starts one.
+/// The column beside the room while this device is setting up or sending a share.
+/// The attached viewer has its own controls and can use the full conversation width.
 pub fn side(ui: &Ui, fs: &Fs) -> El {
     let v = view(fs);
     let (u, f) = (ui.clone(), fs.clone());
@@ -182,7 +188,7 @@ pub fn side(ui: &Ui, fs: &Fs) -> El {
     let rev = fs.revs.share;
     let wanted = Memo::new(move || {
         rev.get();
-        f0.with(|m| with_session(m, |s| s.share.wants_side()))
+        f0.with(|m| with_session(m, |s| s.share.dialog.is_some() || s.share.out.is_some()))
     });
     let width = fs.width;
     let position = fs.clone();
@@ -247,10 +253,17 @@ fn setup(ui: &Ui, fs: &Fs, v: Memo<Option<ShareView>>) -> El {
     let form = show(ui, move || v.with(|v| v.as_ref().is_some_and(|v| v.dialog)), move || form(&u3, &f3)).el();
     let mut panel = w::column(ui).fill_width();
     if remedy_ui::reactive::untrack(|| crate::panels::Panel::Share.inline(fs)) {
-        panel = panel.child(w::row(ui).padding(Insets::all(unit * 2.0))
-            .child(crate::panels::options(ui, fs, crate::panels::Panel::Share)));
+        let (u, f) = (ui.clone(), fs.clone());
+        let options = show(ui, move || v.with(|v| v.as_ref().is_some_and(|v| v.staged.is_none() && (v.dialog || v.sharing.is_some()))), move || {
+            w::row(&u).padding(Insets::all(unit * 2.0)).child(crate::panels::options(&u, &f, crate::panels::Panel::Share))
+        }).el();
+        panel = panel.child(options);
     }
-    panel.child(col).child(form)
+    let (u4, f4) = (ui.clone(), fs.clone());
+    let preview = show(ui, move || v.with(|v| v.as_ref().is_some_and(|v| v.sharing.is_some())), move || {
+        local_preview(&u4, &f4)
+    }).el();
+    panel.child(col).child(preview).child(form)
 }
 
 /// [`setup`] for a theme to place over its room (themes have no share column): shown while
@@ -292,8 +305,45 @@ fn running_els(ui: &Ui, fs: &Fs, r: &Running, v: Memo<Option<ShareView>>) -> Vec
     }
     let f = fs.clone();
     out.push(w::button(ui, t("Stop sharing"), move || act_share(&f, sh::Share::stop)).variant("quiet").fill_width());
-    out.push(w::text(ui, t("Your own share is not shown back to you.")).variant("small"));
     out
+}
+
+fn local_preview(ui: &Ui, fs: &Fs) -> El {
+    let rev = fs.revs.share;
+    let f = fs.clone();
+    let opened = Memo::new(move || {
+        rev.get();
+        f.with(|m| with_session(m, |s| s.share.out.as_ref().is_some_and(|out| out.preview_open)))
+    });
+    let f = fs.clone();
+    let toggle = w::button(ui, move || {
+        if opened.get() { t("Hide my preview") } else { t("Preview my share") }.to_owned()
+    }, move || act_share(&f, |s| {
+        if let Some(out) = &mut s.out {
+            out.preview_open = !out.preview_open;
+            if !out.preview_open {
+                if let Ok(mut sink) = out.preview.lock() {
+                    *sink = None;
+                }
+            }
+        }
+    })).variant("quiet");
+    let (u, f) = (ui.clone(), fs.clone());
+    let video = show(ui, move || opened.get(), move || {
+        let (surface, sink) = video_surface(&u, t("Preview of your shared screen"), VideoFit::Contain);
+        f.with(|m| with_session(m, |s| {
+            if let Some(out) = &s.share.out {
+                if let Ok(mut preview) = out.preview.lock() {
+                    *preview = Some(sink);
+                }
+            }
+        }));
+        surface.fill_width().height(150.0).clip()
+    }).el();
+    let unit = ui.theme().spacing.unit;
+    w::column(ui).fill_width().gap(unit)
+        .padding(Insets::symmetric(unit * 2.0, unit * 3.5))
+        .child(toggle).child(video)
 }
 
 /// The form that starts a share: who sees it, what to show, sound, picture, encoder.
@@ -306,7 +356,7 @@ fn form(ui: &Ui, fs: &Fs) -> El {
     };
     let names = fs.with(member_names);
     let others: Vec<(u32, String)> = names.into_iter().filter(|m| m.0 != own).collect();
-    let mut col = w::column(ui).fill_width().gap(unit * 2.0).child(w::text(ui, t("Share your screen")).variant("caption"));
+    let mut col = w::column(ui).fill_width().gap(unit * 2.0).child(w::heading(ui, 3, t("Share your screen")));
     // Who sees it.
     let who = Signal::new(usize::from(to.is_some()));
     let f1 = fs.clone();
@@ -342,6 +392,7 @@ fn form(ui: &Ui, fs: &Fs) -> El {
         let names: Vec<String> = others.iter().map(|o| o.1.clone()).collect();
         col = col.child(show(ui, move || who.get() == 1, move || w::select(&u, t("One person"), names.clone(), pick)).el());
     }
+    col = col.child(w::divider(ui, false));
     // What to show: one of the screens, or one window.
     let mut screens: Vec<(String, String, String)> = Vec::new();
     for g in &gpus {
@@ -440,6 +491,7 @@ fn form(ui: &Ui, fs: &Fs) -> El {
             .el(),
         );
     }
+    col = col.child(w::divider(ui, false));
     let sound = Signal::new(false);
     let f5 = fs.clone();
     let _ = remedy_ui::reactive::Effect::new(move || {
@@ -558,7 +610,7 @@ fn stage_for(ui: &Ui, fs: &Fs, win: &Window, key: (u32, StreamId), info: Memo<Op
     // Who is sharing; with several shares to pick from, one button for each sharer.
     let v = view(fs);
     let (f0, u0) = (fs.clone(), ui.clone());
-    let who = ui.el("stage_who").row().gap(unit * 2.0).align(Align::Center).grow(1.0);
+    let who = w::wrap(ui).gap(unit * 2.0).align(Align::Center).grow(1.0);
     let who2 = who.clone();
     let stage_keys = Memo::new(move || v.with(|v| v.as_ref().map(|v| (v.stage.clone(), v.staged)).unwrap_or_default()));
     let who = who.bind(move || {
@@ -592,7 +644,7 @@ fn stage_for(ui: &Ui, fs: &Fs, win: &Window, key: (u32, StreamId), info: Memo<Op
     })
     .variant("small");
     w::tooltip(&size, t("The picture size and rate the sharer announced."));
-    let note = w::text(ui, move || {
+    let status = Memo::new(move || {
         info.with(|s| {
             s.as_ref().map_or_else(String::new, |s| {
                 if let Some(e) = &s.error {
@@ -606,14 +658,17 @@ fn stage_for(ui: &Ui, fs: &Fs, win: &Window, key: (u32, StreamId), info: Memo<Op
                 }
             })
         })
-    })
-    .variant("small");
+    });
+    let note = crate::settings::hide_when(
+        w::text(ui, move || status.get()).variant("small"),
+        move || status.with(String::is_empty),
+    );
     // On a narrow stage the words give way to the buttons: who it is sent to below 470 px,
     // the sound level below 560, the size below 600.
     let stage_w = Signal::new(1000.0f32);
     let to = crate::settings::hide_when(to, move || stage_w.get() < 470.0);
     let size = crate::settings::hide_when(size, move || stage_w.get() < 600.0);
-    let mut bar = w::wrap(ui).fill_width().gap(unit * 2.0).align(Align::Center).child(who).child(to).child(size);
+    let mut bar = w::wrap(ui).fill_width().gap(unit).align(Align::Center).child(who).child(to).child(size);
     let sharer = key.0;
     if info.with(|s| s.as_ref().is_some_and(|s| s.sound)) {
         bar = bar.child(volume_controls(ui, fs, info, sharer, stage_w));
@@ -631,8 +686,8 @@ fn stage_for(ui: &Ui, fs: &Fs, win: &Window, key: (u32, StreamId), info: Memo<Op
             .variant("quiet"),
         );
     } else {
-        let (f2, f3, win2) = (fs.clone(), fs.clone(), win.clone());
-        let pop = w::button(ui, t("Pop out"), move || pop_out(&f2, &win2, key)).variant("quiet");
+        let (f2, f3) = (fs.clone(), fs.clone());
+        let pop = w::button(ui, t("Pop out"), move || pop_out(&f2, key, false)).variant("quiet");
         w::tooltip(&pop, t("Show this share in a window of its own."));
         let stop = w::button(ui, t("Stop watching"), move || {
             act_share(&f3, move |s| {
@@ -643,47 +698,143 @@ fn stage_for(ui: &Ui, fs: &Fs, win: &Window, key: (u32, StreamId), info: Memo<Op
         })
         .variant("quiet");
         w::tooltip(&stop, t("Stops decoding on this device. Watch brings it back."));
-        let win = win.clone();
-        let full = w::button(ui, t("Full screen"), move || win.set_fullscreen(!win.is_fullscreen())).variant("quiet");
+        let (f, main) = (fs.clone(), win.clone());
+        let full = w::button(ui, t("Full screen"), move || {
+            if crate::views::session::can_detach_nodes() {
+                pop_out(&f, key, true);
+            } else {
+                main.set_fullscreen(!main.is_fullscreen());
+            }
+        }).variant("quiet");
         bar = bar.child(pop).child(full).child(stop);
         if remedy_ui::reactive::untrack(|| crate::panels::Panel::Share.inline(fs)) {
             bar = bar.child(crate::panels::options(ui, fs, crate::panels::Panel::Share));
         }
     }
+    if window {
+        let win = win.clone();
+        bar = bar.child(w::button(ui, t("Full screen"), move || win.set_fullscreen(!win.is_fullscreen())).variant("quiet"));
+    }
+    let line = ui.theme().derive().line;
+    let header = w::column(ui).fill_width().gap(unit).padding(Insets::all(unit * 2.0))
+        .child(w::heading(ui, 3, t("Shared screen")))
+        .child(bar).child(note);
     let mut col = w::column(ui)
         .fill_width()
-        .gap(unit)
-        .padding(Insets::all(unit * 2.0))
+        .gap(0.0)
         .variant("stage")
-        .child(bar)
-        .child(note)
+        .layout(|l| l.shrink = 0.0)
+        .style(remedy_ui::style::StylePatch::new().border(line).border_width(1.0).radius(ui.theme().radii.medium))
+        .clip()
+        .child(header)
+        .child(w::divider(ui, false))
         .on_resize(move |s| {
             if (stage_w.get_untracked().unwrap_or(0.0) - s.width).abs() > 0.5 {
                 stage_w.set(s.width);
             }
         });
-    let surface = if window {
-        surface.grow(1.0).fill_width()
-    } else {
-        // Most of the room (a third in a short window), 150 px at least.
-        let room = fs.room_height;
-        let s2 = surface.fill_width().layout(|l| l.min_height = Length::Px(150.0));
-        let s3 = s2.clone();
-        s2.bind(move || {
-            let left = room.get() - 110.0;
-            let h = (left * if left < 480.0 { 0.34 } else { 0.6 }).max(150.0);
-            let _ = s3.clone().height(h);
-        })
-    };
-    col = col.child(surface);
+    let surface = surface.fill_width().clip();
     if window {
-        col = col.grow(1.0);
+        return col.child(surface.grow(1.0)).grow(1.0);
     }
+
+    // Reserve space below the picture for the conversation even at the largest size.
+    let percent = fs.share_stage_percent;
+    let (height, room) = (fs.height, fs.room_height);
+    let available = Memo::new(move || height.get().min(room.get()).max(1.0));
+    let picture = surface.clone();
+    let surface = surface.bind(move || {
+        let space = available.get();
+        let max = (space - 330.0).max(88.0);
+        let h = (space * percent.get() / 100.0).clamp(88.0, max);
+        let _ = picture.clone().height(h).layout(|l| l.shrink = 0.0);
+    });
+    col = col.child(surface).child(resize_stage(ui, fs, available));
     col
 }
 
-/// Pops a share out into a real window; closing that window brings it back beside the ring.
-fn pop_out(fs: &Fs, _main: &Window, key: (u32, StreamId)) {
+/// Resize the attached picture without remounting its video surface.
+fn resize_stage(ui: &Ui, fs: &Fs, available: Memo<f32>) -> El {
+    const MIN: f32 = SHARE_STAGE_MIN_PERCENT as f32;
+    const MAX: f32 = SHARE_STAGE_MAX_PERCENT as f32;
+    let value = fs.share_stage_percent;
+    let f = fs.clone();
+    let commit = std::rc::Rc::new(move |percent: f32| {
+        let percent = percent.round().clamp(MIN, MAX);
+        value.set_if_changed(percent);
+        f.act_on(0, |m| m.change_settings(|s| s.share_stage_percent = percent as u8));
+    });
+    let drag = Cell::new(None::<(f32, f32)>);
+    let (pointer_commit, key_commit) = (commit.clone(), commit.clone());
+    let label = t("Resize shared screen");
+    let grip = ui.el("slider").fill_width().height(20.0).focusable(true).cursor(Cursor::RowResize)
+        .layout(|l| l.shrink = 0.0)
+        .paint(|cx| {
+            let w = cx.size.width;
+            let theme = cx.theme.derive();
+            let hot = [States::HOVER, States::FOCUS_VISIBLE, States::PRESSED].into_iter().any(|state| cx.states.contains(state));
+            let grip = if hot { cx.theme.colors.accent } else { theme.muted };
+            cx.list.fill_rect(Rect::new(0.0, 0.0, w, cx.size.height), Brush::Solid(cx.theme.colors.panel));
+            cx.list.fill_rect(Rect::new(0.0, 0.0, w, 1.0), Brush::Solid(theme.line));
+            let x = w / 2.0;
+            cx.list.fill_rect(Rect::new(x - 17.0, 7.0, x + 17.0, 9.0), Brush::Solid(grip));
+            cx.list.fill_rect(Rect::new(x - 17.0, 12.0, x + 17.0, 14.0), Brush::Solid(grip));
+        })
+        .semantics(move || Semantics::new(Role::Slider).label(label)
+            .numeric(f64::from(value.get()), f64::from(MIN), f64::from(MAX))
+            .action(Action::Increment).action(Action::Decrement))
+        .on_pointer(move |event| match event.phase {
+            PointerPhase::Down if event.buttons.contains(Buttons::PRIMARY) => {
+                drag.set(Some((event.position.y, value.get())));
+                true
+            }
+            PointerPhase::Move if drag.get().is_some() => {
+                if let Some((start_y, start)) = drag.get() {
+                    let change = (event.position.y - start_y) * 100.0 / available.get();
+                    value.set_if_changed((start + change).clamp(MIN, MAX));
+                }
+                true
+            }
+            PointerPhase::Up if drag.take().is_some() => {
+                pointer_commit(value.get());
+                true
+            }
+            PointerPhase::Cancel => {
+                if let Some((_, start)) = drag.take() {
+                    value.set_if_changed(start);
+                }
+                false
+            }
+            _ => false,
+        })
+        .on_key(move |event| {
+            if !event.pressed {
+                return false;
+            }
+            let percent = match event.key {
+                Key::ArrowUp => value.get() - 5.0,
+                Key::ArrowDown => value.get() + 5.0,
+                Key::Home => MIN,
+                Key::End => MAX,
+                _ => return false,
+            };
+            key_commit(percent);
+            true
+        })
+        .on_accessibility_action(move |action| {
+            let change = match action {
+                Action::Increment => 5.0,
+                Action::Decrement => -5.0,
+                _ => return false,
+            };
+            commit(value.get() + change);
+            true
+        });
+    w::tooltip(&grip, t("Drag to resize, or focus this handle and use Up and Down."));
+    grip
+}
+
+fn pop_out(fs: &Fs, key: (u32, StreamId), fullscreen: bool) {
     let Some(app) = fs.app() else { return };
     // Its own view of this share: the stage's moves on to the next share once this one is popped.
     let info = stream_memo(fs, key);
@@ -708,6 +859,9 @@ fn pop_out(fs: &Fs, _main: &Window, key: (u32, StreamId)) {
             }
         });
     });
+    if fullscreen {
+        win.set_fullscreen(true);
+    }
     // Closing the window stops watching (Watch brings it back); "Back beside the ring"
     // has already put it back before the window closes.
     win.on_closed(move || {
