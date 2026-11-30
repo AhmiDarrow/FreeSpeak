@@ -434,9 +434,10 @@ pub fn ring(ui: &Ui, fs: &Fs, compact: bool) -> El {
         if compact {
             return 196.0;
         }
-        // The trust strip and chat controls wrap at phone widths.
-        let wrapped_controls = if width.get() < 400.0 { 80.0 } else { 0.0 };
-        ring_height(sizes.get().0, room.get() - panels.get() - wrapped_controls)
+        let available = room.get() - panels.get();
+        let height = ring_height(sizes.get().0, available);
+        // Wrapped controls and the composer need space for at least one message above them.
+        if width.get() < 800.0 { height.min((available * 0.25).max(150.0)) } else { height }
     });
     let a2 = area.clone();
     area = area.bind(move || {

@@ -7,8 +7,8 @@ fn theme_resident_lives_in_the_widget_and_remembers_play() {
     assert!(run.press("Visit the Nook"));
     assert!(run.has("Reed bed"));
     for _ in 0..3 { assert!(run.press("Green pebble")); }
-    assert!(run.has("Favorite so far Â· Green pebble"));
-    assert!(run.has("Keepsake Â· a river-smoothed stone"));
+    assert!(run.has("Favorite so far · Green pebble"));
+    assert!(run.has("Keepsake · a river-smoothed stone"));
     // Care changes must preserve the live stage and any transition already in flight.
     let stage_button = run.el("Call over", &[remedy_ui::a11y::Role::Button]).unwrap().id();
     run.settle(40);
