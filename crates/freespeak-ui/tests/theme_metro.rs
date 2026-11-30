@@ -119,3 +119,17 @@ fn metro_crowded_empty_and_rtl() {
     let problems = run.audit();
     assert!(problems.is_empty(), "rtl audit: {problems:?}");
 }
+
+#[test]
+fn phone_can_open_the_current_node_menu_from_the_header() {
+    std::env::set_var("FREESPEAK_CI_QUIET", "1");
+    let mut phone = start(ID, "420x800");
+    populate(&mut phone);
+    phone.fs.act(|m| m.change_settings(|s| s.skin = "light".into()));
+    phone.settle(4);
+    assert!(phone.press("Options for text node General"));
+    assert!(phone.app.find(Role::MenuItem, "Copy node name").is_some());
+    if std::env::var_os("FREESPEAK_THEME_SHOTS").is_some() {
+        phone.shot(&shots_dir().join("metro-light-phone-node-menu.png"));
+    }
+}

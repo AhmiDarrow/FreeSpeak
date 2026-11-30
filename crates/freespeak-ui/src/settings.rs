@@ -1727,7 +1727,7 @@ pub fn hub_screen(ui: &Ui, fs: &Fs) -> El {
 fn body(ui: &Ui, fs: &Fs, tab: Signal<SettingsTab>, keep: Keep) -> El {
     let unit = ui.theme().spacing.unit;
     let f1 = fs.clone();
-    let done = w::button(ui, t("Done"), move || {
+    let done = w::icon_button(ui, w::Icon::Close, t("Done"), move || {
         crate::back::close_overlay(&f1);
     })
     .variant("quiet");
@@ -1737,45 +1737,36 @@ fn body(ui: &Ui, fs: &Fs, tab: Signal<SettingsTab>, keep: Keep) -> El {
         .gap(unit * 2.0)
         .child(w::heading(ui, 1, t("Settings")).grow(1.0))
         .child(done);
-    // The tabs follow what this device does now (Host appears once it hosts a space). Beside
-    // the page the list is 168 px wide, 136 when the room beside the rail is under 760 px; on
-    // a phone (under 520 px) the tabs wrap in rows above the page, which takes the width.
-    let (rev_set, rev_screen, f_tabs) = (fs.revs.settings, fs.revs.screen, fs.clone());
-    let tabs_now = Memo::new(move || {
-        rev_set.get();
-        rev_screen.get();
-        let simple = keep.advanced.get() == 0;
-        f_tabs.with(tabs).into_iter().filter(|t| !(simple && *t == SettingsTab::Graphics)).collect::<Vec<_>>()
-    });
-    let nav = w::column(ui).layout(|l| l.shrink = 0.0).gap(unit * 0.5);
+    // Keep existing entries mounted when a user switches between Simple and Advanced.
+    let available_tabs = fs.with(tabs);
+    let advanced = keep.advanced;
+    let mut nav = w::column(ui).layout(|l| l.shrink = 0.0).gap(unit * 0.5);
     let query = Signal::new(String::new());
     let field = ui.text_field("text_input", remedy_ui::view::FieldKind::Single).purpose(remedy_ui::view::InputPurpose::Search).label(t("Search settings")).placeholder(t("Search settings"));
-    let (n2, u_nav, nav_field) = (nav.clone(), ui.clone(), field.clone());
-    let nav = nav.bind(move || {
-        let list = tabs_now.get();
-        remedy_ui::reactive::untrack(|| {
-            n2.clear();
-            for tb in list {
-                let icon = match tb {
-                    SettingsTab::General => w::Icon::Settings,
-                    SettingsTab::Voice => w::Icon::Volume,
-                    SettingsTab::Chat => w::Icon::Quote,
-                    SettingsTab::Appearance => w::Icon::Eye,
-                    SettingsTab::Graphics => w::Icon::Monitor,
-                    SettingsTab::Host => w::Icon::Users,
-                    SettingsTab::Plugins => w::Icon::Code,
-                    SettingsTab::About => w::Icon::Info,
-                };
-                let field = nav_field.clone();
-                let item = remedy_ui::nav::nav_item(&u_nav, icon, tb.label().to_owned(), move || tab.get() == tb, None, move || {
-                    field.set_value("");
-                    query.set_if_changed(String::new());
-                    tab.set(tb);
-                });
-                let _ = n2.clone().child(item);
-            }
+    for &tb in &available_tabs {
+        let icon = match tb {
+            SettingsTab::General => w::Icon::Settings,
+            SettingsTab::Voice => w::Icon::Volume,
+            SettingsTab::Chat => w::Icon::Quote,
+            SettingsTab::Appearance => w::Icon::Eye,
+            SettingsTab::Graphics => w::Icon::Monitor,
+            SettingsTab::Host => w::Icon::Users,
+            SettingsTab::Plugins => w::Icon::Code,
+            SettingsTab::About => w::Icon::Info,
+        };
+        let field = field.clone();
+        let item = remedy_ui::nav::nav_item(ui, icon, tb.label().to_owned(), move || tab.get() == tb, None, move || {
+            field.set_value("");
+            query.set_if_changed(String::new());
+            tab.set(tb);
         });
-    });
+        let item = if tb == SettingsTab::Graphics {
+            hide_when(item, move || advanced.get() == 0)
+        } else {
+            item
+        };
+        nav = nav.child(item);
+    }
     // Search, and Simple or Advanced for every tab.
     let _ = field.el().variant("bare");
     let f_q = field.clone();
@@ -1810,7 +1801,7 @@ fn body(ui: &Ui, fs: &Fs, tab: Signal<SettingsTab>, keep: Keep) -> El {
         }
     });
     let pages = w::scroll(ui).grow(1.0).layout(|l| l.max_width = Length::Px(600.0));
-    for tb in [SettingsTab::General, SettingsTab::Voice, SettingsTab::Chat, SettingsTab::Appearance, SettingsTab::Graphics, SettingsTab::Host, SettingsTab::Plugins, SettingsTab::About] {
+    for tb in available_tabs {
         let (u, f) = (ui.clone(), fs.clone());
         let page = show(ui, move || tab.get() == tb && query.get().trim().is_empty(), move || tab_body(&u, &f, tb, keep)).el();
         let _ = pages.clone().child(page);

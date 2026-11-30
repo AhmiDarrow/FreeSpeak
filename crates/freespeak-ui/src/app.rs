@@ -835,7 +835,7 @@ fn bands(ui: &Ui, fs: &Fs) -> El {
             // A problem can be copied whole, to search for it or to pass it on.
             let copy = if danger {
                 let f = fs3.clone();
-                w::button(&u, t("Copy"), move || {
+                w::icon_button(&u, w::Icon::Copy, t("Copy"), move || {
                     let said = text.get_untracked().ok().flatten().unwrap_or_default();
                     f.act(move |m| m.copy_text = Some(said));
                 })
@@ -843,7 +843,7 @@ fn bands(ui: &Ui, fs: &Fs) -> El {
             } else {
                 w::column(&u)
             };
-            let dismiss = w::button(&u, t("Dismiss"), move || {
+            let dismiss = w::icon_button(&u, w::Icon::Close, t("Dismiss"), move || {
                 fs4.act_on(crate::model::dirty::BANDS, |m| {
                     if danger {
                         m.error = None;

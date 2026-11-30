@@ -6,10 +6,11 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use freespeak_core::roles::{
-    can_manage_role, can_moderate_target, ModOp, PERM_ASSIGN_ROLES, PERM_BAN, PERM_CREATE_ROOMS, PERM_KICK, PERM_MANAGE_ROOMS, PERM_MOVE,
+    can_manage_role, can_moderate_target, ModOp, PERM_ASSIGN_ROLES, PERM_BAN, PERM_CREATE_ROOMS, PERM_KICK, PERM_MOVE,
     PERM_MUTE, PERM_VIEW,
 };
 use freespeak_core::rooms::{RoomKind, RoomOp, SpaceRoom as Room};
+use remedy_ui::a11y::{Action, Role, Semantics};
 use remedy_ui::core::Insets;
 use remedy_ui::host::DropEffect;
 use remedy_ui::layout::{Align, Length};
@@ -261,7 +262,7 @@ pub fn strip_with(ui: &Ui, fs: &Fs, show_safety: Signal<bool>, chips: bool, draw
         let f = fs.clone();
         move || {
             let f = f.clone();
-            w::button(&u, t("Show ring"), move || f.act(|m| m.change_settings(|s| s.ring_hidden = false))).variant("quiet")
+            w::icon_button(&u, w::Icon::Eye, t("Show ring"), move || f.act(|m| m.change_settings(|s| s.ring_hidden = false))).variant("quiet")
         }
     })
     .el();
@@ -275,7 +276,7 @@ pub fn strip_with(ui: &Ui, fs: &Fs, show_safety: Signal<bool>, chips: bool, draw
         in_voice.with(Model::in_voice)
     }, move || {
         let f = f_voice.clone();
-        w::button(&u_voice, t("Leave voice"), move || {
+        w::icon_button(&u_voice, w::Icon::External, t("Leave voice"), move || {
             f.act(|m| switch_voice(m, freespeak_core::rooms::NO_VOICE_ROOM_ID));
         }).variant("quiet")
     }).el();
@@ -288,11 +289,39 @@ pub fn strip_with(ui: &Ui, fs: &Fs, show_safety: Signal<bool>, chips: bool, draw
                 && (s.is_host || s.role_state.has(&s.own_fp, Some(r.id), PERM_VIEW)))))
     }, move || w::text(&u_idle, t("Not in voice")).variant("small")).el();
     right = right.child(voice_idle).child(leave_voice);
+    if !drawer && !is_dm {
+        let (f, u) = (fs.clone(), ui.clone());
+        let current = Memo::new(move || {
+            rooms.get();
+            f.revs.home.get();
+            f.with(|m| {
+                let s = m.session_ref()?;
+                if crate::home::shown(m) || !s.can_open_text(s.current_text_room) {
+                    return None;
+                }
+                let room = s.rooms.room(s.current_text_room)?;
+                Some((room.id, room.name.clone()))
+            })
+        });
+        let f = fs.clone();
+        let anchor = right.clone();
+        let options = show(ui, move || current.with(Option::is_some), move || {
+            let (f, anchor, menu_ui) = (f.clone(), anchor.clone(), u.clone());
+            w::icon_button(&u, w::Icon::Menu, move || current.with(|node| {
+                node.as_ref().map_or_else(String::new, |(_, name)| tf!("Options for text node {}", name))
+            }), move || {
+                if let Some(id) = current.with(|node| node.as_ref().map(|(id, _)| *id)) {
+                    let _ = w::menu(&menu_ui, &anchor, crate::stage::node_menu(&menu_ui, &f, id));
+                }
+            }).variant("quiet")
+        }).el();
+        right = right.child(options);
+    }
     // The theme switch (docs/design/themes.md); hidden under a Required space theme.
     right = right.child(crate::themes::common::theme_button(ui, fs));
     if is_host && !is_dm {
         let f5 = fs.clone();
-        right = right.child(w::button(ui, t("Invite"), move || f5.act(Model::toggle_invite)).variant("quiet"));
+        right = right.child(w::icon_button(ui, w::Icon::Link, t("Invite"), move || f5.act(Model::toggle_invite)).variant("quiet"));
     }
     let mut bar = w::wrap(ui)
         .fill_width()
@@ -465,7 +494,6 @@ pub struct SideView {
     pub title: String,
     pub sub: String,
     pub can_create: bool,
-    pub can_edit: bool,
     pub allows_chat: bool,
     pub allows_voice: bool,
     pub voice: Vec<VoiceRoomView>,
@@ -507,7 +535,6 @@ pub fn side_view(m: &Model) -> Option<SideView> {
     let can_create = !s.is_dm && (s.is_host
         || rs.has(&own_fp, None, PERM_CREATE_ROOMS)
         || policy.as_ref().is_some_and(|p| p.members_can_create_rooms));
-    let can_edit = s.is_host || rs.has(&own_fp, None, PERM_MANAGE_ROOMS) || policy.as_ref().is_some_and(|p| p.members_can_edit_rooms);
     let rooms: Vec<Room> = s.rooms.rooms.iter().filter(|r| s.is_host || rs.has(&own_fp, Some(r.id), PERM_VIEW)).cloned().collect();
     let bots = rs.bots().to_vec();
     let mc = mod_ctx(s);
@@ -579,7 +606,6 @@ pub fn side_view(m: &Model) -> Option<SideView> {
         title,
         sub: sub.to_owned(),
         can_create,
-        can_edit,
         allows_chat: policy.as_ref().is_none_or(|p| p.node.allows_chat()),
         allows_voice: policy.as_ref().map_or(s.is_host, |p| p.node.allows_voice()),
         voice,
@@ -652,8 +678,19 @@ pub(crate) fn sidebar(ui: &Ui, fs: &Fs) -> El {
         });
     });
     let scroller = w::scroll(ui).grow(1.0).fill_width().layout(|l| l.min_height = Length::Px(0.0)).child(list);
+    let add_open = Signal::new(false);
     let (u2, f2) = (ui.clone(), fs.clone());
-    let add = show(ui, move || view.with(|v| v.as_ref().is_some_and(|v| v.can_create)), move || add_room(&u2, &f2, view)).el();
+    let add = show(ui, move || view.with(|v| v.as_ref().is_some_and(|v| v.can_create)), move || {
+        let ui = u2.clone();
+        let button = w::icon_button(&ui, w::Icon::Plus, t("Add a node"), move || add_open.update(|open| *open = !*open))
+            .variant("quiet")
+            .semantics(move || Semantics::new(Role::Button).label(t("Add a node")).expanded(add_open.get()).action(Action::Click));
+        let (form_ui, form_fs) = (ui.clone(), f2.clone());
+        let form = show(&ui, add_open, move || add_room(&form_ui, &form_fs, view)).el();
+        w::column(&ui).fill_width().gap(unit)
+            .child(w::row(&ui).fill_width().justify(remedy_ui::layout::Justify::End).child(button))
+            .child(form)
+    }).el();
     w::column(ui)
         .padding(Insets::symmetric(unit * 4.0, unit * 3.0))
         .gap(unit * 2.0)
@@ -685,7 +722,7 @@ fn rooms_list(ui: &Ui, fs: &Fs, v: &SideView) -> Vec<El> {
             let f = fs.clone();
             let here = r.here;
             let count = r.count.clone();
-            let row = room_row(ui, fs, &title, here, Some(!r.people.is_empty()), (!r.count.is_empty()).then_some((Badge::Fixed(count), false)), v.can_edit && !r.room.builtin, id, move || {
+            let row = room_row(ui, fs, &title, here, Some(!r.people.is_empty()), (!r.count.is_empty()).then_some((Badge::Fixed(count), false)), id, move || {
                 if !here {
                     f.act(move |m| switch_voice(m, id));
                 }
@@ -711,7 +748,7 @@ fn rooms_list(ui: &Ui, fs: &Fs, v: &SideView) -> Vec<El> {
                 rooms.get();
                 f_u.with(|m| with_session(m, |s| s.unread.get(&id).copied().unwrap_or(0)))
             });
-            out.push(room_row(ui, fs, &title, r.here, None, Some((Badge::Unread(unread), true)), v.can_edit && !r.room.builtin, id, move || {
+            out.push(room_row(ui, fs, &title, r.here, None, Some((Badge::Unread(unread), true)), id, move || {
                 crate::stage::open_text(&f, id);
                 f.rooms_open.set(false);
             }));
@@ -799,7 +836,6 @@ fn room_row(
     selected: bool,
     dot: Option<bool>,
     badge: Option<(Badge, bool)>,
-    deletable: bool,
     id: u32,
     on_press: impl Fn() + 'static,
 ) -> El {
@@ -840,26 +876,6 @@ fn room_row(
         }
         None => {}
     }
-    if deletable {
-        let f = fs.clone();
-        let title = tf!("Delete {}?", name);
-        let del = w::icon_button(ui, w::Icon::Close, t("Delete this node"), move || {
-            let f = f.clone();
-            // One press next to its name should not take a node and its messages away.
-            if let Some(ui) = f.app().and_then(|a| a.windows().first().and_then(Window::ui)) {
-                w::dialog(&ui, title.as_str(), t("It goes for everyone in the hub."), vec![
-                    w::DialogButton::new(t("Delete"), "danger", move || {
-                        f.act(move |m| {
-                            room_op(m, RoomOp::Delete { id });
-                        });
-                    }),
-                    w::DialogButton::new(t("Cancel"), "quiet", || {}),
-                ]);
-            }
-        })
-        .variant("quiet");
-        row = row.child(del);
-    }
     let r2 = row.clone();
     let row = row.bind(move || r2.state(States::SELECTED, selected))
         .semantics(remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::ListItem).action(remedy_ui::a11y::Action::Click).label(name.to_owned()).selected(selected));
@@ -868,8 +884,8 @@ fn room_row(
     let row = crate::stage::node_context(&f, row, id);
     let (u, f, anchor) = (ui.clone(), fs.clone(), row.clone());
     let label = if dot.is_some() { tf!("Options for voice node {}", name) } else { tf!("Options for text node {}", name) };
-    let options = w::icon_button(ui, w::Icon::Settings, label, move || {
-        let _ = w::menu(&u, &anchor, super::node_style::options(&f, id));
+    let options = w::icon_button(ui, w::Icon::Menu, label, move || {
+        let _ = w::menu(&u, &anchor, crate::stage::node_menu(&u, &f, id));
     }).variant("quiet");
     w::row(ui).fill_width().align(Align::Center).child(row.grow(1.0).layout(|l| l.min_width = Length::Px(0.0))).child(options)
 }

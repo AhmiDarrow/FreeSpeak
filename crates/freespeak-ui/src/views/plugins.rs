@@ -225,7 +225,7 @@ pub fn panel(ui: &Ui, fs: &Fs, win: &remedy_ui::Window) -> El {
     let win = win.clone();
     let unit = ui.theme().spacing.unit;
     let f1 = fs.clone();
-    let done = w::button(ui, t("Done"), move || f1.overlay.set(Overlay::None)).variant("quiet");
+    let done = w::icon_button(ui, w::Icon::Close, t("Done"), move || f1.overlay.set(Overlay::None)).variant("quiet");
     let title = {
         let (f, rev) = (fs.clone(), fs.revs.plugins);
         w::heading(ui, 1, move || {

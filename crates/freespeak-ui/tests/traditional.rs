@@ -616,3 +616,32 @@ fn navigation_rail_and_node_sidebar_can_collapse_on_desktop_and_phone() {
         assert!(run.has("Visit the Nook"));
     }
 }
+
+
+#[test]
+fn compact_node_controls_disclose_the_form_and_keep_delete_in_the_menu() {
+    std::env::set_var("FREESPEAK_CI_QUIET", "1");
+    let mut run = start("traditional", "1280x800");
+    populate(&mut run);
+    run.settle(3);
+
+    assert!(run.app.find(Role::TextInput, "Node name").is_none());
+    assert!(run.app.find(Role::Button, "Delete this node").is_none());
+    assert!(run.press("Add a node"));
+    assert!(run.app.find(Role::TextInput, "Node name").is_some());
+    assert!(run.press("Add a node"));
+    assert!(run.app.find(Role::TextInput, "Node name").is_none());
+
+    assert!(run.press("Options for text node General"));
+    assert!(run.app.find(Role::MenuItem, "Rename node").is_some());
+    assert!(run.app.find(Role::MenuItem, "Delete this node").is_none());
+    run.app.key(remedy_ui::input::KeyEvent::press(remedy_ui::input::Key::Escape));
+    run.settle(2);
+    assert!(run.press("Options for text node Off-topic"));
+    assert!(run.app.find(Role::MenuItem, "Copy node name").is_some());
+    assert!(run.app.press(Role::MenuItem, "Delete this node"));
+    run.settle(3);
+    assert!(run.app.find(Role::Dialog, "Delete Off-topic?").is_some());
+    assert!(run.press("Cancel"));
+    assert!(run.room_id("Off-topic").is_some());
+}

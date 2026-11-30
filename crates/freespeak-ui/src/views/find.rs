@@ -23,7 +23,7 @@ pub fn screen(ui: &Ui, fs: &Fs) -> El {
     let unit = ui.theme().spacing.unit;
     let rooms: Vec<Searchable> = fs.with(stage::searchable_rooms);
     let f1 = fs.clone();
-    let done = w::button(ui, t("Done"), move || f1.overlay.set(Overlay::None)).variant("quiet");
+    let done = w::icon_button(ui, w::Icon::Close, t("Done"), move || f1.overlay.set(Overlay::None)).variant("quiet");
     let head = w::wrap(ui).fill_width().gap(unit * 2.0).align(Align::Center).child(w::heading(ui, 1, t("Find messages")).grow(1.0)).child(done);
     if rooms.is_empty() {
         let body = w::text(ui, t("Open a hub to search its messages.")).variant("small");
