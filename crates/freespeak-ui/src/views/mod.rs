@@ -79,6 +79,17 @@ impl Sidebar {
         })
     }
 
+    pub(crate) fn collapsed(self, fs: &Fs) -> remedy_ui::reactive::Memo<bool> {
+        let (fs, rev) = (fs.clone(), fs.revs.settings);
+        remedy_ui::reactive::Memo::new(move || {
+            rev.get();
+            fs.with(|m| match self {
+                Self::Navigation => m.settings.navigation_collapsed,
+                Self::Nodes => m.settings.nodes_collapsed,
+            })
+        })
+    }
+
     pub(crate) fn at_end(self, fs: &Fs) -> remedy_ui::reactive::Memo<bool> {
         let right = self.on_right(fs);
         remedy_ui::reactive::Memo::new(move || right.get() != crate::lang::is_rtl())

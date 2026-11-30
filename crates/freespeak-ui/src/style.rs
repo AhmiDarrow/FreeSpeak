@@ -245,6 +245,20 @@ pub fn sheet(t: &Theme) -> StyleSheet {
         s.rule(kind, None, States::PRESSED, StylePatch::new().background_layers(wash(180.0, Color::BLACK.with_alpha(0.14), Color::TRANSPARENT)).shadow(Shadow::NONE));
         s.rule(kind, None, States::DISABLED, StylePatch::new().background_layers([]).shadow(Shadow::NONE));
     }
+    for (kind, variant, tint) in [
+        ("button", "voice-control", c.accent),
+        ("icon_button", "voice-control", c.accent),
+        ("icon_button", "voice-alert", c.danger),
+    ] {
+        let surface = mix(c.panel, c.card, 0.6);
+        let active = mix(surface, tint, 0.18);
+        s.rule(kind, Some(variant), States::NONE, StylePatch::new()
+            .background(surface).border(edge).border_width(1.0)
+            .foreground(ensure_contrast(c.text, surface, menu_ratio)));
+        s.rule(kind, Some(variant), States::CHECKED, StylePatch::new()
+            .background(active).border(ensure_contrast(tint, active, 3.0))
+            .foreground(ensure_contrast(c.text, active, menu_ratio)));
+    }
     // Keep hover and selection legible even on a theme's painted workspace.
     let accent_surface = mix(c.card, c.accent, if contrast { 0.08 } else { 0.16 });
     let active_text = ensure_contrast(c.text, accent_surface, AA);
@@ -306,7 +320,7 @@ mod tests {
     use remedy_ui::style::{Shadow, StyleKey};
 
     #[test]
-    fn menus_and_reply_quotes_read_on_every_theme_and_skin() {
+    fn shared_controls_read_on_every_theme_and_skin() {
         let base = StylePatch::default();
         for id in freespeak_core::skins::builtin_ids() {
             let skin = freespeak_core::skins::builtin(id).unwrap();
@@ -320,6 +334,12 @@ mod tests {
                     let key = get("menu_shortcut", "", States::NONE);
                     let ratio = if high { 7.0 } else { AA };
                     let readable = |fg: Color, bg: Color| fg.over(bg).contrast(bg) + 0.001 >= ratio;
+                    for (widget, variant) in [("button", "voice-control"), ("icon_button", "voice-control"), ("icon_button", "voice-alert")] {
+                        for state in [States::NONE, States::CHECKED] {
+                            let control = get(widget, variant, state);
+                            assert!(readable(control.foreground, control.background), "{id}/{} {variant} {state:?}", theme.id);
+                        }
+                    }
                     let quote = get("column", "quote", States::NONE);
                     for label in ["quote-author", "quote-excerpt"] {
                         assert!(readable(get("label", label, States::NONE).foreground, quote.background), "{id}/{} {label}", theme.id);

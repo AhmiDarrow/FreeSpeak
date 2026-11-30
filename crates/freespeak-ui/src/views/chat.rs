@@ -1516,7 +1516,7 @@ pub fn composer(ui: &Ui, fs: &Fs) -> El {
     };
     w::tooltip(&emoji_b, t("Emoji and stickers"));
     let f8 = fs.clone();
-    let attach = w::button(ui, t("Attach"), move || {
+    let attach = w::icon_button(ui, w::Icon::Paperclip, t("Attach"), move || {
         open_file(&f8, t("Send a file"), Vec::new(), |f, p| f.act(move |m| m.send_path(&p)));
     })
     .variant("quiet");
@@ -1551,7 +1551,7 @@ pub fn composer(ui: &Ui, fs: &Fs) -> El {
         .child(attach)
         .child(gifs.clone())
         .child(send_b)
-        .child(crate::panels::options(ui, fs, crate::panels::Panel::Chat));
+        .child(crate::panels::options(ui, fs, crate::panels::Panel::Chat, move || narrow.get()));
     let row_el = row.clone();
     let row = row.bind(move || {
         let _ = row_el.clone().gap(if narrow.get() { unit } else { unit * 2.0 });

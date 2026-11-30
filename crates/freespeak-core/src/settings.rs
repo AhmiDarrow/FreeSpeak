@@ -428,6 +428,8 @@ pub struct Settings {
     pub skin: String,
     pub navigation_right: bool,
     pub nodes_right: bool,
+    pub navigation_collapsed: bool,
+    pub nodes_collapsed: bool,
     pub share_left: bool,
     pub chat_panel: PanelPlacement,
     pub chat_dock_width: u16,
@@ -579,6 +581,8 @@ impl Default for Settings {
             skin: "mecha".into(),
             navigation_right: true,
             nodes_right: true,
+            navigation_collapsed: false,
+            nodes_collapsed: false,
             share_left: false,
             chat_panel: PanelPlacement::default(),
             chat_dock_width: 300,
@@ -810,6 +814,8 @@ impl Settings {
                 }
                 "navigation_right" => s.navigation_right = parse_bool(v),
                 "nodes_right" => s.nodes_right = parse_bool(v),
+                "navigation_collapsed" => s.navigation_collapsed = parse_bool(v),
+                "nodes_collapsed" => s.nodes_collapsed = parse_bool(v),
                 "share_left" => s.share_left = parse_bool(v),
                 "chat_panel" => s.chat_panel = PanelPlacement::parse(v),
                 "chat_dock_width" => s.chat_dock_width = v.parse().unwrap_or(300u16).clamp(260, 640),
@@ -1039,6 +1045,7 @@ impl Settings {
         out.push_str(&format!("emoji_tone={}\n", self.emoji_tone));
         out.push_str(&format!("emoji_recent={}\n", self.emoji_recent.join(",")));
         out.push_str(&format!("skin={}\nnavigation_right={}\nnodes_right={}\nshare_left={}\n", escape(&self.skin), u8::from(self.navigation_right), u8::from(self.nodes_right), u8::from(self.share_left)));
+        out.push_str(&format!("navigation_collapsed={}\nnodes_collapsed={}\n", u8::from(self.navigation_collapsed), u8::from(self.nodes_collapsed)));
         out.push_str(&format!("ui_theme={}\n", escape(&self.ui_theme)));
         out.push_str(&format!("own_theme_in={}\n", self.own_theme_in.join(",")));
         for (hub, theme) in &self.hub_themes {

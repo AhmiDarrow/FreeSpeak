@@ -128,8 +128,9 @@ pub fn screen(ui: &Ui, fs: &Fs) -> El {
         .child(nav.clone())
         .child(scroller);
     let (width, layout) = (fs.width, main.clone());
+    let rail = crate::views::rail::width(fs);
     let main = main.bind(move || {
-        let compact = width.get() - crate::views::session::RAIL < 600.0;
+        let compact = width.get() - rail.get() < 600.0;
         let _ = layout.clone().layout(|l| {
             l.axis = if compact { Axis::Column } else { Axis::Row };
         });

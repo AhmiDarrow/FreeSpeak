@@ -23,7 +23,7 @@ use crate::lang::t;
 use crate::model::{dirty, Live, Model, Screen};
 use crate::share::{self as sh, height_label, name_of, window_label, HEIGHTS, MAX_SHARE_VOLUME, RATES};
 use crate::tf;
-use crate::views::session::{member_names, with_session, RAIL};
+use crate::views::session::{member_names, with_session};
 
 /// What the share parts show, compared as a whole.
 #[derive(Clone, Debug, PartialEq)]
@@ -128,6 +128,14 @@ fn act_share(fs: &Fs, f: impl FnOnce(&mut sh::Share) + 'static) {
 
 /// Share screen or Stop sharing, Watch for each closed share, and the latest notice.
 pub fn bar_controls(ui: &Ui, fs: &Fs) -> El {
+    sharing_controls(ui, fs, false)
+}
+
+pub(super) fn compact_bar_controls(ui: &Ui, fs: &Fs) -> El {
+    sharing_controls(ui, fs, true)
+}
+
+fn sharing_controls(ui: &Ui, fs: &Fs, compact: bool) -> El {
     let unit = ui.theme().spacing.unit;
     let v = view(fs);
     // Only what the bar shows: the picture rate and bitrate of a running share change every
@@ -150,21 +158,33 @@ pub fn bar_controls(ui: &Ui, fs: &Fs) -> El {
             if freespeak_video::sharing_supported() {
                 let f2 = f.clone();
                 // Lit while sharing (pressing stops it), and while the form is open.
-                let (b, lit) = if sharing {
-                    (w::button(&u, t("Stop sharing"), move || act_share(&f2, sh::Share::stop)), true)
+                let label = if sharing { t("Stop sharing") } else { t("Share screen") };
+                let toggle = move || act_share(&f2, move |s| {
+                    if sharing { s.stop(); }
+                    else if dialog { s.close_panel(); }
+                    else { s.open_panel(); }
+                });
+                let b = if compact {
+                    let icon = if sharing { w::Icon::Stop } else { w::Icon::Monitor };
+                    w::icon_button(&u, icon, label, toggle)
+                        .variant(if sharing { "voice-alert" } else { "voice-control" })
                 } else {
-                    let on = dialog;
-                    let b = w::button(&u, t("Share screen"), move || {
-                        act_share(&f2, move |s| if on { s.close_panel() } else { s.open_panel() });
-                    });
-                    (b, on)
+                    w::button(&u, label, toggle)
                 };
-                b.state(States::CHECKED, lit);
+                b.state(States::CHECKED, sharing || dialog);
                 let _ = holder.clone().child(b);
             }
-            for (key, who) in unwatched {
-                let f3 = f.clone();
-                let _ = holder.clone().child(w::button(&u, tf!("Watch {}", who), move || act_share(&f3, move |sh| sh.watch(key))).variant("quiet"));
+            if compact && !unwatched.is_empty() {
+                let items = unwatched.into_iter().map(|(key, who)| {
+                    let f = f.clone();
+                    w::MenuItem::new(tf!("Watch {}", who), move || act_share(&f, move |sh| sh.watch(key)))
+                }).collect();
+                let _ = holder.clone().child(w::menu_button(&u, t("Screen sharing"), items).variant("voice-control"));
+            } else {
+                for (key, who) in unwatched {
+                    let f3 = f.clone();
+                    let _ = holder.clone().child(w::button(&u, tf!("Watch {}", who), move || act_share(&f3, move |sh| sh.watch(key))).variant("quiet"));
+                }
             }
             if let Some(n) = &notice {
                 let _ = holder.clone().child(w::text(&u, n.clone()).variant("small"));
@@ -174,9 +194,9 @@ pub fn bar_controls(ui: &Ui, fs: &Fs) -> El {
 }
 
 /// The column's width: 264 px, or 232 when the room beside it is under 620 px.
-fn side_width(window: f32) -> f32 {
-    let members = if window >= 720.0 { if window - RAIL < 720.0 { 208.0 } else { 240.0 } } else { 0.0 };
-    if window - RAIL - members < 620.0 { 232.0 } else { 264.0 }
+fn side_width(window: f32, rail: f32, nodes_docked: bool) -> f32 {
+    let members = if window >= 720.0 && nodes_docked { if window - rail < 720.0 { 208.0 } else { 240.0 } } else { 0.0 };
+    if window - rail - members < 620.0 { 232.0 } else { 264.0 }
 }
 
 /// The column beside the room while this device is setting up or sending a share.
@@ -191,6 +211,9 @@ pub fn side(ui: &Ui, fs: &Fs) -> El {
         f0.with(|m| with_session(m, |s| s.share.dialog.is_some() || s.share.out.is_some()))
     });
     let width = fs.width;
+    let rail = super::rail::width(fs);
+    let nodes = super::Sidebar::Nodes.collapsed(fs);
+    let detached = fs.nodes_detached;
     let position = fs.clone();
     show(ui, move || wanted.get() && crate::panels::Panel::Share.inline(&position), move || {
         let (voice, settings) = (f.revs.voice, f.revs.settings);
@@ -213,7 +236,7 @@ pub fn side(ui: &Ui, fs: &Fs) -> El {
             .child(w::scroll(&u).grow(1.0).fill_width().layout(|l| l.min_height = Length::Px(0.0)).child(setup(&u, &f, v)));
         let s2 = side.clone();
         side.bind(move || {
-            let wd = side_width(width.get());
+            let wd = side_width(width.get(), rail.get(), !nodes.get() && !detached.get());
             let _ = s2.clone().width(wd);
         })
     })
@@ -255,7 +278,7 @@ fn setup(ui: &Ui, fs: &Fs, v: Memo<Option<ShareView>>) -> El {
     if remedy_ui::reactive::untrack(|| crate::panels::Panel::Share.inline(fs)) {
         let (u, f) = (ui.clone(), fs.clone());
         let options = show(ui, move || v.with(|v| v.as_ref().is_some_and(|v| v.staged.is_none() && (v.dialog || v.sharing.is_some()))), move || {
-            w::row(&u).padding(Insets::all(unit * 2.0)).child(crate::panels::options(&u, &f, crate::panels::Panel::Share))
+            w::row(&u).padding(Insets::all(unit * 2.0)).child(crate::panels::options(&u, &f, crate::panels::Panel::Share, || false))
         }).el();
         panel = panel.child(options);
     }
@@ -708,7 +731,7 @@ fn stage_for(ui: &Ui, fs: &Fs, win: &Window, key: (u32, StreamId), info: Memo<Op
         }).variant("quiet");
         bar = bar.child(pop).child(full).child(stop);
         if remedy_ui::reactive::untrack(|| crate::panels::Panel::Share.inline(fs)) {
-            bar = bar.child(crate::panels::options(ui, fs, crate::panels::Panel::Share));
+            bar = bar.child(crate::panels::options(ui, fs, crate::panels::Panel::Share, || false));
         }
     }
     if window {

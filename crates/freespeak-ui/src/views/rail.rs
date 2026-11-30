@@ -28,6 +28,14 @@ struct Tile {
     unread: u32,
 }
 
+const OPEN_WIDTH: f32 = 60.0;
+const CLOSED_WIDTH: f32 = 36.0;
+
+pub(crate) fn width(fs: &Fs) -> Memo<f32> {
+    let collapsed = super::Sidebar::Navigation.collapsed(fs);
+    Memo::new(move || if collapsed.get() { CLOSED_WIDTH } else { OPEN_WIDTH })
+}
+
 /// The rail.
 pub fn rail(ui: &Ui, fs: &Fs) -> El {
     let unit = ui.theme().spacing.unit;
@@ -205,16 +213,33 @@ pub fn rail(ui: &Ui, fs: &Fs) -> El {
     let foot = w::column(ui).gap(unit * 2.0).align(Align::Center)
         .child(w::column(ui).align(Align::Center).child(mascot).child(crate::nook::interaction::rail(ui, fs)))
         .child(panels).child(nodes).child(move_rail).child(workspaces).child(find).child(help).child(settings);
-    w::column(ui)
-        .width(60.0)
+    let collapsed = super::Sidebar::Navigation.collapsed(fs);
+    let at_end = super::Sidebar::Navigation.at_end(fs);
+    let label = move || if collapsed.get() { t("Expand navigation rail") } else { t("Collapse navigation rail") }.to_owned();
+    let f = fs.clone();
+    let icon_size = ui.theme().type_scale.body + 3.0;
+    let points_end = move || at_end.get() != collapsed.get();
+    let toggle = ui.el("icon_button").variant("quiet")
+        .align(Align::Center).justify(Justify::Center)
+        .child(crate::settings::hide_when(w::icon(ui, w::Icon::ChevronLeft, icon_size), points_end))
+        .child(crate::settings::hide_when(w::icon(ui, w::Icon::ChevronRight, icon_size), move || !points_end()))
+        .on_click(move || f.act(|m| m.change_settings(|s| s.navigation_collapsed = !s.navigation_collapsed)))
+        .semantics(move || Semantics::new(Role::Button).label(label()).expanded(!collapsed.get()).action(remedy_ui::a11y::Action::Click));
+    w::tooltip(&toggle, label);
+
+    let rail = w::column(ui)
         .layout(|l| l.shrink = 0.0)
-        .padding(Insets::symmetric(unit * 3.0, unit * 2.0))
+        .padding(Insets::symmetric(unit * 3.0, 0.0))
         .gap(unit * 2.0)
         .align(Align::Center)
         .variant("rail")
-        .semantics(Semantics::new(Role::Group).label(t("Places").to_owned()))
-        .child(scroller)
-        .child(foot)
+        .semantics(Semantics::new(Role::Group).label(t("Places")))
+        .child(toggle)
+        .child(crate::settings::hide_when(scroller, move || collapsed.get()))
+        .child(crate::settings::hide_when(foot, move || collapsed.get()));
+    let target = rail.clone();
+    let width = width(fs);
+    rail.bind(move || { let _ = target.clone().width(width.get()); })
 }
 
 /// One rail tile: `mark` inside a 44 px square (round for friends), selected while

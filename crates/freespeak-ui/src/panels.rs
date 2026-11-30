@@ -101,7 +101,7 @@ impl Panel {
 }
 
 /// Menu available both in the themed content and after the panel has been moved.
-pub(crate) fn options(ui: &Ui, fs: &Fs, panel: Panel) -> El {
+pub(crate) fn options(ui: &Ui, fs: &Fs, panel: Panel, compact: impl Fn() -> bool + 'static) -> El {
     let menu = |label, dock| {
         let f = fs.clone();
         w::MenuItem::new(label, move || panel.dock(&f, dock))
@@ -165,6 +165,10 @@ pub(crate) fn options(ui: &Ui, fs: &Fs, panel: Panel) -> El {
         .layout(|l| l.direction = Direction::Ltr)
         .child(arrow(w::Icon::ArrowLeft, t("Move panel left"), PanelDock::Left))
         .child(arrow(w::Icon::ArrowRight, t("Move panel right"), PanelDock::Right));
+    let moves = arrows.clone();
+    let arrows = arrows.bind(move || {
+        let _ = moves.clone().hidden(compact());
+    });
     w::row(ui).align(Align::Center)
         .semantics(remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Group).label(panel.title()))
         .child(arrows)
@@ -185,7 +189,7 @@ fn content(ui: &Ui, fs: &Fs, win: &Window, panel: Panel) -> El {
         .padding(Insets::symmetric(unit, unit * 2.0))
         .child(w::heading(ui, 3, panel.title()).grow(1.0));
     if panel == Panel::Share {
-        header = header.child(options(ui, fs, panel));
+        header = header.child(options(ui, fs, panel, || false));
     }
     let body = match panel {
         Panel::Chat => crate::views::chat::chat(ui, fs),
