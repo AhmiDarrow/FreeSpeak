@@ -46,6 +46,7 @@ fn a_crowded_harbour_right_to_left() {
     let list: Vec<(String, bool)> = (0..20).map(|i| (format!("Harbour node {i} with a long name"), i % 2 == 0)).collect();
     let refs: Vec<(&str, bool)> = list.iter().map(|(n, v)| (n.as_str(), *v)).collect();
     let ids = rooms(&mut w, &refs);
+    freespeak_ui::stage::open_text(&w.fs, freespeak_core::rooms::GENERAL_TEXT_ROOM_ID);
     freespeak_ui::stage::join_voice(&w.fs, ids[2]);
     let crowd: Vec<String> = (0..8).map(|i| format!("Sailor {i}")).collect();
     let people: Vec<(&str, Option<u32>, Option<&str>)> = crowd.iter().map(|n| (n.as_str(), Some(ids[2]), None)).collect();

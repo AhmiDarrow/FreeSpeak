@@ -54,6 +54,8 @@ fn constellation_interactions() {
 #[test]
 fn constellation_crowds_empties_and_right_to_left() {
     let mut s = Session::open(ID, "1280x800");
+    stage::open_text(&s.fs, freespeak_core::rooms::GENERAL_TEXT_ROOM_ID);
+    s.settle(4);
     assert!(s.has("no messages yet"));
     s.audit_clean("constellation empty");
     s.populate(40, 16);

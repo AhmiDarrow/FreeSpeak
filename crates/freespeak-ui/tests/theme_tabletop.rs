@@ -88,6 +88,8 @@ fn tabletop_phone() {
 #[test]
 fn tabletop_crowded_empty_and_rtl() {
     let mut run = start(ID, "1280x800");
+    freespeak_ui::stage::open_text(&run.fs, GENERAL_TEXT_ROOM_ID);
+    run.settle(4);
     assert!(run.has("No notes on the desk yet"));
     let rooms: Vec<(String, bool)> = (0..18).map(|i| (format!("Deck {i} with a rather long node name"), i % 2 == 1)).collect();
     let refs: Vec<(&str, bool)> = rooms.iter().map(|(n, v)| (n.as_str(), *v)).collect();

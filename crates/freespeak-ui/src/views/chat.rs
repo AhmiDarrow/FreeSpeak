@@ -1055,7 +1055,7 @@ fn reactions(ui: &Ui, fs: &Fs, l: &TextLine) -> El {
         } else {
             c = c.child(w::text(ui, chip.emoji.chars().take(12).collect::<String>()).style(remedy_ui::style::StylePatch::new().foreground(ui.theme().colors.text)));
         }
-        let c = c.child(w::text(ui, chip.who.len().to_string()).variant("small"));
+        let c = c.child(w::text(ui, chip.who.len().to_string()).variant("reaction-count"));
         c.state(remedy_ui::style::States::SELECTED, mine);
         let c = c
             .on_click(move || {

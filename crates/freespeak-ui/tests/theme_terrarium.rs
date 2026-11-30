@@ -88,6 +88,7 @@ fn terrarium_pictures() {
 #[test]
 fn terrarium_empty_space() {
     let mut s = Session::open(ID, "1280x800");
+    freespeak_ui::stage::open_text(&s.fs, freespeak_core::rooms::GENERAL_TEXT_ROOM_ID);
     s.settle(4);
     assert!(s.has("no messages yet"), "an empty drop says so");
     s.audit_clean("terrarium empty");

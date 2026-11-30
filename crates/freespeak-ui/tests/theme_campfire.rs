@@ -86,6 +86,7 @@ fn a_crowded_camp_with_long_names_right_to_left() {
     list.push(("AFK".into(), true));
     let refs: Vec<(&str, bool)> = list.iter().map(|(n, v)| (n.as_str(), *v)).collect();
     let ids = rooms(&mut w, &refs);
+    freespeak_ui::stage::open_text(&w.fs, freespeak_core::rooms::GENERAL_TEXT_ROOM_ID);
     // Twelve people round one fire: ten seats, the last saying who else is there.
     let crowd: Vec<String> = (0..12).map(|i| format!("Camper {i:02}")).collect();
     let people: Vec<(&str, Option<u32>, Option<&str>)> = crowd.iter().map(|n| (n.as_str(), Some(ids[2]), None)).collect();
