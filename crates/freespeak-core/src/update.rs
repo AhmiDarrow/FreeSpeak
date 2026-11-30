@@ -570,7 +570,7 @@ pub fn set_android_https(transport: AndroidHttps) {
 #[cfg(target_os = "android")]
 fn android_https(method: &str, url: &str, cap: u64, dest: Option<&Path>, timeout: u32) -> Result<Vec<u8>> {
     let transport = ANDROID_HTTPS.get().ok_or_else(|| Error::storage("Android update transport is unavailable"))?;
-    transport(method, url, &auth_headers(url), cap, dest, timeout)
+    transport(method, url, &release_headers(url), cap, dest, timeout)
 }
 
 /// Where curl's download goes, and the most that may arrive.
@@ -580,9 +580,7 @@ enum Sink<'a> {
     File(&'a Path, u64),
 }
 
-/// curl's options for one request. The headers, which can hold the token,
-/// go in as a config on curl's standard input and never on its command
-/// line, where other programs on the machine could read them.
+/// Send the release headers in curl's request config.
 fn curl_config(headers: &[String]) -> String {
     let mut cfg = String::new();
     for h in headers {
