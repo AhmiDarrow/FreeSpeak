@@ -6,6 +6,35 @@ says so.
 
 ## Unreleased
 
+## 0.6.0
+
+### Make FreeSpeak your own
+
+- Each of the 13 built-in themes now has an animated companion. Visit the Nook to
+  play, teach moves, adopt artwork, and join cooperative hub games.
+- Save named workspaces, organize Home into personal collections, and pin or
+  rename nodes for yourself. Set notification levels and snooze individual nodes.
+- Resize or collapse chat and navigation panels. Customize conversation density,
+  composer behavior, and sound cues on your device without host setup.
+
+### Clearer hub controls
+
+- Collapse the navigation rail or node sidebar on desktop and narrow screens.
+  Compact voice controls and node action menus leave more room for the conversation.
+- Hosts can style individual nodes and choose their media. Members with **Create
+  nodes** can add a node using that permission.
+- Improved reaction contrast and scrolling in crowded Notebook layouts. Fixed a
+  mascot animation issue when collapsing and reopening navigation, and bounded
+  invite input before decoding.
+
+## 0.5.0
+
+- Remember the last text node, drafts, unread counts, and reading position per hub.
+- Move or pop out chat, screen sharing, and the node sidebar. Arrange Home widgets
+  and personalize Home with an icon, backgrounds, and music.
+- Opening a hub leaves voice idle until you join a voice node. Record keyboard and
+  mouse bindings directly, and install compatible signed updates from Settings.
+
 ## 0.4.2
 
 - Hub invite links can expire after an hour, a day, a week, or 30 days, or use the hub default. Permanent links remain available.
