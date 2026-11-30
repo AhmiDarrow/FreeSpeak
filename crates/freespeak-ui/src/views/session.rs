@@ -43,9 +43,6 @@ pub fn on_session(m: &mut Model, f: impl FnOnce(&mut SessionState, &mut Option<S
     }
 }
 
-/// The rail's width: what the window gives the rest of the screen is its width less this.
-pub const RAIL: f32 = 60.0;
-
 /// The session's screen.
 pub fn screen(ui: &Ui, fs: &Fs, win: &Window) -> El {
     let unit = ui.theme().spacing.unit;
@@ -54,14 +51,16 @@ pub fn screen(ui: &Ui, fs: &Fs, win: &Window) -> El {
     let width = fs.width;
     let detached = fs.nodes_detached;
     let wide = move || width.get() >= 720.0;
+    let collapsed = super::Sidebar::Nodes.collapsed(fs);
+    let rail_width = super::rail::width(fs);
     let (u1, f1) = (ui.clone(), fs.clone());
-    let side = show(ui, move || wide() && !detached.get(), move || {
+    let side = show(ui, move || wide() && !detached.get() && !collapsed.get(), move || {
         // Home: its entry over the rooms (views/home_board.rs).
         let side = node_panel(&u1, &f1).layout(|l| l.shrink = 0.0);
         // 240 px, or 208 when the room beside the rail is under 720 px, as before.
         let s2 = side.clone();
         let side = side.bind(move || {
-            let narrow = width.get() - RAIL < 720.0;
+            let narrow = width.get() - rail_width.get() < 720.0;
             let _ = s2.clone().width(if narrow { 208.0 } else { 248.0 });
         });
         w::row(&u1).align(Align::Stretch).layout(|l| {
@@ -163,12 +162,21 @@ fn conversation_header(ui: &Ui, fs: &Fs) -> El {
             s.rooms.rooms.iter().find(|r| r.id == s.current_text_room).map(|r| r.name.clone()).unwrap_or_else(|| t("Conversation").into())
         })
     });
-    let (f, width, u) = (fs.clone(), fs.width, ui.clone());
+    let (f, width) = (fs.clone(), fs.width);
     let detached = fs.nodes_detached;
-    let drawer = show(ui, move || width.get() < 720.0 && !detached.get(), move || {
-        let f = f.clone();
-        w::icon_button(&u, w::Icon::Menu, t("Nodes"), move || f.rooms_open.update(|v| *v = !*v)).variant("quiet")
-    }).el();
+    let collapsed = super::Sidebar::Nodes.collapsed(fs);
+    let open_nodes = w::icon_button(ui, w::Icon::Menu, move || {
+        if width.get() < 720.0 { t("Nodes") } else { t("Expand node sidebar") }.to_owned()
+    }, move || {
+        if width.get() < 720.0 {
+            f.rooms_open.update(|v| *v = !*v);
+        } else {
+            f.act(|m| m.change_settings(|s| s.nodes_collapsed = false));
+        }
+    }).variant("quiet");
+    let drawer = crate::settings::hide_when(open_nodes, move || {
+        detached.get() || (width.get() >= 720.0 && !collapsed.get())
+    });
     let f = fs.clone();
     let find = w::icon_button(ui, w::Icon::Search, t("Find messages"), move || f.overlay.set(crate::fs::Overlay::Find)).variant("quiet");
     let unread_fs = fs.clone();
@@ -603,6 +611,15 @@ pub(crate) fn sidebar(ui: &Ui, fs: &Fs) -> El {
     let hub_name = move || view.with(|v| v.as_ref().map(|v| v.title.clone()).unwrap_or_default());
     let title = w::heading(ui, 2, hub_name).nowrap().truncate();
     w::tooltip(&title, hub_name);
+    let close_fs = fs.clone();
+    let close = w::icon_button(ui, w::Icon::Close, t("Collapse node sidebar"), move || {
+        close_fs.rooms_open.set(false);
+        if close_fs.width.get() >= 720.0 {
+            close_fs.act(|m| m.change_settings(|s| s.nodes_collapsed = true));
+        }
+    }).variant("quiet");
+    let detached = fs.nodes_detached;
+    let close = crate::settings::hide_when(close, move || detached.get());
     let (u_panel, f_panel, detached, drawer) = (ui.clone(), fs.clone(), fs.nodes_detached, fs.rooms_open);
     let screen = fs.revs.screen;
     let popout = show(ui, move || {
@@ -650,7 +667,8 @@ pub(crate) fn sidebar(ui: &Ui, fs: &Fs) -> El {
                 .child(w::text(ui, move || view.with(|v| v.as_ref().map(|v| crate::views::initials(&v.title)).unwrap_or_default())).variant("rail-letters")))
             .child(w::column(ui).grow(1.0).layout(|l| l.min_width = Length::Px(0.0)).child(title).child(sub.variant("small")))
             .child(super::Sidebar::Nodes.move_button(ui, fs))
-            .child(popout))
+            .child(popout)
+            .child(close))
         .child(w::divider(ui, false))
         .child(scroller)
         .child(add)

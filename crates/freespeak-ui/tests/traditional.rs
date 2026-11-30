@@ -524,3 +524,95 @@ fn saved_workspaces_switch_panel_layout_from_the_rail_without_leaving_the_node()
     assert_eq!(saved[0].name, "Watching");
     assert_eq!(saved[0].layout.share_stage_percent, 31);
 }
+
+#[test]
+fn compact_voice_bar_keeps_primary_controls_together_on_a_phone() {
+    std::env::set_var("FREESPEAK_CI_QUIET", "1");
+    let mut run = start("traditional", "400x800");
+    populate(&mut run);
+    freespeak_ui::stage::set_mode(&run.fs, freespeak_core::voice::VoiceMode::Vad);
+    run.settle(4);
+
+    let bounds = |run: &Run, label| {
+        run.app.find(Role::Button, label).unwrap().bounds().unwrap()
+    };
+    let mic = bounds(&run, "Mic on");
+    assert!((mic.center().y - bounds(&run, "Deafen").center().y).abs() < 4.0);
+    assert!((mic.center().y - bounds(&run, "VAD").center().y).abs() < 4.0);
+    if freespeak_video::sharing_supported() {
+        assert!((mic.center().y - bounds(&run, "Share screen").center().y).abs() < 4.0);
+    }
+
+    if std::env::var_os("FREESPEAK_THEME_SHOTS").is_some() {
+        run.shot(&shots_dir().join("compact-voice-toolbar.png"));
+    }
+
+    assert!(run.app.press(Role::Button, "Mic on"));
+    run.settle(2);
+    assert!(run.app.find(Role::Button, "Mic off").is_some());
+    assert!(run.app.press(Role::Button, "Deafen"));
+    run.settle(2);
+    assert!(run.session(|s| s.deafened));
+    assert!(run.app.press(Role::Button, "VAD"));
+    run.settle(3);
+    assert!(run.app.press(Role::MenuItemRadio, "PTT"));
+    run.settle(3);
+    assert!(run.app.find(Role::Button, "PTT").is_some());
+    assert!(run.app.find(Role::Button, "Hold to talk").is_some());
+    assert!(run.app.press(Role::Button, "PTT"));
+    run.settle(3);
+    let ptt = run.app.find(Role::MenuItemRadio, "PTT").unwrap();
+    assert_eq!(ptt.info().unwrap().semantics.unwrap().checked_state(), Some(true));
+    if std::env::var_os("FREESPEAK_THEME_SHOTS").is_some() {
+        run.shot(&shots_dir().join("compact-voice-mode-menu.png"));
+    }
+}
+
+
+#[test]
+fn navigation_rail_and_node_sidebar_can_collapse_on_desktop_and_phone() {
+    use freespeak_core::settings::Settings;
+
+    std::env::set_var("FREESPEAK_CI_QUIET", "1");
+    for (size, desktop) in [("1280x800", true), ("400x800", false)] {
+        let mut run = start("traditional", size);
+        populate(&mut run);
+        run.settle(3);
+
+        let rail_width = |run: &Run| run.app.find(Role::Group, "Places").unwrap().bounds().unwrap().width();
+        let expanded = rail_width(&run);
+        assert!(run.press("Collapse navigation rail"));
+        assert!(rail_width(&run) < expanded);
+        assert!(!run.has("Visit the Nook"));
+        assert!(run.app.find(Role::MultilineTextInput, "Message").is_some());
+        let saved = run.fs.with(|m| Settings::parse(&m.settings.to_text()));
+        assert!(saved.navigation_collapsed);
+
+        if !desktop && std::env::var_os("FREESPEAK_THEME_SHOTS").is_some() {
+            run.shot(&shots_dir().join("collapsed-navigation-phone.png"));
+        }
+
+        if desktop {
+            assert!(run.press("Collapse node sidebar"));
+            assert!(!run.has("Add a node"));
+            let saved = run.fs.with(|m| Settings::parse(&m.settings.to_text()));
+            assert!(saved.nodes_collapsed);
+            assert!(run.press("Expand node sidebar"));
+        } else {
+            assert!(run.app.press(Role::Button, "Nodes"));
+            run.settle(3);
+            assert!(run.has("Add a node"));
+            assert!(run.press("Collapse node sidebar"));
+            assert!(!run.has("Add a node"));
+            assert!(run.app.press(Role::Button, "Nodes"));
+            run.settle(3);
+        }
+        assert!(run.has("Add a node"));
+        if !desktop {
+            assert!(run.press("Collapse node sidebar"));
+        }
+        assert!(run.press("Expand navigation rail"), "{size}: {:?}", run.names());
+        assert_eq!(rail_width(&run), expanded);
+        assert!(run.has("Visit the Nook"));
+    }
+}

@@ -868,26 +868,56 @@ pub fn poor_suggestion(ui: &Ui, fs: &Fs) -> El {
     .el()
 }
 
+fn compact_mode(ui: &Ui, fs: &Fs, state: Memo<BarState>) -> El {
+    let modes = [(VoiceMode::Ptt, "PTT"), (VoiceMode::Vad, "VAD"), (VoiceMode::Open, t("Open mic"))];
+    let items = modes.into_iter().map(|(mode, label)| {
+        let fs = fs.clone();
+        w::MenuItem::radio(label, move || state.get().2 == mode, move || crate::stage::set_mode(&fs, mode))
+    }).collect();
+    let button = w::menu_button(ui, move || {
+        match state.get().2 {
+            VoiceMode::Ptt => "PTT",
+            VoiceMode::Vad => "VAD",
+            VoiceMode::Open => t("Open mic"),
+        }.to_owned()
+    }, items).variant("voice-control");
+    w::tooltip(&button, t("Talk by"));
+    w::row(ui).semantics(Semantics::new(Role::Group).label(t("Talk by"))).child(button)
+}
+
 // The voice bar under the chat.
 pub fn bar(ui: &Ui, fs: &Fs) -> El {
     let unit = ui.theme().spacing.unit;
     let state = bar_state(fs);
-    let mode_switch = mode(ui, fs, state);
-    let (mode_el, width, room) = (mode_switch.clone(), fs.width, fs.room_height);
-    let mode_switch = mode_switch.bind(move || {
-        // Keep mute and deafen available without covering the send row above them.
-        let _ = mode_el.clone().hidden(width.get() < 400.0 && short_room(room.get()));
+    let f = fs.clone();
+    let mic = w::icon_button(ui, w::Icon::Mic, move || {
+        if state.get().0 { t("Mic off") } else { t("Mic on") }.to_owned()
+    }, move || f.act(toggle_mute))
+        .variant(move || if state.get().0 { "voice-alert" } else { "voice-control" });
+    let indicator = mic.clone();
+    let mic = mic.bind(move || {
+        indicator.state(States::CHECKED, true);
     });
+
+    let f = fs.clone();
+    let deafen = w::icon_button(ui, w::Icon::Headphones, t("Deafen"), move || f.act(toggle_deafen))
+        .variant("voice-alert")
+        .semantics(move || Semantics::new(Role::Button).label(t("Deafen")).checked(state.get().1).action(Action::Click));
+    let indicator = deafen.clone();
+    let deafen = deafen.bind(move || {
+        indicator.state(States::CHECKED, state.get().1);
+    });
+
     let bar = w::wrap(ui)
         .fill_width()
-        .gap(unit * 2.0)
+        .gap(unit)
         .align(Align::Center)
-        .padding(Insets::symmetric(unit * 3.0, unit * 4.0))
-        .child(mic(ui, fs, state))
-        .child(deafen(ui, fs, state))
-        .child(mode_switch)
+        .padding(Insets::symmetric(unit * 1.5, unit * 3.0))
+        .child(mic)
+        .child(deafen)
+        .child(compact_mode(ui, fs, state))
         .child(hold(ui, fs, state))
-        .child(crate::views::share::bar_controls(ui, fs));
+        .child(crate::views::share::compact_bar_controls(ui, fs));
     w::column(ui).fill_width().child(w::divider(ui, false)).child(poor_suggestion(ui, fs)).child(bar)
 }
 

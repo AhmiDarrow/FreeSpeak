@@ -1820,8 +1820,9 @@ fn body(ui: &Ui, fs: &Fs, tab: Signal<SettingsTab>, keep: Keep) -> El {
     let _ = pages.clone().child(results);
     let main = w::row(ui).fill_width().grow(1.0).align(Align::Stretch).layout(|l| l.min_height = Length::Px(0.0)).child(nav.clone()).child(pages);
     let (width, m3) = (fs.width, main.clone());
+    let rail = crate::views::rail::width(fs);
     let main = main.bind(move || {
-        let room = width.get() - crate::views::session::RAIL;
+        let room = width.get() - rail.get();
         let stacked = room < 520.0;
         let side = if room < 760.0 { 136.0 } else { 168.0 };
         let _ = m3.clone().layout(|l| {
