@@ -475,6 +475,7 @@ struct SectionBoard {
 }
 
 /// The page `sh` describes, into `holder`.
+#[allow(clippy::too_many_arguments)]
 fn build_page(ui: &Ui, fs: &Fs, holder: &El, sh: &Shape, editing: Signal<bool>, added: Signal<Option<library::Added>>, pulse: Memo<Pulse>, clock: Signal<u64>) {
     let unit = ui.theme().spacing.unit;
     let registry = Rc::new(registry(fs, clock));

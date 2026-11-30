@@ -131,6 +131,7 @@ fn page(ui: &Ui, head: El, body: El) -> El {
 
 /// The messages found on this device, newest first, each once; for a node whose history is
 /// kept, the way to fetch and search its older pages too.
+#[allow(clippy::too_many_arguments)]
 fn results(ui: &Ui, fs: &Fs, rooms: Rc<Vec<Searchable>>, picked: Signal<usize>, query: Signal<String>, sender: Signal<String>, date: Signal<String>, mode: Signal<usize>) -> El {
     let unit = ui.theme().spacing.unit;
     let list = w::column(ui).fill_width().gap(unit * 3.0);

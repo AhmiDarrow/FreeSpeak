@@ -184,6 +184,9 @@ fn a_member_talking_lays_out_almost_nothing() {
         m.start_host();
     });
     wait(&mut app, || fs.with(|m| matches!(m.screen, Screen::Session(_))), "the hub started");
+    freespeak_ui::stage::open_text(&fs, freespeak_core::rooms::GENERAL_TEXT_ROOM_ID);
+    freespeak_ui::stage::join_voice(&fs, freespeak_core::rooms::GENERAL_VOICE_ROOM_ID);
+    wait(&mut app, || fs.with(|m| m.in_voice()), "the host joined voice");
     let (token, room) = fs.with(|m| match &m.screen {
         Screen::Session(s) => match &s.live {
             Live::Host(h) => (h.issue_invite(3600, 8).expect("invite").to_string_token(), s.rooms.voice_room_of(s.own_leaf)),

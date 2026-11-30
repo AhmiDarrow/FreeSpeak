@@ -131,9 +131,17 @@ pub fn sheet(t: &Theme) -> StyleSheet {
         .foreground(ensure_contrast(c.text, quote, quote_ratio)));
     s.rule("label", Some("quote-excerpt"), States::NONE, StylePatch::new().text_size(small)
         .foreground(ensure_contrast(c.muted, quote, quote_ratio)));
-    s.rule("row", Some("reaction"), States::NONE, StylePatch::new().background(raised).radius(r));
-    s.rule("row", Some("reaction"), States::HOVER, StylePatch::new().background(d.hover));
-    s.rule("row", Some("reaction"), States::SELECTED, StylePatch::new().background(d.selected).border(c.accent).border_width(1.0));
+    let count_ratio = if contrast { 7.0 } else { AA };
+    for (state, surface) in [(States::NONE, raised), (States::HOVER, d.hover), (States::SELECTED, d.selected)] {
+        let surface = surface.over(c.card);
+        let mut reaction = StylePatch::new().background(surface).radius(r)
+            .foreground(ensure_contrast(c.text, surface, count_ratio));
+        if state == States::SELECTED {
+            reaction = reaction.border(c.accent).border_width(1.0);
+        }
+        s.rule("row", Some("reaction"), state, reaction);
+    }
+    s.rule("label", Some("reaction-count"), States::NONE, StylePatch::new().text_size(small));
     s.rule("row", Some("chip"), States::NONE, StylePatch::new().background(raised).radius(r));
     s.rule("row", Some("chip"), States::HOVER, StylePatch::new().background(d.hover));
     s.rule("row", Some("icon-button"), States::NONE, StylePatch::new().background(raised).border(d.line).border_width(1.0).radius(r));

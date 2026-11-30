@@ -8,6 +8,8 @@ use std::time::Duration;
 use freespeak_core::frame::{read_tcp_frame, write_tcp_frame, WireFrame, CHANNEL_CONTROL, CHANNEL_VOICE};
 use freespeak_core::host::{self, HostConfig};
 use freespeak_core::protocol::{self, AppPayload, Control};
+use freespeak_core::roles::ModOp;
+use freespeak_core::rooms::GENERAL_VOICE_ROOM_ID;
 use freespeak_core::voice_keys::VoiceKeyMsg;
 use freespeak_core::{DeviceIdentity, NodeKind};
 
@@ -260,6 +262,12 @@ fn hears(sock: &mut TcpStream, keys: &mut freespeak_core::channel::Keys, seq: u6
     false
 }
 
+fn seat_voice_members(host: &host::HostHandle, members: [u32; 2]) {
+    for leaf in members {
+        host.apply_mod_op(ModOp::Move { leaf, room_id: GENERAL_VOICE_ROOM_ID }).unwrap();
+    }
+}
+
 /// The host cannot authenticate voice (it is end-to-end encrypted), so what
 /// it relays must not depend on a sequence number anyone can forge: one
 /// spoofed datagram from a member's address must not silence them.
@@ -269,7 +277,8 @@ fn a_spoofed_voice_packet_cannot_silence_a_member() {
     let host = start(&root);
     let invite = host.issue_invite(3600, 4).unwrap();
     let (mut a, mut akeys, aleaf) = member(&host, &invite, "alice");
-    let (mut b, mut bkeys, _) = member(&host, &invite, "bob");
+    let (mut b, mut bkeys, bleaf) = member(&host, &invite, "bob");
+    seat_voice_members(&host, [aleaf, bleaf]);
     let udp = udp_near(&host);
     bind(&udp, host.local_addr, &akeys.bind, aleaf);
     // From Alice's own address, as a spoofer on the path could send it.
@@ -291,6 +300,7 @@ fn a_bind_whose_cookie_is_not_answered_gets_no_voice() {
     let invite = host.issue_invite(3600, 4).unwrap();
     let (mut a, mut akeys, aleaf) = member(&host, &invite, "alice");
     let (mut b, mut bkeys, bleaf) = member(&host, &invite, "bob");
+    seat_voice_members(&host, [aleaf, bleaf]);
     let victim = udp_near(&host);
     let _ = bind_once(&victim, host.local_addr, &bkeys.bind, bleaf, &[]);
     akeys.to_host.write(&mut a, &WireFrame::new(CHANNEL_VOICE, aleaf, 0, 7, vec![2; 40])).unwrap();

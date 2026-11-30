@@ -195,6 +195,7 @@ fn offset(gait: Gait, time: f32, span: f32) -> remedy_ui::core::Vec2 {
     remedy_ui::core::Vec2::new(range * (start + direction * 2.0 * ease), -lift)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn moving_figure(
     ui: &Ui,
     fs: &Fs,

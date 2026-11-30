@@ -367,7 +367,10 @@ fn tabs(ui: &Ui, fs: &Fs, phone: bool) -> El {
     if phone {
         w::scroll(ui).fill_width().scroll_x().child(list).semantics(group).layout(|l| l.shrink = 0.0)
     } else {
-        w::scroll(ui).width(158.0).layout(|l| l.shrink = 0.0).child(list).semantics(group)
+        w::scroll(ui).width(158.0).layout(|l| {
+            l.min_height = Length::Px(0.0);
+            l.basis = Length::Px(0.0);
+        }).child(list).semantics(group)
     }
 }
 

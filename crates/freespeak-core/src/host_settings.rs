@@ -1014,7 +1014,8 @@ fn decode_hub_icon(text: &str) -> Option<Vec<u8>> {
         return None;
     }
     let digit = |b: u8| char::from(b).to_digit(16).map(|n| n as u8);
-    let bytes: Vec<u8> = text.as_bytes().chunks_exact(2)
+    let (pairs, _) = text.as_bytes().as_chunks::<2>();
+    let bytes: Vec<u8> = pairs.iter()
         .map(|b| Some(digit(b[0])? * 16 + digit(b[1])?))
         .collect::<Option<_>>()?;
     crate::avatar::acceptable_received(&bytes).then_some(bytes)

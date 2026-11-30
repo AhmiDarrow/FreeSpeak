@@ -506,6 +506,7 @@ fn paint_dial(cx: &mut PaintCx<'_>, n: usize, shown: f32, sel: usize) {
     kit::circle(cx, bottom, 5.0, kit::radial(Point::new(bottom.x - 1.5, bottom.y - 1.5), 6.0, k.glow.mix_oklab(Color::WHITE, 0.5), k.glow));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn station_key(ui: &Ui, fs: &Fs, rooms: Memo<Vec<Room>>, id: u32, i: usize, n: usize, selected: Signal<usize>, go: Rc<dyn Fn(usize)>) -> El {
     let unit = ui.theme().spacing.unit;
     let room = Memo::new(move || rooms.with(|v| v.iter().find(|r| r.id == id).cloned()));
