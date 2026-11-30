@@ -9,6 +9,7 @@ use freespeak_core::channel::Keys;
 use freespeak_core::frame::{read_tcp_frame, write_tcp_frame, WireFrame, CHANNEL_APPLICATION, CHANNEL_CONTROL};
 use freespeak_core::host::{self, HostConfig};
 use freespeak_core::protocol::{self, AppPayload, Control};
+use freespeak_core::rooms::GENERAL_VOICE_ROOM_ID;
 use freespeak_core::{client, DeviceIdentity, NodeKind};
 
 fn tmp(label: &str) -> std::path::PathBuf {
@@ -99,15 +100,18 @@ fn others_hear_only_that_someone_arrived() {
         assert!(first.contains(&want), "{want} missing from {first:?}");
     }
 
-    // Someone else connects: this device hears who arrived and where they
-    // sit, and nothing else of size.
+    // A member arriving in the hub changes the roster. Voice is opt-in.
     client::join(root.join("ann"), &invite.to_string_token(), Some("ann".into())).unwrap();
     let (ann, _) = client::chat(root.join("ann")).unwrap();
     let after = read_apps(&mut sock, &mut keys, Duration::from_millis(1500));
     let k = kinds(&after);
     assert!(!k.contains(&"rooms") && !k.contains(&"roles") && !k.contains(&"policy"), "the whole state again: {k:?}");
-    assert!(k.contains(&"seats"), "no seat change: {k:?}");
+    assert!(!k.contains(&"seats"), "connecting unexpectedly changed voice seats: {k:?}");
     assert!(k.contains(&"roster"), "no roster change for the new member: {k:?}");
+    ann.join_room(GENERAL_VOICE_ROOM_ID).unwrap();
+    let joined = kinds(&read_apps(&mut sock, &mut keys, Duration::from_millis(1500)));
+    assert!(joined.contains(&"seats"), "no seat change after joining voice: {joined:?}");
+    assert!(!joined.contains(&"rooms") && !joined.contains(&"roles") && !joined.contains(&"policy"), "the whole state after joining voice: {joined:?}");
     drop(ann);
     host.shutdown();
     let _ = std::fs::remove_dir_all(root);

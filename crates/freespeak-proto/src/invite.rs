@@ -5,6 +5,7 @@
 //! a separate step from being added to the MLS group.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -16,6 +17,9 @@ use crate::storage::atomic_write;
 
 pub const INVITE_PREFIX: &str = "freespeak-invite:";
 pub const BOT_INVITE_PREFIX: &str = "freespeak-bot-invite:";
+// The three variable-length fields each have a u16 length. Allow room for
+// their full Base64 representation, the fixed fields, prefix and whitespace.
+const MAX_INVITE_TEXT_BYTES: usize = 512 * 1024;
 const RAW_MAGIC: &[u8; 6] = b"FSINV1";
 const STORE_MAGIC: [u8; 8] = *b"FSIS\x01\x00\x00\x00";
 const STORE_MAGIC_V2: [u8; 8] = *b"FSIS\x02\x00\x00\x00";
@@ -221,6 +225,9 @@ impl Invite {
     /// as a friend invite, and the other way around.
     pub fn parse_prefixed(input: &str, prefix: &str) -> Result<Self> {
         let s = input.trim();
+        if s.len() > MAX_INVITE_TEXT_BYTES {
+            return Err(Error::invite("payload too large"));
+        }
         let raw = if let Some(rest) = s.strip_prefix(prefix) {
             base64::decode(rest).map_err(Error::invite)?
         } else if prefix == INVITE_PREFIX {
@@ -238,7 +245,14 @@ impl Invite {
     pub fn read_arg(arg: &str) -> Result<String> {
         let s = arg.trim();
         if !s.starts_with(INVITE_PREFIX) && !s.starts_with(BOT_INVITE_PREFIX) && Path::new(s).is_file() {
-            return Ok(std::fs::read_to_string(s)?.trim().to_string());
+            let mut text = String::new();
+            std::fs::File::open(s)?
+                .take(MAX_INVITE_TEXT_BYTES as u64 + 1)
+                .read_to_string(&mut text)?;
+            if text.len() > MAX_INVITE_TEXT_BYTES {
+                return Err(Error::invite("payload too large"));
+            }
+            return Ok(text.trim().to_owned());
         }
         Ok(s.to_string())
     }
@@ -456,6 +470,13 @@ mod tests {
         let parsed = Invite::parse(&s).unwrap();
         assert_eq!(parsed, inv);
         parsed.verify_signature().unwrap();
+    }
+
+    #[test]
+    fn oversized_invite_text_is_refused_before_decoding() {
+        let text = format!("{INVITE_PREFIX}{}", "A".repeat(MAX_INVITE_TEXT_BYTES));
+        let error = Invite::parse(&text).unwrap_err();
+        assert!(error.to_string().contains("payload too large"));
     }
 
     #[test]

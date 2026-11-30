@@ -4834,7 +4834,7 @@ impl HostCore {
     fn room_op_allowed(&self, fp: &str, op: &RoomOp) -> bool {
         let roles_now = &self.host_settings.roles;
         if matches!(op, RoomOp::Create { .. }) {
-            return roles_now.has(fp, None, PERM_CREATE_ROOMS | PERM_MANAGE_ROOMS) || self.host_settings.members_can_create_rooms;
+            return roles_now.has(fp, None, PERM_CREATE_ROOMS) || self.host_settings.members_can_create_rooms;
         }
         // Who may read a room's past is a privacy choice: Manage rooms only,
         // never the "members can edit rooms" shortcut, which is the Member role holding it.

@@ -129,6 +129,35 @@ fn the_edit_rooms_shortcut_opens_no_hidden_room_and_no_history() {
 }
 
 #[test]
+fn a_role_with_create_nodes_can_make_a_node() {
+    use freespeak_core::roles::PERM_CREATE_ROOMS;
+    use freespeak_core::HostSettings;
+
+    let (host, alice, bob, root) = start_pair("create-nodes");
+    let path = root.join("host").join("host-settings.txt");
+    host.apply_mod_op(ModOp::CreateRole {
+        name: "Node creator".into(),
+        permissions: MEMBER_PERMS | PERM_CREATE_ROOMS,
+    }).unwrap();
+    let settings = HostSettings::load(&path).unwrap();
+    let role_id = settings.roles.roles.iter().find(|r| r.name == "Node creator").unwrap().id;
+    host.apply_mod_op(ModOp::SetRole { leaf: alice.snapshot().unwrap().leaf, role_id }).unwrap();
+
+    alice.apply_room_op(RoomOp::Create {
+        name: "Planning".into(),
+        kind: RoomKind::Text,
+        max_users: 0,
+    }).unwrap();
+    wait_for(Duration::from_secs(10), || {
+        HostSettings::load(&path).ok().filter(|settings| settings.rooms.iter().any(|r| r.name == "Planning"))
+    });
+
+    drop((alice, bob));
+    host.shutdown();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn unauthorized_member_cannot_create_rooms_or_kick() {
     let (host, alice, bob, root) = start_pair("unauth");
     let before = host
