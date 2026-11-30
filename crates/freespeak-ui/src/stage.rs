@@ -294,7 +294,6 @@ pub fn open_text(fs: &Fs, id: u32) {
 
 /// Shared node actions for native and themed room controls.
 pub(crate) fn node_context(fs: &Fs, target: El, id: u32) -> El {
-    use crate::lang::t;
     use remedy_ui::{input::{Key, Modifiers}, widgets as w};
 
     let (f, ui) = (fs.clone(), target.ui().clone());
@@ -307,34 +306,69 @@ pub(crate) fn node_context(fs: &Fs, target: El, id: u32) -> El {
         rename_node(&key_ui, &keys, hub, id);
         true
     });
-    w::context_menu(&target, move || {
-        let Some((hub, _, may_edit, unread)) = f.with(|m| node_actions(m, id)) else { return Vec::new() };
-        let mut items = Vec::new();
-        if may_edit {
-            let (f, ui) = (f.clone(), ui.clone());
-            items.push(w::MenuItem::new(t("Rename node"), move || rename_node(&ui, &f, hub, id)).shortcut("F2"));
-        }
-        if unread {
-            let f = f.clone();
-            items.push(w::MenuItem::new(t("Mark node as read"), move || {
-                crate::text_workspace::mark_visible_node_read(&f, Some(hub), id);
-            }));
-        }
-        items.extend(crate::views::node_style::options(&f, id));
-        items.push(crate::views::node_shortcuts::menu(&ui, &f, hub, id));
-        if let Some(notifications) = crate::views::node_notifications::menu(&f, hub, id) {
-            items.push(notifications);
-        }
-        let f = f.clone();
-        items.push(w::MenuItem::new(t("Copy node name"), move || {
-            f.act_on(0, |m| {
-                if let Some((_, name, _, _)) = node_actions(m, id).filter(|(current, _, _, _)| *current == hub) {
-                    m.copy_text = Some(name);
+    w::context_menu(&target, move || node_menu(&ui, &f, id))
+}
+
+pub(crate) fn node_menu(ui: &Ui, fs: &Fs, id: u32) -> Vec<remedy_ui::widgets::MenuItem> {
+    use crate::lang::t;
+    use remedy_ui::widgets as w;
+
+    let Some((hub, _, may_edit, unread)) = fs.with(|m| node_actions(m, id)) else { return Vec::new() };
+    let mut items = Vec::new();
+    if may_edit {
+        let (f, ui) = (fs.clone(), ui.clone());
+        items.push(w::MenuItem::new(t("Rename node"), move || rename_node(&ui, &f, hub, id)).shortcut("F2"));
+    }
+    if unread {
+        let f = fs.clone();
+        items.push(w::MenuItem::new(t("Mark node as read"), move || {
+            crate::text_workspace::mark_visible_node_read(&f, Some(hub), id);
+        }));
+    }
+    items.extend(crate::views::node_style::options(fs, id));
+    items.push(crate::views::node_shortcuts::menu(ui, fs, hub, id));
+    if let Some(notifications) = crate::views::node_notifications::menu(fs, hub, id) {
+        items.push(notifications);
+    }
+    let f = fs.clone();
+    items.push(w::MenuItem::new(t("Copy node name"), move || {
+        f.act_on(0, |m| {
+            if let Some((_, name, _, _)) = node_actions(m, id).filter(|(current, _, _, _)| *current == hub) {
+                m.copy_text = Some(name);
+            }
+        });
+    }));
+    if fs.with(|m| removable_node(m, hub, id).is_some()) {
+        let (ui, fs) = (ui.clone(), fs.clone());
+        items.push(w::MenuItem::separator());
+        items.push(w::MenuItem::new(t("Delete this node"), move || confirm_remove_node(&ui, &fs, hub, id)).danger());
+    }
+    items
+}
+
+fn removable_node(m: &Model, hub: [u8; 16], id: u32) -> Option<String> {
+    let (current, name, may_edit, _) = node_actions(m, id)?;
+    let room = m.session_ref()?.rooms.room(id)?;
+    (current == hub && may_edit && !room.builtin).then_some(name)
+}
+
+fn confirm_remove_node(ui: &Ui, fs: &Fs, hub: [u8; 16], id: u32) {
+    use crate::lang::t;
+    use freespeak_core::rooms::RoomOp;
+    use remedy_ui::widgets as w;
+
+    let Some(name) = fs.with(|m| removable_node(m, hub, id)) else { return };
+    let fs = fs.clone();
+    w::dialog(ui, crate::tf!("Delete {}?", name).as_str(), t("It goes for everyone in the hub."), vec![
+        w::DialogButton::new(t("Delete"), "danger", move || {
+            fs.act(|m| {
+                if removable_node(m, hub, id).is_some() {
+                    crate::views::session::room_op(m, RoomOp::Delete { id });
                 }
             });
-        }));
-        items
-    })
+        }),
+        w::DialogButton::new(t("Cancel"), "quiet", || {}),
+    ]);
 }
 
 /// Move through the node buttons in a vertical sidebar with the arrow keys.

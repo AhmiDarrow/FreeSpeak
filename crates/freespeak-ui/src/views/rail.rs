@@ -137,12 +137,12 @@ pub fn rail(ui: &Ui, fs: &Fs) -> El {
     });
     let line = w::divider(ui, false).width(unit * 9.0);
     let f_jump = fs.clone();
-    let jump = tile(ui, w::icon(ui, w::Icon::Search, 20.0),
+    let jump = tile(ui, w::icon(ui, w::Icon::ListBullet, 20.0),
         || t("Quick switcher (Ctrl+K)").to_owned(),
         move || overlay.get() == Overlay::QuickSwitch, false, None,
         move || crate::views::navigation::toggle(&f_jump, Overlay::QuickSwitch));
     let f_catch = fs.clone();
-    let catch_up = tile(ui, w::text(ui, "≡").variant("rail-letters"),
+    let catch_up = tile(ui, w::icon(ui, w::Icon::ListTask, 20.0),
         || t("Catch up (Ctrl+Shift+K)").to_owned(),
         move || overlay.get() == Overlay::CatchUp, false, None,
         move || crate::views::navigation::toggle(&f_catch, Overlay::CatchUp));

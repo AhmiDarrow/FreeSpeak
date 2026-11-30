@@ -355,7 +355,7 @@ pub fn screen(ui: &Ui, fs: &Fs, catch_up: bool) -> El {
     let heading = if catch_up { t("Catch up") } else { t("Quick switcher") };
     let head = w::wrap(ui).fill_width().align(Align::Center).gap(unit * 2.0)
         .child(w::heading(ui, 1, heading).grow(1.0))
-        .child(w::button(ui, t("Done"), move || dismiss.overlay.set(Overlay::None)).variant("quiet"));
+        .child(w::icon_button(ui, w::Icon::Close, t("Done"), move || dismiss.overlay.set(Overlay::None)).variant("quiet"));
     let list = w::column(ui).fill_width().gap(unit * 2.0);
     let (out, u, f) = (list.clone(), ui.clone(), fs.clone());
     let query = Signal::new(String::new());

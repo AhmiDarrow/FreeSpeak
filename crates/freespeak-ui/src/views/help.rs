@@ -50,7 +50,7 @@ pub fn screen(ui: &Ui, fs: &Fs) -> El {
         }
     };
     let f1 = fs.clone();
-    let done = w::button(ui, t("Done"), move || f1.overlay.set(Overlay::None)).variant("quiet");
+    let done = w::icon_button(ui, w::Icon::Close, t("Done"), move || f1.overlay.set(Overlay::None)).variant("quiet");
     let search_box = w::search(ui, t("Search the guide"), move |q| query.set(q));
     let head = w::wrap(ui)
         .fill_width()

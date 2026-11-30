@@ -49,9 +49,14 @@ pub fn theme_button(ui: &Ui, fs: &Fs) -> El {
     let (u, f2) = (ui.clone(), fs.clone());
     show(ui, move || can.get(), move || {
         let f = f2.clone();
-        let b = w::button(&u, t("Theme"), move || crate::stage::open_theme_picker(&f)).variant("quiet");
-        w::tooltip(&b, t("Change how FreeSpeak looks and is laid out (Ctrl+Shift+T goes back to Traditional)"));
-        b
+        let button = u.el("icon_button").variant("quiet")
+            .align(remedy_ui::layout::Align::Center).justify(remedy_ui::layout::Justify::Center)
+            .child(w::icon(&u, w::Icon::Image, u.theme().type_scale.body + 3.0))
+            .on_click(move || crate::stage::open_theme_picker(&f))
+            .semantics(remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Button)
+                .label(t("Theme")).action(remedy_ui::a11y::Action::Click));
+        w::tooltip(&button, t("Change how FreeSpeak looks and is laid out (Ctrl+Shift+T goes back to Traditional)"));
+        button
     })
     .el()
 }
@@ -59,13 +64,13 @@ pub fn theme_button(ui: &Ui, fs: &Fs) -> El {
 /// Settings, as a button for stages that hide the rail's.
 pub fn settings_button(ui: &Ui, fs: &Fs) -> El {
     let f = fs.clone();
-    w::button(ui, t("Settings"), move || crate::stage::open_settings(&f)).variant("quiet")
+    w::icon_button(ui, w::Icon::Settings, t("Settings"), move || crate::stage::open_settings(&f)).variant("quiet")
 }
 
 /// Leave hub: back to Home, through the model's own leave of the session.
 pub fn leave_button(ui: &Ui, fs: &Fs) -> El {
     let f = fs.clone();
-    w::button(ui, t("Leave hub"), move || crate::stage::leave(&f)).variant("quiet")
+    w::icon_button(ui, w::Icon::External, t("Leave hub"), move || crate::stage::leave(&f)).variant("quiet")
 }
 
 // ----- Art slots (docs/design/themes.md, "Quality bar and art slots") -----
