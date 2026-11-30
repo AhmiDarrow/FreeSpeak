@@ -23,6 +23,7 @@ pub mod logic;
 mod local_chat;
 pub mod markdown;
 pub mod model;
+mod nook;
 pub mod plugins;
 pub mod settings;
 pub mod settings_index;

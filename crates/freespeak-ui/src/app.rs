@@ -895,8 +895,10 @@ fn screen(ui: &Ui, fs: &Fs, win: &Window) -> El {
         let (u9, u10, f9, f10) = (ui.clone(), ui.clone(), fs.clone(), fs.clone());
         let win = win.clone();
         let plugin_window = win.clone();
+        let (un, fnook) = (ui.clone(), fs.clone());
         let (uh, fh) = (ui.clone(), fs.clone());
         vec![
+            (Box::new(move || overlay.get() == Overlay::Nook), Box::new(move || crate::nook::screen(&un, &fnook))),
             (Box::new(move || matches!(overlay.get(), Overlay::HubSettings(_))), Box::new(move || crate::settings::hub_screen(&uh, &fh))),
             (Box::new(move || overlay.get() == Overlay::Help), Box::new(move || views::help::screen(&u1, &f1))),
             (Box::new(move || overlay.get() == Overlay::Settings), Box::new(move || crate::settings::screen(&u2, &f2))),

@@ -405,6 +405,7 @@ pub struct SessionState {
     pub(crate) local_chat: crate::local_chat::LocalChat,
     local_draft_ready: bool,
     pub input_focused: bool,
+    pub hub_activity: HubActivity,
     pub last_spoke: HashMap<u32, Instant>,
     /// The voice room this device is in, and when it entered it.
     pub voice_since: (Option<u32>, Instant),
@@ -1256,6 +1257,7 @@ impl Model {
                             local_chat: Default::default(),
                             local_draft_ready: false,
                             input_focused: false,
+                            hub_activity: HubActivity::default(),
                             last_spoke: HashMap::new(),
  voice_since: (None, Instant::now()),
             voice_on: false,
@@ -1580,6 +1582,7 @@ impl Model {
             local_chat: Default::default(),
             local_draft_ready: false,
             input_focused: false,
+            hub_activity: HubActivity::default(),
             last_spoke: HashMap::new(),
  voice_since: (None, Instant::now()),
             voice_on: false,
@@ -2381,7 +2384,11 @@ impl Model {
                 let e = self.levels.entry(d.sender).or_insert((0.0, Instant::now()));
                 // A quick rise, the fall is worked out on reading.
                 let now = decayed(*e);
-                *e = (level.max(now), Instant::now());
+                let at = Instant::now();
+                if s.voice_on && !s.deafened && !s.is_dm && d.sender != s.own_leaf {
+                    s.hub_activity.voice_level(now, level, at);
+                }
+                *e = (level.max(now), at);
             }
             bits |= dirty::VOICE;
         }
@@ -2508,6 +2515,23 @@ pub fn look_alike_text(name: &str) -> String {
     crate::tf!("{} joined under the name of someone who was here before, with another device key: compare the safety number with them", name)
 }
 
+/// Last edges in this session. These copyable stamps never queue events or retain identities.
+#[derive(Clone, Copy, Default)]
+pub struct HubActivity {
+    pub joined: Option<Instant>,
+    pub speech: Option<Instant>,
+}
+
+impl HubActivity {
+    fn voice_level(&mut self, previous: f32, current: f32, at: Instant) {
+        if previous < 0.22 && current >= 0.22
+            && self.speech.is_none_or(|last| at.saturating_duration_since(last) >= Duration::from_millis(700))
+        {
+            self.speech = Some(at);
+        }
+    }
+}
+
 pub fn refresh_members(s: &mut SessionState) {
     let snap = match &s.live {
         Live::Host(h) => h.snapshot().ok().map(|sn| (sn.members, sn.safety_number)),
@@ -2520,6 +2544,9 @@ pub fn refresh_members(s: &mut SessionState) {
         for m in list {
             let fp = identity::format_fingerprint(&m.signature_key).unwrap_or_default();
             let existing = s.members.iter().find(|r| r.fingerprint == fp);
+            if existing.is_none() && !s.members.is_empty() && m.leaf != s.own_leaf && !s.is_dm {
+                s.hub_activity.joined = Some(Instant::now());
+            }
             let name = existing
                 .map(|r| r.name.clone())
                 .unwrap_or_else(|| m.pseudonym.clone());
@@ -3280,6 +3307,7 @@ impl Model {
             local_chat: Default::default(),
             local_draft_ready: false,
             input_focused: false,
+            hub_activity: HubActivity::default(),
             last_spoke: HashMap::new(),
  voice_since: (None, Instant::now()),
             voice_on: false,
@@ -3368,6 +3396,7 @@ impl Model {
             local_chat: Default::default(),
             local_draft_ready: false,
             input_focused: false,
+            hub_activity: HubActivity::default(),
             last_spoke: HashMap::new(),
  voice_since: (None, Instant::now()),
             voice_on: false,
@@ -3456,6 +3485,7 @@ impl Model {
             local_chat: Default::default(),
             local_draft_ready: false,
             input_focused: false,
+            hub_activity: HubActivity::default(),
             last_spoke: HashMap::new(),
  voice_since: (None, Instant::now()),
             voice_on: false,
@@ -4389,6 +4419,19 @@ pub fn decayed((level, at): (f32, Instant)) -> f32 {
 #[cfg(test)]
 mod level_tests {
     use super::*;
+
+    #[test]
+    fn only_a_new_audible_onset_notifies_the_hub() {
+        let at=Instant::now();
+        let mut events=HubActivity::default();
+        events.voice_level(0.0,0.06,at);
+        assert!(events.speech.is_none());
+        events.voice_level(0.19,0.25,at);
+        events.voice_level(0.42,0.65,at+Duration::from_secs(1));
+        assert_eq!(events.speech,Some(at));
+        events.voice_level(0.0,0.7,at+Duration::from_secs(2));
+        assert_eq!(events.speech,Some(at+Duration::from_secs(2)));
+    }
 
     #[test]
     fn frame_levels_cover_speech_and_fall_away() {

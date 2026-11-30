@@ -199,7 +199,10 @@ pub fn rail(ui: &Ui, fs: &Fs) -> El {
             }
         });
     });
-    let foot = w::column(ui).gap(unit * 2.0).align(Align::Center).child(panels).child(nodes).child(find).child(help).child(settings);
+    let mascot = tile(ui, crate::nook::widget(ui, fs), || t("Visit the Nook").to_owned(),
+        move || overlay.get() == Overlay::Nook, false, None,
+        move || overlay.update(|o| *o = if *o == Overlay::Nook { Overlay::None } else { Overlay::Nook }));
+    let foot = w::column(ui).gap(unit * 2.0).align(Align::Center).child(w::column(ui).align(Align::Center).child(mascot).child(crate::nook::interaction::rail(ui, fs))).child(panels).child(nodes).child(find).child(help).child(settings);
     w::column(ui)
         .width(60.0)
         .layout(|l| l.shrink = 0.0)
