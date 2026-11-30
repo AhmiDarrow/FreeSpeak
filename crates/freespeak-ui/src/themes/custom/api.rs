@@ -927,7 +927,7 @@ fn room_tile(ui: &Ui, cx: &Cx, id: u32, art: Option<String>, look: &str, size: f
     };
     if look == "row" && art.is_none() && children.is_empty() {
         let b = w::button(ui, label, act).variant(move || if room.with(|r| r.as_ref().is_some_and(|r| r.here)) { "primary" } else { "quiet" });
-        return b;
+        return sg::node_context(&cx.fs, b, id);
     }
     let pic = cx.room_art_path(id, art);
     let mut col = w::column(ui).gap(unit).align(remedy_ui::layout::Align::Center);
@@ -941,11 +941,12 @@ fn room_tile(ui: &Ui, cx: &Cx, id: u32, art: Option<String>, look: &str, size: f
     let card = w::card(ui).padding(remedy_ui::core::Insets::all(unit)).child(col.child(w::text(ui, label)));
     let card = card.focusable(true).on_click(act);
     let c2 = card.clone();
-    card.bind(move || {
+    let card = card.bind(move || {
         let here = room.with(|r| r.as_ref().is_some_and(|r| r.here));
         c2.state(remedy_ui::style::States::SELECTED, here);
     })
-    .semantics(move || remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Button).action(remedy_ui::a11y::Action::Click).label(label()))
+    .semantics(move || remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Button).action(remedy_ui::a11y::Action::Click).label(label()));
+    sg::node_context(&cx.fs, card, id)
 }
 
 fn people(ui: &Ui, cx: &Cx, p: &dyn Props) -> El {

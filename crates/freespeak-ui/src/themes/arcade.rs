@@ -144,28 +144,19 @@ fn cabinet(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
         })
         .semantics(Semantics::new(Role::Group).label(t("Arcade cabinet").to_owned()));
     if wide {
+        let nodes = crate::views::Sidebar::Nodes;
+        let players = w::column(ui).grow(1.0).gap(gap)
+            .layout(|l| { l.min_width = Length::Px(0.0); l.min_height = Length::Px(0.0); })
+            .child(stage::share_stage(ui, fs, win))
+            .child(players(ui, fs, people, leaves, selected, true).grow(1.0));
+        let content = w::row(ui).grow(1.0).gap(gap).align(Align::Stretch)
+            .layout(|l| l.min_width = Length::Px(0.0))
+            .child(players).child(screen(ui, fs).width(360.0).layout(|l| l.shrink = 0.0));
+        let row = w::row(ui).fill_width().grow(1.0).gap(gap).align(Align::Stretch)
+            .layout(|l| l.min_height = Length::Px(0.0))
+            .child(menu(ui, fs, rooms, true).width(240.0).layout(|l| l.shrink = 0.0)).child(content);
         root.child(marquee(ui, fs, now, true))
-            .child(
-                w::row(ui)
-                    .fill_width()
-                    .grow(1.0)
-                    .gap(gap)
-                    .align(Align::Stretch)
-                    .layout(|l| l.min_height = Length::Px(0.0))
-                    .child(menu(ui, fs, rooms).width(240.0).layout(|l| l.shrink = 0.0))
-                    .child(
-                        w::column(ui)
-                            .grow(1.0)
-                            .gap(gap)
-                            .layout(|l| {
-                                l.min_width = Length::Px(0.0);
-                                l.min_height = Length::Px(0.0);
-                            })
-                            .child(stage::share_stage(ui, fs, win))
-                            .child(players(ui, fs, people, leaves, selected, true).grow(1.0)),
-                    )
-                    .child(screen(ui, fs).width(360.0).layout(|l| l.shrink = 0.0)),
-            )
+            .child(nodes.layout(fs, row))
             .child(deck(ui, fs, people, now, selected, true))
     } else {
         let col = w::column(ui)
@@ -174,7 +165,7 @@ fn cabinet(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
             .child(marquee(ui, fs, now, false))
             .child(stage::share_stage(ui, fs, win))
             .child(players(ui, fs, people, leaves, selected, false).height(300.0))
-            .child(menu(ui, fs, rooms))
+            .child(menu(ui, fs, rooms, false))
             .child(screen(ui, fs).height(420.0))
             .child(deck(ui, fs, people, now, selected, false));
         root.child(w::scroll(ui).fill_width().child(col))
@@ -276,45 +267,25 @@ fn panel_box(ui: &Ui, seed: &'static str, edge: Color) -> El {
 
 // ----- The ROOMS menu -----
 
-fn menu(ui: &Ui, fs: &Fs, rooms: Memo<Vec<Room>>) -> El {
+fn menu(ui: &Ui, fs: &Fs, rooms: Memo<Vec<Room>>, wide: bool) -> El {
     use palette::*;
     let unit = ui.theme().spacing.unit;
     let keys = Memo::new(move || rooms.with(|v| v.iter().map(|r| r.id).collect::<Vec<_>>()));
-    let items: Rc<RefCell<Vec<El>>> = Rc::default();
     let list = ui.el("arcade_menu_items").column().fill_width().gap(2.0);
-    let (u, f, it) = (ui.clone(), fs.clone(), items.clone());
-    let list = kit::rebuild(list, keys, move |h, ids| {
-        it.borrow_mut().clear();
+    let (u, f) = (ui.clone(), fs.clone());
+    let list = kit::rebuild(list, keys, move |holder, ids| {
         for id in ids {
-            let el = menu_item(&u, &f, rooms, *id);
-            it.borrow_mut().push(el.clone());
-            let _ = h.clone().child(el);
+            let _ = holder.clone().child(menu_item(&u, &f, rooms, *id));
         }
     });
-    // Up and Down walk the menu like a game's; Home and End jump to its ends.
-    let it = items.clone();
-    let list = list.on_key(move |e| {
-        if !e.pressed {
-            return false;
-        }
-        let items = it.borrow();
-        let n = items.len();
-        if n == 0 {
-            return false;
-        }
-        let at = items.iter().position(El::is_focused).unwrap_or(0);
-        let next = match e.key {
-            Key::ArrowDown => (at + 1) % n,
-            Key::ArrowUp => (at + n - 1) % n,
-            Key::Home => 0,
-            Key::End => n - 1,
-            _ => return false,
-        };
-        items[next].focus();
-        items[next].scroll_into_view();
-        true
-    });
+    let list = stage::node_list_keys(list);
     let heading = w::text(ui, t("NODES")).style(StylePatch::new().foreground(YELLOW).text_size(28.0).weight(800.0).mono(true));
+    let heading = if wide {
+        w::row(ui).align(Align::Center).justify(Justify::SpaceBetween)
+            .child(heading).child(crate::views::Sidebar::Nodes.move_button(ui, fs))
+    } else {
+        heading
+    };
     ui.el("arcade_menu")
         .column()
         .gap(unit * 2.0)
@@ -416,7 +387,7 @@ fn menu_item(ui: &Ui, fs: &Fs, rooms: Memo<Vec<Room>>, id: u32) -> El {
         },
     );
     w::tooltip(&el, if voice { t("Press Enter to join this node") } else { t("Press Enter to read this node") });
-    el
+    stage::node_context(fs, el, id)
 }
 
 // ----- The stage: players -----

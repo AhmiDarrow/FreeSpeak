@@ -1024,7 +1024,7 @@ fn room_plant(ui: &Ui, fs: &Fs, first: &Room, rooms: Memo<Vec<Room>>) -> El {
     })
     .grow(1.0)
     .fill_width();
-    room_tag_and_press(ui, fs, one, voice, pic)
+    room_tag_and_press(ui, fs, id, one, voice, pic)
 }
 
 fn plant(cx: &mut PaintCx<'_>, r: &Room, base: Point, k: f32, seed: u64, voice: bool) {
@@ -1054,7 +1054,7 @@ fn plant(cx: &mut PaintCx<'_>, r: &Room, base: Point, k: f32, seed: u64, voice: 
     }
 }
 
-fn room_tag_and_press(ui: &Ui, fs: &Fs, one: Memo<Option<Room>>, voice: bool, pic: El) -> El {
+fn room_tag_and_press(ui: &Ui, fs: &Fs, id: u32, one: Memo<Option<Room>>, voice: bool, pic: El) -> El {
     // The tag: the room's name on a little wooden stake, with what is going on there.
     let unit = ui.theme().spacing.unit;
     let mark = move || {
@@ -1103,7 +1103,7 @@ fn room_tag_and_press(ui: &Ui, fs: &Fs, one: Memo<Option<Room>>, voice: bool, pi
     });
     let tip = if voice { t("Press to join this voice node") } else { t("Press to open this node") };
     w::tooltip(&el, tip);
-    el
+    stage::node_context(fs, el, id)
 }
 
 fn people_mark(n: usize) -> String {
@@ -1266,7 +1266,8 @@ fn more_rooms(ui: &Ui, fs: &Fs, rooms: Memo<Vec<Room>>, rest: Vec<u32>) -> El {
             if let Some(r) = r {
                 let f2 = f.clone();
                 let name = if r.voice { tf!("{} (voice)", r.name) } else { r.name.clone() };
-                col = col.child(w::button(&u, name, move || stage::enter(&f2, &r)).variant("quiet"));
+                let row = w::button(&u, name, move || stage::enter(&f2, &r)).variant("quiet");
+                col = col.child(stage::node_context(&f, row, id));
             }
         }
         w::scroll(&u).height(220.0).child(col)

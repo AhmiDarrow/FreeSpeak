@@ -13,6 +13,12 @@ If the host allows you to add nodes, you see **Add a node** at the bottom of the
 1. Type a name in **Node name**.
 2. Press **Chat** for a text node, or **Voice** for a voice node.
 
+### Rename or mark a node as read
+
+Right-click a node, or focus it and press **Shift+F10** or the **Menu** key. The menu lets you copy the node name or mark an unread text node as read while keeping your place in the conversation.
+
+If you have permission to edit nodes, choose **Rename node** or press **F2** while the node is focused. The old name is selected. Type the new name and press **Enter** to save, or **Escape** to cancel.
+
 ### Delete a node
 
 Hover over the node in the list and press the small cross at the end of the row (**Delete this node**). You only see it if you are allowed to edit nodes.

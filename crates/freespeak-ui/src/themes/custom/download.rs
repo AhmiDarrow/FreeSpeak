@@ -51,6 +51,11 @@ const MAX_TRIES: u32 = 4;
 fn wanted(m: &Model) -> Option<Download> {
     let (_, p) = crate::themes::space_of(m)?;
     super::space_key(&p)?;
+    if p.theme_policy == freespeak_core::host_settings::ThemePolicy::Optional
+        && matches!(crate::themes::current(m).why, crate::themes::Why::OwnInSpace)
+    {
+        return None;
+    }
     Some(Download {
         sha: p.theme_sha256.clone(),
         size: p.theme_size,

@@ -294,7 +294,7 @@ fn map(ui: &Ui, fs: &Fs, phone: bool) -> El {
                 let (f2, id) = (f.clone(), *id);
                 let live = Memo::new(move || talking.with(|v| v.contains(&id)));
                 let label = if *count > 0 { tf!("{}, {} in it", name, count) } else { name.clone() };
-                station(&u, Line::Voice, name, label, *here, (*count > 0).then(|| (count.to_string(), false)), Some(live), move || stage::join_voice(&f2, id))
+                stage::node_context(&f, station(&u, Line::Voice, name, label, *here, (*count > 0).then(|| (count.to_string(), false)), Some(live), move || stage::join_voice(&f2, id)), id)
             })
             .collect();
         out.push(line(&u, Line::Voice, tf!("{} nodes", k.voice.len()), voice, n, phone));
@@ -304,7 +304,7 @@ fn map(ui: &Ui, fs: &Fs, phone: bool) -> El {
             .map(|(id, name, here, unread)| {
                 let (f2, id) = (f.clone(), *id);
                 let label = if *unread > 0 { tf!("{}, {} unread", name, unread) } else { name.clone() };
-                station(&u, Line::Text, name, label, *here, (*unread > 0).then(|| (unread.min(&99).to_string(), true)), None, move || stage::open_text(&f2, id))
+                stage::node_context(&f, station(&u, Line::Text, name, label, *here, (*unread > 0).then(|| (unread.min(&99).to_string(), true)), None, move || stage::open_text(&f2, id)), id)
             })
             .collect();
         out.push(line(&u, Line::Text, tf!("{} nodes", k.text.len()), text, n, phone));

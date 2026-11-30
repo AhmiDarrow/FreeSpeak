@@ -40,12 +40,17 @@ fn sidebar_positions_detach_and_text_node_drafts() {
             .expect("visible control")
     };
     let lounge = bounds(&run, "Lounge");
-    assert!(lounge.max.x < 400.0, "{lounge:?}");
-    run.fs.act(|m| m.change_settings(|s| { s.nodes_right = true; s.navigation_right = true; }));
+    let settings = bounds(&run, "Settings");
+    assert!(lounge.min.x > 850.0 && settings.min.x > lounge.max.x, "{lounge:?} / {settings:?}");
+    assert!(run.app.press(Role::Button, "Move node sidebar left"));
+    assert!(run.app.press(Role::Button, "Move navigation rail left"));
     run.settle(5);
     let lounge = bounds(&run, "Lounge");
     let settings = bounds(&run, "Settings");
-    assert!(lounge.min.x > 850.0 && settings.min.x > lounge.max.x, "{lounge:?} / {settings:?}");
+    assert!(lounge.max.x < 400.0 && settings.max.x < lounge.min.x, "{lounge:?} / {settings:?}");
+    assert!(run.app.press(Role::Button, "Move node sidebar right"));
+    assert!(run.app.press(Role::Button, "Move navigation rail right"));
+    run.settle(5);
 
     let (original, lounge) = run.session(|s| {
         (s.current_text_room, s.rooms.rooms.iter().find(|r| r.name == "Lounge").expect("lounge").id)
@@ -234,10 +239,12 @@ fn chat_and_sharing_panel_placement() {
         assert!(run.app.press(Role::MenuItem, item), "{:?}", run.names());
         run.settle(4);
     };
-    choose(&mut run, "Chat panel options", "Move panel right");
+    assert!(run.app.press(Role::Button, "Move panel right"));
+    run.settle(4);
     assert_eq!(run.fs.with(|m| m.settings.chat_panel.dock), PanelDock::Right);
     let options = run.app.find(Role::Button, "Chat panel options").and_then(|el| el.bounds()).expect("docked chat");
-    assert!(options.min.x > 960.0, "{options:?}");
+    let rail = run.app.find(Role::Group, "Places").and_then(|el| el.bounds()).expect("navigation rail");
+    assert!(options.min.x >= rail.min.x - 300.0 && options.max.x <= rail.min.x, "{options:?} / {rail:?}");
 
     run.edit(|s| s.share.open_panel());
     run.settle(3);
@@ -271,4 +278,141 @@ fn chat_and_sharing_panel_placement() {
     assert_eq!(saved.chat_panel.dock, PanelDock::Right);
     assert_eq!(saved.share_panel.dock, PanelDock::Left);
     assert!(!saved.chat_panel.floating && !saved.share_panel.floating);
+}
+
+#[test]
+fn an_attached_share_resizes_without_covering_the_composer() {
+    use freespeak_core::settings::Settings;
+    use remedy_ui::core::Point;
+    use remedy_ui::input::{Buttons, Key, KeyEvent, PointerEvent, PointerPhase};
+    let mut run = start("traditional", "1280x800");
+    let people = populate(&mut run);
+    let room = run.session(|s| s.current_text_room);
+    freespeak_ui::stage::open_text(&run.fs, room);
+    run.edit(move |s| s.share.tour_picture(people[1], 16, 9, [24, 60, 96, 255].repeat(16 * 9)));
+    run.settle(8);
+    if std::env::var_os("FREESPEAK_SHOTS").is_some() {
+        run.shot(&shots_dir().join("traditional-share-viewer.png"));
+    }
+    let options = run.app.reader_view().into_iter().filter(|n| {
+        n.role == Role::Button && n.name.as_deref() == Some("Screen sharing panel options")
+    }).count();
+    assert_eq!(options, 1, "the viewer supplies its own placement controls");
+    let grip = run.app.find(Role::Slider, "Resize shared screen").expect("share separator");
+    let initial = grip.bounds().unwrap();
+    let ui = run.app.ui().unwrap();
+    let at = Point::new((initial.min.x + initial.max.x) * 0.5, (initial.min.y + initial.max.y) * 0.5);
+    let moved = Point::new(at.x, at.y + 90.0);
+    ui.pointer(&PointerEvent::new(PointerPhase::Down, at));
+    ui.pointer(&PointerEvent::new(PointerPhase::Move, moved).with_buttons(Buttons::PRIMARY));
+    run.settle(3);
+    ui.pointer(&PointerEvent::new(PointerPhase::Up, moved));
+    run.settle(4);
+    assert!(grip.bounds().unwrap().min.y > initial.min.y + 45.0, "mouse drag moves the divider");
+
+    grip.focus();
+    run.app.key(KeyEvent::press(Key::End));
+    run.settle(4);
+    let bottom = grip.bounds().unwrap().max.y;
+    let composer = run.app.find(Role::MultilineTextInput, "Message").expect("composer");
+    let composer = composer.bounds().unwrap();
+    assert!(composer.min.y >= bottom, "chat remains below the share: grip ends at {bottom}, composer is {composer:?}");
+    run.app.key(KeyEvent::press(Key::Home));
+    run.settle(4);
+    assert!(grip.bounds().unwrap().max.y < bottom - 45.0, "keyboard shrinks the picture");
+    let file = run.fs.with(|m| freespeak_core::paths::DataDir::new(m.data_dir.clone()).settings());
+    assert_eq!(Settings::load(&file).unwrap().share_stage_percent, 18);
+}
+
+
+#[test]
+fn saved_workspaces_switch_panel_layout_from_the_rail_without_leaving_the_node() {
+    use freespeak_core::settings::{PanelDock, PanelPlacement, Settings, WorkspaceLayout};
+    use freespeak_ui::fs::Overlay;
+    use remedy_ui::input::{Key, KeyEvent};
+
+    let mut run = start("traditional", "1280x800");
+    let room = run.session(|s| s.current_text_room);
+    freespeak_ui::stage::open_text(&run.fs, room);
+    let configure = |run: &Run, right, height, chat, share| {
+        run.fs.act(|m| m.change_settings(|s| {
+            s.navigation_right = right;
+            s.nodes_right = right;
+            s.share_left = !right;
+            s.ring_hidden = right;
+            s.share_stage_percent = height;
+            s.chat_panel = chat;
+            s.share_panel = share;
+        }));
+        run.fs.share_stage_percent.set(f32::from(height));
+    };
+    let dock = |side| PanelPlacement { dock: side, floating: false };
+    configure(&run, false, 48, dock(PanelDock::Right), dock(PanelDock::Left));
+    let calls = run.fs.with(|m| WorkspaceLayout::capture(&m.settings));
+    freespeak_ui::stage::open_theme_picker(&run.fs);
+    run.settle(4);
+    assert!(run.app.press(Role::Button, "Panel layout"), "{:?}", run.names());
+    let save = |run: &mut Run, name| {
+        assert!(run.app.press(Role::Button, "Save current layout"), "{:?}", run.names());
+        run.settle(2);
+        let name_field = run.app.find(Role::TextInput, "Workspace name").expect("workspace name");
+        name_field.focus();
+        run.app.type_text(name);
+        run.app.key(KeyEvent::press(Key::Enter));
+        run.settle(3);
+    };
+    save(&mut run, "Calls");
+    save(&mut run, "Calls");
+    assert!(run.has("A workspace already has that name."));
+    run.app.key(KeyEvent::press(Key::Escape));
+
+    configure(&run, true, 25, dock(PanelDock::Left), dock(PanelDock::Right));
+    let streams = run.fs.with(|m| WorkspaceLayout::capture(&m.settings));
+    save(&mut run, "Streams");
+    assert!(run.app.press(Role::Button, "Workspace options for Streams"));
+    assert!(run.app.press(Role::MenuItem, "Rename"));
+    run.settle(2);
+    run.app.type_text("Watching");
+    run.app.key(KeyEvent::press(Key::Enter));
+    run.settle(3);
+    assert!(run.fs.with(|m| m.settings.workspaces.iter().any(|item| item.name == "Watching")));
+
+    run.fs.overlay.set(Overlay::None);
+    run.edit(|s| s.draft = "An unsent note".to_owned());
+    run.settle(4);
+    let pick = |run: &mut Run, name| {
+        assert!(run.app.press(Role::Button, "Workspaces"), "{:?}", run.names());
+        assert!(run.app.press(Role::MenuItem, name), "{:?}", run.names());
+        run.settle(3);
+    };
+    pick(&mut run, "Calls");
+    assert_eq!(run.fs.with(|m| WorkspaceLayout::capture(&m.settings)), calls);
+    assert_eq!(run.fs.share_stage_percent.get_untracked().unwrap(), 48.0);
+    assert_eq!(run.session(|s| s.current_text_room), room);
+    assert_eq!(run.session(|s| s.draft.clone()), "An unsent note");
+    pick(&mut run, "Watching");
+    assert_eq!(run.fs.with(|m| WorkspaceLayout::capture(&m.settings)), streams);
+    assert_eq!(run.fs.share_stage_percent.get_untracked().unwrap(), 25.0);
+    let file = run.fs.with(|m| freespeak_core::paths::DataDir::new(m.data_dir.clone()).settings());
+    let settings = Settings::load(&file).unwrap();
+    assert_eq!(settings.workspaces.len(), 2);
+    assert_eq!(WorkspaceLayout::capture(&settings), streams);
+    assert_eq!(settings.ui_theme, "traditional");
+
+    configure(&run, true, 31, dock(PanelDock::Left), dock(PanelDock::Right));
+    freespeak_ui::stage::open_theme_picker(&run.fs);
+    run.settle(4);
+    if run.app.find(Role::Button, "Save current layout").is_none() {
+        assert!(run.app.press(Role::Button, "Panel layout"));
+    }
+    assert!(run.app.press(Role::Button, "Workspace options for Watching"));
+    assert!(run.app.press(Role::MenuItem, "Update from current layout"));
+    assert!(run.app.press(Role::Button, "Workspace options for Calls"));
+    assert!(run.app.press(Role::MenuItem, "Remove"));
+    assert!(run.app.press(Role::Button, "Remove"));
+    run.settle(3);
+    let saved = Settings::load(&file).unwrap().workspaces;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].name, "Watching");
+    assert_eq!(saved[0].layout.share_stage_percent, 31);
 }

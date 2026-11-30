@@ -801,7 +801,7 @@ fn branch(ui: &Ui, fs: &Fs, r: &Room, far: bool) -> El {
     let (f, r2) = (fs.clone(), r.clone());
     let el = kit::press(body, move || label.clone(), move || stage::enter(&f, &r2));
     w::tooltip(&el, if voice { t("Follow this branch: join the voice node") } else { t("Follow this branch: open the node") });
-    el
+    stage::node_context(fs, el, r.id)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -41,6 +41,7 @@ use crate::tf;
 use crate::views::rich::{self, Target};
 
 mod library;
+mod sections;
 
 /// Windows narrower than this stack Home's blocks.
 const NARROW: f32 = 720.0;
@@ -464,6 +465,7 @@ fn build_page(ui: &Ui, fs: &Fs, holder: &El, sh: &Shape, editing: Signal<bool>, 
     let _ = holder.clone().child(library::view(ui, fs, &destinations, sh.narrow, registry.clone(), editing, added));
     let panel = w::column(ui).fill_width();
     let _ = holder.clone().child(panel.clone());
+    let _ = holder.clone().child(page_tools(ui, fs, sh, editing));
     let mut boards: Vec<SectionBoard> = Vec::new();
     for (id, title, background) in &sh.sections {
         // The section's row height is for its grid on a wide window. Narrow windows stack the
@@ -511,7 +513,6 @@ fn build_page(ui: &Ui, fs: &Fs, holder: &El, sh: &Shape, editing: Signal<bool>, 
         let _ = holder.clone().child(part.semantics(Semantics::new(Role::Group).label(label)));
         boards.push(sb);
     }
-    let _ = holder.clone().child(page_tools(ui, fs, sh, editing));
     let all = Rc::new(boards);
     // One editing panel for the page: the section whose block was picked last.
     let active: Signal<Option<usize>> = Signal::new(None);
@@ -627,6 +628,7 @@ fn section_tools(ui: &Ui, fs: &Fs, sh: &Shape, section: u64, title: &str, editin
     let page = sh.page;
     let index = sh.sections.iter().position(|(id, _, _)| *id == section).unwrap_or(0);
     let count = sh.sections.len();
+    let hub = fs.with(|m| m.session_ref().and_then(|s| s.roster_id));
     show(ui, editing, move || {
         let field = w::text_input(&u, t("Section title (Enter to apply)"));
         field.set_value(&title);
@@ -660,10 +662,15 @@ fn section_tools(ui: &Ui, fs: &Fs, sh: &Shape, section: u64, title: &str, editin
             w::MenuItem::new(label, move || edit_section(&f, section, |s| s.background = value.to_owned()))
         }).collect();
         let background = w::menu_button(&u, t("Section background"), shades);
+        let (duplicate, export) = (f.clone(), f.clone());
+        let layout = w::menu_button(&u, t("Section layout"), vec![
+            w::MenuItem::new(t("Duplicate section"), move || sections::duplicate(&duplicate, hub, page, section)),
+            w::MenuItem::new(t("Export section layout"), move || sections::export(&export, hub, page, section)),
+        ]);
         let dest = f.clone();
         w::wrap(&u).fill_width().gap(unit * 2.0).align(Align::Center)
             .child(drag).child(field.el().width(220.0)).child(apply)
-            .child(background).child(remove)
+            .child(background).child(layout).child(remove)
             .on_drop(move |d, _| if d.local::<SectionDrag>().is_some_and(|s| s.0 == page && s.1 != section) {
                 remedy_ui::host::DropEffect::Move
             } else { remedy_ui::host::DropEffect::None }, move |d, _, _| {
@@ -711,6 +718,7 @@ fn next_id(home: &Home) -> u64 {
 fn page_tools(ui: &Ui, fs: &Fs, sh: &Shape, editing: Signal<bool>) -> El {
     let unit = ui.theme().spacing.unit;
     let (u, f, page) = (ui.clone(), fs.clone(), sh.page);
+    let hub = fs.with(|m| m.session_ref().and_then(|s| s.roster_id));
     show(ui, editing, move || {
         let cur = f.with(|m| home::read(m, |_, h| h.home.clone()).flatten());
         let Some(cur) = cur else { return w::spacer(&u) };
@@ -724,6 +732,13 @@ fn page_tools(ui: &Ui, fs: &Fs, sh: &Shape, editing: Signal<bool>) -> El {
                 home::edit(s, vec![op]);
             }));
         });
+        let mut items: Vec<_> = sections::Starter::ALL.into_iter().map(|starter| {
+            let f = f.clone();
+            w::MenuItem::new(starter.name(), move || starter.add(&f, hub, page))
+        }).collect();
+        let import = f.clone();
+        items.push(w::MenuItem::new(t("Import section layout"), move || sections::import(&import, hub, page)));
+        let layouts = w::menu_button(&u, t("Add a layout"), items);
         let f2 = f.clone();
         let add_page = w::button(&u, t("Add page"), move || {
             let Some(cur) = f2.with(|m| home::read(m, |_, h| h.home.clone()).flatten()) else { return };
@@ -761,7 +776,7 @@ fn page_tools(ui: &Ui, fs: &Fs, sh: &Shape, editing: Signal<bool>) -> El {
             .fill_width()
             .gap(unit * 2.0)
             .align(Align::End)
-            .child(add_section)
+            .child(add_section).child(layouts)
             .child(name.el().width(220.0)).child(apply)
             .child(add_page)
             .child(remove)
@@ -1679,7 +1694,8 @@ fn rooms(ui: &Ui, fs: &Fs, b: &Block, l: &Live) -> El {
             name = tf!("{}, {} unread", name, r.unread);
         }
         let (f, id) = (fs.clone(), r.id);
-        let mut block = w::column(ui).fill_width().gap(unit * 0.5).child(pressable(row, name, move || open_room(&f, id)));
+        let row = crate::stage::node_context(fs, pressable(row, name, move || open_room(&f, id)), id);
+        let mut block = w::column(ui).fill_width().gap(unit * 0.5).child(row);
         if r.voice && voice_on && !r.people.is_empty() {
             block = block.child(w::text(ui, r.people.join(", ")).variant("small").padding(Insets::symmetric(0.0, unit * 4.0)));
         }

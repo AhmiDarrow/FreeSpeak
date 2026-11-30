@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use freespeak_core::settings::{PanelDock, PanelPlacement, Settings};
 use remedy_ui::core::Insets;
-use remedy_ui::layout::{Align, Axis, Length};
+use remedy_ui::layout::{Align, Axis, Direction, Length};
 use remedy_ui::reactive::Memo;
 use remedy_ui::widgets as w;
 use remedy_ui::{show, App, El, Ui, Window, WindowSpec};
@@ -41,6 +41,13 @@ impl Panel {
         })));
     }
 
+    fn dock(self, fs: &Fs, side: PanelDock) {
+        self.edit(fs, |place| {
+            place.dock = side;
+            place.floating = false;
+        });
+    }
+
     fn live(self, fs: &Fs) -> Memo<PanelPlacement> {
         let (rev, f) = (fs.revs.settings, fs.clone());
         Memo::new(move || {
@@ -49,12 +56,15 @@ impl Panel {
         })
     }
 
-    fn in_workspace(self, m: &crate::model::Model) -> PanelPlacement {
-        let mut place = self.placement(&m.settings);
-        if self == Self::Chat && place.dock == PanelDock::Theme
+    fn uses_full_chat(m: &crate::model::Model) -> bool {
+        m.settings.chat_panel.dock == PanelDock::Theme
             && m.session_ref().is_some_and(|s| s.compose.workspace.reader && !crate::home::is_shown(s))
             && crate::themes::current(m).id != crate::themes::TRADITIONAL
-        {
+    }
+
+    fn in_workspace(self, m: &crate::model::Model) -> PanelPlacement {
+        let mut place = self.placement(&m.settings);
+        if self == Self::Chat && Self::uses_full_chat(m) {
             place.dock = PanelDock::Right;
         }
         place
@@ -94,10 +104,7 @@ impl Panel {
 pub(crate) fn options(ui: &Ui, fs: &Fs, panel: Panel) -> El {
     let menu = |label, dock| {
         let f = fs.clone();
-        w::MenuItem::new(label, move || panel.edit(&f, |p| {
-            p.dock = dock;
-            p.floating = false;
-        }))
+        w::MenuItem::new(label, move || panel.dock(&f, dock))
     };
     let f = fs.clone();
     let use_theme = fs.clone();
@@ -144,7 +151,24 @@ pub(crate) fn options(ui: &Ui, fs: &Fs, panel: Panel) -> El {
         }
     }
     w::tooltip(&button, label);
-    button
+    let placement = panel.watch_workspace(fs);
+    let arrow = |icon, action_label, side| {
+        let f = fs.clone();
+        w::icon_button(ui, icon, action_label, move || panel.dock(&f, side))
+            .variant("quiet")
+            .disabled(move || {
+                let place = placement.get();
+                place.dock == side && !place.floating
+            })
+    };
+    let arrows = w::row(ui).align(Align::Center)
+        .layout(|l| l.direction = Direction::Ltr)
+        .child(arrow(w::Icon::ArrowLeft, t("Move panel left"), PanelDock::Left))
+        .child(arrow(w::Icon::ArrowRight, t("Move panel right"), PanelDock::Right));
+    w::row(ui).align(Align::Center)
+        .semantics(remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Group).label(panel.title()))
+        .child(arrows)
+        .child(button)
 }
 
 pub(crate) fn only_inline(ui: &Ui, fs: &Fs, panel: Panel, build: impl Fn() -> El + 'static) -> El {
@@ -175,6 +199,33 @@ fn content(ui: &Ui, fs: &Fs, win: &Window, panel: Panel) -> El {
 const STACK_WIDTH: f32 = 980.0;
 const DOCK_WIDTH: f32 = 300.0;
 
+fn is_docked(p: PanelPlacement, side: PanelDock) -> bool {
+    p.dock == side && !(p.floating && crate::views::session::can_detach_nodes())
+}
+
+fn watch_full_chat(fs: &Fs) -> Memo<bool> {
+    let f = fs.clone();
+    Memo::new(move || {
+        f.revs.settings.get();
+        f.revs.rooms.get();
+        f.revs.home.get();
+        f.revs.screen.get();
+        f.with(|m| {
+            Panel::uses_full_chat(m)
+                && !(m.settings.chat_panel.floating && crate::views::session::can_detach_nodes())
+        })
+    })
+}
+
+fn stack_fraction(side: PanelDock, full_chat: bool, share: PanelPlacement) -> f32 {
+    // Keep the transcript visible above its composer in the automatic reading layout.
+    if side == PanelDock::Right && full_chat {
+        if is_docked(share, PanelDock::Left) { 0.50 } else { 0.68 }
+    } else {
+        0.34
+    }
+}
+
 /// The theme's responsive layout uses the area left beside the panels.
 pub(crate) fn stage_space(fs: &Fs) -> Fs {
     let mut stage = fs.clone();
@@ -183,15 +234,22 @@ pub(crate) fn stage_space(fs: &Fs) -> Fs {
     let (w, h) = (stage.width, stage.height);
     let f = fs.clone();
     let places = (Panel::Chat.watch_workspace(fs), Panel::Share.watch_workspace(fs));
+    let full_chat = watch_full_chat(fs);
     let _ = remedy_ui::reactive::Effect::new(move || {
         let (width, height) = (f.width.get(), f.height.get());
-        let positions = [places.0.get(), places.1.get()];
-        let count = [PanelDock::Left, PanelDock::Right].into_iter().filter(|side| {
-            positions.iter().any(|p| p.dock == *side && !(p.floating && crate::views::session::can_detach_nodes()))
-        }).count() as f32;
+        let (chat, share) = (places.0.get(), places.1.get());
+        let sides = [PanelDock::Left, PanelDock::Right].into_iter()
+            .filter(|&side| is_docked(chat, side) || is_docked(share, side));
         let narrow = width < STACK_WIDTH;
-        w.set_if_changed(if narrow { width } else { (width - count * DOCK_WIDTH).max(320.0) });
-        h.set_if_changed(if narrow { height * (1.0 - count * 0.34) } else { height });
+        if narrow {
+            let full = full_chat.get();
+            let stacked: f32 = sides.map(|side| stack_fraction(side, full, share)).sum();
+            w.set_if_changed(width);
+            h.set_if_changed(height * (1.0 - stacked));
+        } else {
+            w.set_if_changed((width - sides.count() as f32 * DOCK_WIDTH).max(320.0));
+            h.set_if_changed(height);
+        }
     });
     stage
 }
@@ -201,13 +259,14 @@ pub(crate) fn workspace(ui: &Ui, fs: &Fs, win: &Window, stage: El) -> El {
     let places = (Panel::Chat.watch_workspace(fs), Panel::Share.watch_workspace(fs));
     let any_docked = Memo::new(move || [places.0.get(), places.1.get()].into_iter()
         .any(|p| p.dock != PanelDock::Theme && !(p.floating && crate::views::session::can_detach_nodes())));
+    let full_chat = watch_full_chat(fs);
     let column = |dock| {
         let one = |panel: Panel| {
             let p = panel.watch_workspace(fs);
             let (u, f, window) = (ui.clone(), fs.clone(), win.clone());
             show(ui, move || {
                 let p = p.get();
-                p.dock == dock && !(p.floating && crate::views::session::can_detach_nodes())
+                is_docked(p, dock)
             }, move || content(&u, &f, &window, panel)).el().grow(1.0)
                 .layout(|l| l.min_height = Length::Px(0.0))
         };
@@ -217,10 +276,11 @@ pub(crate) fn workspace(ui: &Ui, fs: &Fs, win: &Window, stage: El) -> El {
         let copy = col.clone();
         col.bind(move || {
             let narrow = small.get() < STACK_WIDTH;
-            let is_here = |p: PanelPlacement| p.dock == dock && !(p.floating && crate::views::session::can_detach_nodes());
-            let _ = copy.clone().hidden(!is_here(chat.get()) && !is_here(share.get())).layout(|l| {
+            let share = share.get();
+            let fraction = stack_fraction(dock, full_chat.get(), share);
+            let _ = copy.clone().hidden(!is_docked(chat.get(), dock) && !is_docked(share, dock)).layout(|l| {
                 l.width = if narrow { Length::Percent(1.0) } else { Length::Px(DOCK_WIDTH) };
-                l.height = if narrow { Length::Percent(0.34) } else { Length::Auto };
+                l.height = if narrow { Length::Percent(fraction) } else { Length::Auto };
                 l.min_height = Length::Px(0.0);
                 l.shrink = 0.0;
             });

@@ -16,7 +16,7 @@ star favorites and remove GIFs from your own library.
 
 Online search sends your search words and your IP address (or your proxy's)
 to GIPHY, a third-party service. Because of that it is off by default, and
-four things must all be true before FreeSpeak contacts GIPHY:
+three things must all be true before FreeSpeak contacts GIPHY:
 
 1. You turned on **Enable online GIF search with GIPHY** in Settings > Chat,
    under Privacy, where the warning is shown.
@@ -24,35 +24,18 @@ four things must all be true before FreeSpeak contacts GIPHY:
    (the GIF search proxy, or else the HTTP proxy for opt-in features; for
    example `socks5h://127.0.0.1:9050` for Tor). Searching through the host is
    not available yet.
-3. You saved your own GIPHY API key.
-4. The hub's host allows online GIF search (Settings > Host, off by
+3. The hub's host allows online GIF search (Settings > Host, off by
    default). In a direct message, or in a hub you host, there is no other
    policy to follow.
 
 When any of these is missing, the GIPHY tab of the picker says which one and
 sends nothing.
 
-### Getting a key
-
-FreeSpeak has no service of its own and ships no API key. To get a free one:
-
-1. Sign in, or create an account, at
-   [developers.giphy.com](https://developers.giphy.com/dashboard/).
-2. Choose **Create an App**, pick **API**, and give it a name.
-3. Copy the API key and paste it in Settings > Chat > **Your GIPHY API key**,
-   then **Save key**.
-
-A new key starts as a rate-limited beta key, which is plenty for one person.
-Each user uses their own key; do not share a key in a public place.
-
-The key is stored on this device only, in `giphy-key.bin` in the data folder,
-encrypted with your local identity the same way the update token is. It is
-never written to `settings.txt`, and it is sent only to GIPHY's API. **Remove
-key** deletes the file.
+FreeSpeak uses its own GIPHY application key for search and trending.
 
 ### What is sent
 
-- Search: `https://api.giphy.com/v1/gifs/search` with your key, the search
+- Search: `https://api.giphy.com/v1/gifs/search` with the application key, the search
   words, the page (`limit`, `offset`) and the content rating. Trending: the
   same at `/v1/gifs/trending` without search words.
 - Thumbnails: small still GIFs from GIPHY's media hosts, for the results you

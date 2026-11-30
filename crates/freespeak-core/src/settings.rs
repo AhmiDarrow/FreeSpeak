@@ -4,6 +4,7 @@
 //! user's choice (or last generated name) and are distributed to the group
 //! only as an MLS application payload.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::error::{Error, Result};
@@ -24,6 +25,42 @@ pub enum PanelDock {
     Left,
     Right,
 }
+
+/// A local appearance choice for a single saved hub.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HubTheme {
+    Follow,
+    Default,
+    Theme(String),
+}
+
+impl HubTheme {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "follow" => Some(Self::Follow),
+            "default" => Some(Self::Default),
+            _ => {
+                let id = value.strip_prefix("theme:")?;
+                let name = id.strip_prefix("custom:").unwrap_or(id);
+                if name.is_empty() || name.len() > 128 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+                    return None;
+                }
+                Some(Self::Theme(id.to_owned()))
+            }
+        }
+    }
+
+    fn store(&self) -> String {
+        match self {
+            Self::Follow => "follow".into(),
+            Self::Default => "default".into(),
+            Self::Theme(id) => format!("theme:{id}"),
+        }
+    }
+}
+
+pub const SHARE_STAGE_MIN_PERCENT: u8 = 18;
+pub const SHARE_STAGE_MAX_PERCENT: u8 = 65;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PanelPlacement {
@@ -51,6 +88,232 @@ impl PanelPlacement {
             PanelDock::Right => "right",
         };
         if self.floating { format!("{dock},window") } else { dock.to_owned() }
+    }
+}
+
+pub const MAX_WORKSPACES: usize = 24;
+
+/// A snapshot of where panels are placed on this device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkspaceLayout {
+    pub navigation_right: bool,
+    pub nodes_right: bool,
+    pub share_left: bool,
+    pub ring_hidden: bool,
+    pub chat: PanelPlacement,
+    pub share: PanelPlacement,
+    pub share_stage_percent: u8,
+}
+
+impl WorkspaceLayout {
+    pub fn capture(s: &Settings) -> Self {
+        Self {
+            navigation_right: s.navigation_right,
+            nodes_right: s.nodes_right,
+            share_left: s.share_left,
+            ring_hidden: s.ring_hidden,
+            chat: s.chat_panel,
+            share: s.share_panel,
+            share_stage_percent: s.share_stage_percent,
+        }
+    }
+
+    pub fn apply(self, s: &mut Settings) {
+        s.navigation_right = self.navigation_right;
+        s.nodes_right = self.nodes_right;
+        s.share_left = self.share_left;
+        s.ring_hidden = self.ring_hidden;
+        s.chat_panel = self.chat;
+        s.share_panel = self.share;
+        s.share_stage_percent = self.share_stage_percent;
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspacePreset {
+    pub name: String,
+    pub layout: WorkspaceLayout,
+}
+
+impl WorkspacePreset {
+    /// A display name fits on one line in the settings file and in the picker.
+    pub fn valid_name(name: &str) -> bool {
+        valid_layout_name(name)
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        let (name, rest) = value.split_once('\t')?;
+        if !Self::valid_name(name) {
+            return None;
+        }
+        let mut parts = rest.split('|');
+        let boolean = |bit: &str| match bit {
+            "0" => Some(false),
+            "1" => Some(true),
+            _ => None,
+        };
+        let layout = WorkspaceLayout {
+            navigation_right: boolean(parts.next()?)?,
+            nodes_right: boolean(parts.next()?)?,
+            share_left: boolean(parts.next()?)?,
+            ring_hidden: boolean(parts.next()?)?,
+            chat: PanelPlacement::parse(parts.next()?),
+            share: PanelPlacement::parse(parts.next()?),
+            share_stage_percent: parts.next()?.parse::<u8>().ok()?.clamp(SHARE_STAGE_MIN_PERCENT, SHARE_STAGE_MAX_PERCENT),
+        };
+        parts.next().is_none().then(|| Self { name: name.to_owned(), layout })
+    }
+
+    fn store(&self) -> String {
+        let layout = self.layout;
+        format!("{}\t{}|{}|{}|{}|{}|{}|{}", self.name,
+            u8::from(layout.navigation_right), u8::from(layout.nodes_right),
+            u8::from(layout.share_left), u8::from(layout.ring_hidden),
+            layout.chat.store(), layout.share.store(), layout.share_stage_percent)
+    }
+}
+
+pub fn valid_layout_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().take(49).count() <= 48 && name.trim() == name && !name.chars().any(char::is_control)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NodeAlertMode {
+    #[default]
+    Follow,
+    Directed,
+    Quiet,
+}
+
+impl NodeAlertMode {
+    fn parse(mode: &str) -> Option<Self> {
+        match mode {
+            "follow" => Some(Self::Follow),
+            "directed" => Some(Self::Directed),
+            "quiet" => Some(Self::Quiet),
+            _ => None,
+        }
+    }
+
+    fn store(self) -> &'static str {
+        match self {
+            Self::Follow => "follow",
+            Self::Directed => "directed",
+            Self::Quiet => "quiet",
+        }
+    }
+
+    pub fn allows(self, directed: bool) -> bool {
+        self == Self::Follow || (self == Self::Directed && directed)
+    }
+}
+
+/// Local notification preferences for one text node in a saved hub.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NodeNotifications {
+    pub mode: NodeAlertMode,
+    pub snooze_until: u64,
+}
+
+impl NodeNotifications {
+    pub fn is_snoozed(self, now_ms: u64) -> bool {
+        self.snooze_until > now_ms
+    }
+
+    pub fn mode_at(self, now_ms: u64) -> NodeAlertMode {
+        if self.is_snoozed(now_ms) { NodeAlertMode::Quiet } else { self.mode }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HomeFeedKind {
+    Online,
+    Friends,
+    Hosted,
+    Joined,
+    Favorites,
+    Unread,
+    Collections,
+}
+
+impl HomeFeedKind {
+    const ALL: [Self; 7] = [Self::Online, Self::Friends, Self::Hosted, Self::Joined, Self::Favorites, Self::Unread, Self::Collections];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Online => "online",
+            Self::Friends => "friends",
+            Self::Hosted => "hosted",
+            Self::Joined => "joined",
+            Self::Favorites => "favorites",
+            Self::Unread => "unread",
+            Self::Collections => "collections",
+        }
+    }
+
+    pub fn default_feed() -> Vec<HomeFeedSection> {
+        Self::ALL.into_iter().map(|kind| HomeFeedSection {
+            kind,
+            visible: !matches!(kind, Self::Favorites | Self::Unread | Self::Collections),
+        }).collect()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HomeFeedSection {
+    pub kind: HomeFeedKind,
+    pub visible: bool,
+}
+
+fn parse_home_feed(value: &str) -> Vec<HomeFeedSection> {
+    let defaults = HomeFeedKind::default_feed();
+    let mut feed = Vec::new();
+    for item in value.split(',') {
+        let Some((key, visible)) = item.split_once(':') else { continue };
+        let Some(section) = defaults.iter().find(|s| s.kind.key() == key) else { continue };
+        if matches!(visible, "0" | "1") && !feed.iter().any(|s: &HomeFeedSection| s.kind == section.kind) {
+            feed.push(HomeFeedSection { kind: section.kind, visible: visible == "1" });
+        }
+    }
+    for section in defaults {
+        if !feed.iter().any(|s| s.kind == section.kind) {
+            feed.push(section);
+        }
+    }
+    feed
+}
+
+fn store_home_feed(feed: &[HomeFeedSection]) -> String {
+    feed.iter().map(|s| format!("{}:{}", s.kind.key(), u8::from(s.visible))).collect::<Vec<_>>().join(",")
+}
+
+pub const MAX_HOME_VIEWS: usize = 12;
+
+/// A named snapshot of the personal Home feed's section order and visibility.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HomeView {
+    pub name: String,
+    pub feed: Vec<HomeFeedSection>,
+}
+
+pub const MAX_HOME_COLLECTIONS: usize = 16;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HomeCollection {
+    pub name: String,
+    /// References into the local roster, shared by neither hub nor friend.
+    pub places: BTreeSet<[u8; 16]>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NodeShortcut {
+    pub pinned: bool,
+    pub label: String,
+}
+
+impl NodeShortcut {
+    pub fn valid_label(label: &str) -> bool {
+        label.trim() == label && label.chars().take(49).count() <= 48 && !label.chars().any(char::is_control)
     }
 }
 
@@ -141,6 +404,10 @@ pub struct Settings {
     /// Local image shown behind the personal Home screen.
     pub home_wallpaper: String,
     pub home_music: bool,
+    pub home_feed: Vec<HomeFeedSection>,
+    pub home_views: Vec<HomeView>,
+    pub home_collections: Vec<HomeCollection>,
+    pub node_shortcuts: BTreeMap<([u8; 16], u32), NodeShortcut>,
     /// How much a theme's background moves (Settings → Appearance → Animated backgrounds).
     /// Reduce motion still wins.
     pub animated_backgrounds: AnimatedBackgrounds,
@@ -158,12 +425,16 @@ pub struct Settings {
     pub share_left: bool,
     pub chat_panel: PanelPlacement,
     pub share_panel: PanelPlacement,
+    /// Height of the attached shared-screen picture, as a percent of the workspace.
+    pub share_stage_percent: u8,
+    pub workspaces: Vec<WorkspacePreset>,
     /// The theme: the whole way FreeSpeak is presented (docs/design/themes.md).
     /// `traditional` is the interface FreeSpeak has always had.
     pub ui_theme: String,
     /// Spaces (by host fingerprint) whose Optional host theme this person set
     /// aside for their own.
     pub own_theme_in: Vec<String>,
+    pub hub_themes: BTreeMap<[u8; 16], HubTheme>,
     /// How loud people are for you when it is not 100%, as (key fingerprint, percent), the
     /// one set longest ago first.
     pub person_volumes: Vec<(String, u16)>,
@@ -197,6 +468,7 @@ pub struct Settings {
     pub log_level: String,
     pub log_to_file: bool,
     pub notify_on_message: bool,
+    pub node_notifications: BTreeMap<([u8; 16], u32), NodeNotifications>,
     /// First-run (welcome + name) has been finished on this device.
     pub onboarded: bool,
     /// How the window is drawn: "auto" (graphics card, falling back to the
@@ -284,19 +556,26 @@ impl Default for Settings {
             lightweight_graphics: false,
             home_wallpaper: String::new(),
             home_music: false,
+            home_feed: HomeFeedKind::default_feed(),
+            home_views: Vec::new(),
+            home_collections: Vec::new(),
+            node_shortcuts: BTreeMap::new(),
             animated_backgrounds: AnimatedBackgrounds::Full,
             backgrounds_slow_unfocused: true,
             backgrounds_still_on_battery: false,
             emoji_tone: 0,
             emoji_recent: Vec::new(),
             skin: "mecha".into(),
-            navigation_right: false,
-            nodes_right: false,
+            navigation_right: true,
+            nodes_right: true,
             share_left: false,
             chat_panel: PanelPlacement::default(),
             share_panel: PanelPlacement::default(),
+            share_stage_percent: 36,
+            workspaces: Vec::new(),
             ui_theme: "traditional".into(),
             own_theme_in: Vec::new(),
+            hub_themes: BTreeMap::new(),
             person_volumes: Vec::new(),
             muted_for_me: Vec::new(),
             downloaded_themes: "ask".into(),
@@ -315,6 +594,7 @@ impl Default for Settings {
             log_level: "info".into(),
             log_to_file: false,
             notify_on_message: true,
+            node_notifications: BTreeMap::new(),
             onboarded: false,
             renderer: "auto".into(),
             vsync: true,
@@ -335,6 +615,29 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn set_node_shortcut(&mut self, hub: [u8; 16], node: u32, shortcut: NodeShortcut) {
+        if !NodeShortcut::valid_label(&shortcut.label) {
+            return;
+        }
+        if shortcut == NodeShortcut::default() {
+            self.node_shortcuts.remove(&(hub, node));
+        } else {
+            self.node_shortcuts.insert((hub, node), shortcut);
+        }
+    }
+
+    pub fn node_notifications(&self, hub: [u8; 16], node: u32) -> NodeNotifications {
+        self.node_notifications.get(&(hub, node)).copied().unwrap_or_default()
+    }
+
+    pub fn set_node_notifications(&mut self, hub: [u8; 16], node: u32, prefs: NodeNotifications) {
+        if prefs == NodeNotifications::default() {
+            self.node_notifications.remove(&(hub, node));
+        } else {
+            self.node_notifications.insert((hub, node), prefs);
+        }
+    }
+
     /// How loud the person with key `fp` is for you, 0 to 2 (1 when never set).
     pub fn person_volume(&self, fp: &str) -> f32 {
         self.person_volumes.iter().find(|(f, _)| f == fp).map_or(1.0, |(_, p)| f32::from(*p) / 100.0)
@@ -450,6 +753,33 @@ impl Settings {
                 "lightweight_graphics" => s.lightweight_graphics = parse_bool(v),
                 "home_wallpaper" => s.home_wallpaper = v.to_owned(),
                 "home_music" => s.home_music = parse_bool(v),
+                "home_feed" => s.home_feed = parse_home_feed(v),
+                "home_view" if s.home_views.len() < MAX_HOME_VIEWS => {
+                    if let Some((name, feed)) = v.split_once('\t') {
+                        if valid_layout_name(name) && !s.home_views.iter().any(|view| view.name == name) {
+                            s.home_views.push(HomeView { name: name.to_owned(), feed: parse_home_feed(feed) });
+                        }
+                    }
+                }
+                "home_collection" if s.home_collections.len() < MAX_HOME_COLLECTIONS => {
+                    let (name, places) = v.split_once('\t').unwrap_or((v, ""));
+                    if valid_layout_name(name) && !s.home_collections.iter().any(|item| item.name == name) {
+                        s.home_collections.push(HomeCollection {
+                            name: name.to_owned(),
+                            places: places.split(',').filter_map(|id| crate::roster::parse_hex16(id).ok()).collect(),
+                        });
+                    }
+                }
+                "node_shortcut" => {
+                    let fields: Vec<_> = v.splitn(4, '|').collect();
+                    if let [hub, id, pinned, label] = fields.as_slice() {
+                        if let (Ok(hub), Ok(id), true, true) = (
+                            crate::roster::parse_hex16(hub), id.parse(), matches!(*pinned, "0" | "1"), NodeShortcut::valid_label(label)
+                        ) {
+                            s.set_node_shortcut(hub, id, NodeShortcut { pinned: *pinned == "1", label: (*label).to_owned() });
+                        }
+                    }
+                }
                 "animated_backgrounds" => s.animated_backgrounds = AnimatedBackgrounds::parse(v),
                 "backgrounds_slow_unfocused" => s.backgrounds_slow_unfocused = parse_bool(v),
                 "backgrounds_still_on_battery" => s.backgrounds_still_on_battery = parse_bool(v),
@@ -468,6 +798,18 @@ impl Settings {
                 "share_left" => s.share_left = parse_bool(v),
                 "chat_panel" => s.chat_panel = PanelPlacement::parse(v),
                 "share_panel" => s.share_panel = PanelPlacement::parse(v),
+                "share_stage_percent" => {
+                    if let Ok(value) = v.parse::<u8>() {
+                        s.share_stage_percent = value.clamp(SHARE_STAGE_MIN_PERCENT, SHARE_STAGE_MAX_PERCENT);
+                    }
+                }
+                "workspace" if s.workspaces.len() < MAX_WORKSPACES => {
+                    if let Some(preset) = WorkspacePreset::parse(v) {
+                        if !s.workspaces.iter().any(|p| p.name == preset.name) {
+                            s.workspaces.push(preset);
+                        }
+                    }
+                }
                 // The legacy default id follows the current default skin.
                 "skin" => {
                     let v = unquote(v);
@@ -480,6 +822,13 @@ impl Settings {
                     }
                 }
                 "own_theme_in" => s.own_theme_in = v.split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect(),
+                "hub_theme" => {
+                    if let Some((id, value)) = v.split_once(' ') {
+                        if let (Ok(id), Some(theme)) = (crate::roster::parse_hex16(id), HubTheme::parse(value.trim())) {
+                            s.hub_themes.insert(id, theme);
+                        }
+                    }
+                }
                 "person_volumes" => {
                     s.person_volumes = v
                         .split(',')
@@ -518,6 +867,16 @@ impl Settings {
                 "log_level" => s.log_level = unquote(v),
                 "log_to_file" => s.log_to_file = parse_bool(v),
                 "notify_on_message" => s.notify_on_message = parse_bool(v),
+                "node_notifications" => {
+                    let parts: Vec<_> = v.split('|').collect();
+                    if let [hub, node, mode, until] = parts.as_slice() {
+                        if let (Ok(hub), Ok(node), Some(mode), Ok(snooze_until)) = (
+                            crate::roster::parse_hex16(hub), node.parse(), NodeAlertMode::parse(mode), until.parse()
+                        ) {
+                            s.set_node_notifications(hub, node, NodeNotifications { mode, snooze_until });
+                        }
+                    }
+                }
                 "onboarded" => s.onboarded = parse_bool(v),
                 "renderer" => {
                     s.renderer = match unquote(v).as_str() {
@@ -636,6 +995,19 @@ impl Settings {
         out.push_str(&format!("stronger_contrast={}\n", u8::from(self.stronger_contrast)));
         out.push_str(&format!("lightweight_graphics={}\n", u8::from(self.lightweight_graphics)));
         out.push_str(&format!("home_wallpaper={}\nhome_music={}\n", escape(&self.home_wallpaper), self.home_music));
+        out.push_str(&format!("home_feed={}\n", store_home_feed(&self.home_feed)));
+        for view in self.home_views.iter().filter(|v| valid_layout_name(&v.name)).take(MAX_HOME_VIEWS) {
+            out.push_str(&format!("home_view={}\t{}\n", view.name, store_home_feed(&view.feed)));
+        }
+        for item in self.home_collections.iter().filter(|item| valid_layout_name(&item.name)).take(MAX_HOME_COLLECTIONS) {
+            let places = item.places.iter().map(crate::roster::hex16).collect::<Vec<_>>().join(",");
+            out.push_str(&format!("home_collection={}\t{places}\n", item.name));
+        }
+        for ((hub, id), shortcut) in &self.node_shortcuts {
+            if NodeShortcut::valid_label(&shortcut.label) {
+                out.push_str(&format!("node_shortcut={}|{}|{}|{}\n", crate::roster::hex16(hub), id, u8::from(shortcut.pinned), shortcut.label));
+            }
+        }
         out.push_str(&format!("animated_backgrounds={}\n", self.animated_backgrounds.as_str()));
         out.push_str(&format!("backgrounds_slow_unfocused={}\n", u8::from(self.backgrounds_slow_unfocused)));
         out.push_str(&format!("backgrounds_still_on_battery={}\n", u8::from(self.backgrounds_still_on_battery)));
@@ -644,6 +1016,9 @@ impl Settings {
         out.push_str(&format!("skin={}\nnavigation_right={}\nnodes_right={}\nshare_left={}\n", escape(&self.skin), u8::from(self.navigation_right), u8::from(self.nodes_right), u8::from(self.share_left)));
         out.push_str(&format!("ui_theme={}\n", escape(&self.ui_theme)));
         out.push_str(&format!("own_theme_in={}\n", self.own_theme_in.join(",")));
+        for (hub, theme) in &self.hub_themes {
+            out.push_str(&format!("hub_theme={} {}\n", crate::roster::hex16(hub), theme.store()));
+        }
         let vols: Vec<String> = self.person_volumes.iter().map(|(fp, pct)| format!("{fp}:{pct}")).collect();
         out.push_str(&format!("person_volumes={}\n", vols.join(",")));
         out.push_str(&format!("muted_for_me={}\n", self.muted_for_me.join(",")));
@@ -690,6 +1065,15 @@ impl Settings {
         out.push_str(&format!("fps_cap={}\n", self.fps_cap));
         out.push_str(&format!("hw_decode={}\n", u8::from(self.hw_decode)));
         out.push_str(&format!("chat_panel={}\nshare_panel={}\n", self.chat_panel.store(), self.share_panel.store()));
+        out.push_str(&format!("share_stage_percent={}\n", self.share_stage_percent));
+        for ((hub, node), prefs) in &self.node_notifications {
+            out.push_str(&format!("node_notifications={}|{}|{}|{}\n", crate::roster::hex16(hub), node, prefs.mode.store(), prefs.snooze_until));
+        }
+        for preset in &self.workspaces {
+            if WorkspacePreset::valid_name(&preset.name) {
+                out.push_str(&format!("workspace={}\n", preset.store()));
+            }
+        }
         out.push_str(&format!("ui_scale={}\n", self.ui_scale));
         out.push_str(&format!("markdown={}\n", u8::from(self.markdown)));
         out.push_str(&format!("sounds={}\n", u8::from(self.sounds)));
@@ -976,6 +1360,94 @@ mod extra_tests {
     }
 
     #[test]
+    fn home_feed_and_node_shortcuts_round_trip() {
+        let mut settings = Settings::default();
+        settings.home_feed.swap(0, 4);
+        settings.home_feed[0].visible = true;
+        settings.home_feed[2].visible = false;
+        settings.set_node_shortcut([1; 16], 3, NodeShortcut { pinned: true, label: "夜 | planning = notes".into() });
+        settings.set_node_shortcut([2; 16], 3, NodeShortcut { pinned: false, label: "Inbox".into() });
+        let stored = Settings::parse(&settings.to_text());
+        assert_eq!(stored.home_feed, settings.home_feed);
+        assert_eq!(stored.node_shortcuts, settings.node_shortcuts);
+        let partial = Settings::parse("home_feed=joined:0,joined:1,invalid:1");
+        assert_eq!(partial.home_feed.len(), HomeFeedKind::ALL.len());
+        assert_eq!(partial.home_feed[0], HomeFeedSection { kind: HomeFeedKind::Joined, visible: false });
+        settings.set_node_shortcut([1; 16], 3, NodeShortcut::default());
+        assert!(!settings.node_shortcuts.contains_key(&([1; 16], 3)));
+    }
+
+    #[test]
+    fn saved_home_views_are_independent_and_fill_in_new_sections() {
+        let mut settings = Settings::default();
+        settings.home_views.push(HomeView { name: "仕事 = Studio | 1".into(), feed: settings.home_feed.clone() });
+        settings.home_feed.reverse();
+        let saved = Settings::parse(&settings.to_text());
+        assert_eq!(saved.home_views, settings.home_views);
+        assert_eq!(saved.home_feed, settings.home_feed);
+
+        let partial = Settings::parse("home_view=Reading\tunread:1\nhome_view=Reading\tunread:0\nhome_view=bad\u{7f}name\tfriends:0");
+        assert_eq!(partial.home_views.len(), 1);
+        let reading = &partial.home_views[0].feed;
+        assert_eq!(reading[0], HomeFeedSection { kind: HomeFeedKind::Unread, visible: true });
+        assert_eq!(reading.len(), HomeFeedKind::ALL.len());
+        assert_eq!(partial.home_feed, HomeFeedKind::default_feed());
+    }
+
+    #[test]
+    fn home_collections_store_roster_references_and_empty_groups() {
+        let mut settings = Settings::default();
+        settings.home_collections = vec![
+            HomeCollection { name: "ゲーム = Night".into(), places: [[1; 16], [2; 16]].into() },
+            HomeCollection { name: "Empty".into(), places: BTreeSet::new() },
+        ];
+        assert_eq!(Settings::parse(&settings.to_text()).home_collections, settings.home_collections);
+        let id = crate::roster::hex16(&[1; 16]);
+        let partial = Settings::parse(&format!("home_collection=Group\t{id},bad,{id}\nhome_collection=Group\tbad"));
+        assert_eq!(partial.home_collections.len(), 1);
+        assert_eq!(partial.home_collections[0].places, [[1; 16]].into());
+        assert!(!partial.home_feed.iter().find(|item| item.kind == HomeFeedKind::Collections).unwrap().visible);
+    }
+
+    #[test]
+    fn node_notification_modes_are_scoped_and_snoozes_expire() {
+        let mut settings = Settings::default();
+        settings.set_node_notifications([1; 16], 9, NodeNotifications { mode: NodeAlertMode::Directed, snooze_until: 500 });
+        settings.set_node_notifications([2; 16], 9, NodeNotifications { mode: NodeAlertMode::Quiet, snooze_until: 0 });
+        let saved = Settings::parse(&settings.to_text());
+        assert_eq!(saved.node_notifications, settings.node_notifications);
+        let prefs = saved.node_notifications([1; 16], 9);
+        assert_eq!(prefs.mode_at(499), NodeAlertMode::Quiet);
+        let mode = prefs.mode_at(500);
+        assert!(mode.allows(true) && !mode.allows(false));
+        assert!(!saved.node_notifications([2; 16], 9).mode_at(500).allows(true));
+        assert!(saved.node_notifications([1; 16], 10).mode_at(499).allows(false));
+        settings.set_node_notifications([1; 16], 9, NodeNotifications::default());
+        assert_eq!(settings.node_notifications.len(), 1);
+    }
+
+    #[test]
+    fn named_workspaces_round_trip_and_apply_only_layout() {
+        let mut s = Settings::default();
+        s.navigation_right = false;
+        s.nodes_right = false;
+        s.share_left = true;
+        s.ring_hidden = true;
+        s.chat_panel = PanelPlacement { dock: PanelDock::Right, floating: true };
+        s.share_panel = PanelPlacement { dock: PanelDock::Left, floating: false };
+        s.share_stage_percent = 57;
+        let layout = WorkspaceLayout::capture(&s);
+        s.workspaces.push(WorkspacePreset { name: "配信 | Studio = 2".into(), layout });
+        let mut restored = Settings::parse(&s.to_text());
+        assert_eq!(restored.workspaces, s.workspaces);
+        let mut other = Settings { ui_theme: "treehouse".into(), ..Settings::default() };
+        restored.workspaces.remove(0).layout.apply(&mut other);
+        assert_eq!(WorkspaceLayout::capture(&other), layout);
+        assert_eq!(other.ui_theme, "treehouse");
+        assert!(Settings::parse("workspace=Bad\t1|0|3|0|theme|theme|170").workspaces.is_empty());
+    }
+
+    #[test]
     fn theme_settings_round_trip_and_default() {
         let d = Settings::default();
         assert_eq!(d.ui_theme, "traditional");
@@ -983,6 +1455,11 @@ mod extra_tests {
         let s = Settings {
             ui_theme: "studio".into(),
             own_theme_in: vec!["ab12".into(), "cd34".into()],
+            hub_themes: [
+                ([1; 16], HubTheme::Follow),
+                ([2; 16], HubTheme::Default),
+                ([3; 16], HubTheme::Theme("custom:my-theme".into())),
+            ].into(),
             downloaded_themes: "never".into(),
             ..Settings::default()
         };
@@ -990,6 +1467,9 @@ mod extra_tests {
         assert_eq!(p.ui_theme, "studio");
         assert_eq!(p.own_theme_in, vec!["ab12".to_string(), "cd34".to_string()]);
         assert_eq!(p.downloaded_themes, "never");
+        assert_eq!(p.hub_themes, s.hub_themes);
+        let malformed = format!("hub_theme={} theme:sha:ab\nhub_theme=nope follow", crate::roster::hex16(&[4; 16]));
+        assert!(Settings::parse(&malformed).hub_themes.is_empty());
         // Unknown choices keep the safe default.
         assert_eq!(Settings::parse("downloaded_themes=always").downloaded_themes, "ask");
         assert_eq!(Settings::parse("ui_theme=").ui_theme, "traditional");

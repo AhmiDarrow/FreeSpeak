@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 
 use freespeak_core::host_settings::{HostSettings, ThemePolicy};
-use freespeak_core::settings::Settings;
+use freespeak_core::settings::{HubTheme, Settings};
 use remedy_ui::reactive::Memo;
 use remedy_ui::style::Theme;
 use remedy_ui::{El, Ui, Window};
@@ -159,29 +159,49 @@ pub fn resolve_with(
     have: &dyn Fn(&str) -> Option<&'static str>,
     missing: &dyn Fn(&str) -> Option<(String, bool)>,
 ) -> Resolved {
+    resolve_preferred(settings, arg, space, None, set_aside, have, missing)
+}
+
+fn resolve_preferred(
+    settings: &Settings,
+    arg: Option<&str>,
+    space: Option<(&str, &HostSettings)>,
+    personal: Option<&HubTheme>,
+    set_aside: &HashSet<String>,
+    have: &dyn Fn(&str) -> Option<&'static str>,
+    missing: &dyn Fn(&str) -> Option<(String, bool)>,
+) -> Resolved {
     let known = |id: &str| have(id);
     let usable = |id: &str| known(id).filter(|id| !set_aside.contains(*id));
     let own = arg.and_then(usable).or_else(|| usable(&settings.ui_theme)).unwrap_or(TRADITIONAL);
     let own_resolved = |why| Resolved { id: own, why, space_theme: None, can_switch: true };
     let Some((host_fp, policy)) = space else { return own_resolved(Why::Own) };
-    let st = policy.theme.trim();
-    if st.is_empty() || policy.theme_policy == ThemePolicy::Off {
-        return own_resolved(Why::Own);
-    }
-    // A custom theme is known by its package's hash.
-    // Only `custom:<id>` with a valid hash names a package; a policy naming an id of this
-    // device's own (`sha:…`, `custom:…`) directly is not one (red team, November 2026).
-    let key = custom::space_key(policy).unwrap_or_else(|| if st.starts_with("sha:") || st.starts_with("custom:") { format!("unknown:{st}") } else { st.to_owned() });
-    let st = key.as_str();
-    let space_theme = Some(st.to_owned());
-    // `--theme` is the way back for this run, under any policy.
+    let suggestion = policy.theme.trim();
+    let has_theme = !suggestion.is_empty() && policy.theme_policy != ThemePolicy::Off;
+    let required = has_theme && policy.theme_policy == ThemePolicy::Required;
+    // Only a custom theme paired with its package hash can be named by hub policy.
+    let space_theme = has_theme.then(|| custom::space_key(policy).unwrap_or_else(|| {
+        if suggestion.starts_with("sha:") || suggestion.starts_with("custom:") {
+            format!("unknown:{suggestion}")
+        } else {
+            suggestion.to_owned()
+        }
+    }));
     if let Some(a) = arg.and_then(usable) {
         return Resolved { id: a, why: Why::Own, space_theme, can_switch: true };
     }
-    let required = policy.theme_policy == ThemePolicy::Required;
-    if !required && settings.own_theme_in.iter().any(|f| f == host_fp) {
-        return Resolved { id: own, why: Why::OwnInSpace, space_theme, can_switch: true };
+    if !required {
+        let local = match personal {
+            Some(HubTheme::Theme(id)) if !id.starts_with("sha:") => usable(id),
+            Some(HubTheme::Default) => Some(own),
+            None if has_theme && settings.own_theme_in.iter().any(|f| f == host_fp) => Some(own),
+            _ => None,
+        };
+        if let Some(id) = local {
+            return Resolved { id, why: Why::OwnInSpace, space_theme, can_switch: true };
+        }
     }
+    let Some(st) = space_theme.as_deref() else { return own_resolved(Why::Own) };
     match usable(st) {
         Some(id) => Resolved { id, why: Why::Space { required }, space_theme, can_switch: !required },
         None => {
@@ -214,6 +234,15 @@ pub fn space_of(m: &Model) -> Option<(String, HostSettings)> {
     Some((s.host_fp.clone(), policy))
 }
 
+/// The active hub, if its policy lets the personal picker change its appearance.
+pub(crate) fn personal_theme_hub(m: &Model) -> Option<([u8; 16], String)> {
+    let (fp, policy) = space_of(m)?;
+    if policy.theme_policy == ThemePolicy::Required && !policy.theme.trim().is_empty() {
+        return None;
+    }
+    Some((m.session_ref()?.roster_id?, fp))
+}
+
 /// The theme on screen for the model now.
 pub fn current(m: &Model) -> Resolved {
     let space = space_of(m);
@@ -225,7 +254,11 @@ pub fn current(m: &Model) -> Resolved {
         })
     };
     let missing = |id: &str| if id.starts_with("sha:") { custom::download::why_missing(m) } else { None };
-    resolve_with(&m.settings, m.theme_arg.as_deref(), space.as_ref().map(|(f, p)| (f.as_str(), p)), &m.themes_set_aside, &have, &missing)
+    let personal = m.session_ref().and_then(|s| s.roster_id).and_then(|id| m.settings.hub_themes.get(&id));
+    resolve_preferred(
+        &m.settings, m.theme_arg.as_deref(), space.as_ref().map(|(f, p)| (f.as_str(), p)),
+        personal, &m.themes_set_aside, &have, &missing,
+    )
 }
 
 /// The theme's own tokens over the skin's theme, for the app's theme. A custom theme that
@@ -284,7 +317,8 @@ pub fn session_screen(ui: &Ui, workspace: &Fs, win: &Window) -> El {
         let sha = f.with(|m| m.custom_themes.find(id).map(|e| e.pkg.sha_hex()));
         // Built-ins resize their own layout; keep the stage, focus and scroll state alive.
         let custom_narrow = narrow && sha.is_some();
-        let asking = f.with(|m| m.theme_dl.as_ref().is_some_and(|d| d.state == custom::download::State::Asking));
+        let asking = !matches!(r.why, Why::OwnInSpace)
+            && f.with(|m| m.theme_dl.as_ref().is_some_and(|d| d.state == custom::download::State::Asking));
         // Another session (the rail switches in one step) is built afresh: its safety
         // number, its Invite button.
         let session = f.with(|m| m.session_ref().and_then(|s| s.roster_id));
@@ -341,6 +375,12 @@ pub fn way_back(m: &mut Model) {
     }
     if m.theme_arg.is_some() {
         m.theme_arg = Some(TRADITIONAL.into());
+    }
+    if let Some((hub, _)) = personal_theme_hub(m) {
+        if m.settings.hub_themes.contains_key(&hub) {
+            m.change_settings(|s| { s.hub_themes.insert(hub, HubTheme::Theme(TRADITIONAL.into())); });
+            return;
+        }
     }
     match (r.why, space_of(m)) {
         (Why::Space { .. }, Some((fp, _))) => m.change_settings(|s| {
@@ -433,6 +473,30 @@ mod tests {
         assert_eq!((r.id, r.can_switch), ("campfire", false), "setting aside does not beat Required");
         // --theme is always the way back for the run.
         assert_eq!(resolve(&s, Some("traditional"), Some(("h", &req)), &none).id, TRADITIONAL);
+    }
+
+    #[test]
+    fn personal_hub_themes_follow_policy_and_fall_back_when_unavailable() {
+        let mut settings = Settings { ui_theme: "studio".into(), ..Settings::default() };
+        settings.own_theme_in.push("host".into());
+        let optional = policy("campfire", ThemePolicy::Optional, true);
+        let required = policy("campfire", ThemePolicy::Required, true);
+        let off = policy("campfire", ThemePolicy::Off, true);
+        let local = HubTheme::Theme("treehouse".into());
+        let missing = HubTheme::Theme("custom:removed".into());
+        let none = HashSet::new();
+        let broken = HashSet::from(["treehouse".to_owned()]);
+        let resolve = |policy, pref, aside: &HashSet<String>, arg| {
+            resolve_preferred(&settings, arg, Some(("host", policy)), Some(pref), aside, &|id| find(id).map(|i| i.id), &|_| None).id
+        };
+        assert_eq!(resolve(&optional, &local, &none, None), "treehouse");
+        assert_eq!(resolve(&off, &local, &none, None), "treehouse");
+        assert_eq!(resolve(&required, &local, &none, None), "campfire");
+        assert_eq!(resolve(&optional, &local, &none, Some("radio")), "radio");
+        assert_eq!(resolve(&optional, &HubTheme::Follow, &none, None), "campfire");
+        assert_eq!(resolve(&optional, &HubTheme::Default, &none, None), "studio");
+        assert_eq!(resolve(&optional, &missing, &none, None), "campfire");
+        assert_eq!(resolve(&optional, &local, &broken, None), "campfire");
     }
 
     #[test]

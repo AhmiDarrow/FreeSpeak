@@ -21,7 +21,7 @@ use std::rc::Rc;
 use remedy_ui::a11y::{Action, Role, Semantics};
 use remedy_ui::core::{Color, CornerRadii, Insets, Point, Rect, Size, Vec2};
 use remedy_ui::input::PointerPhase;
-use remedy_ui::layout::{Align, Length, Position};
+use remedy_ui::layout::{Align, Justify, Length, Position};
 use remedy_ui::paint::{Brush, Path, Stop};
 use remedy_ui::reactive::{Memo, Signal};
 use remedy_ui::style::{States, StylePatch, Theme};
@@ -143,16 +143,20 @@ fn desk_el(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
     let (u2, f2) = (ui.clone(), fs.clone());
     let body = show(ui, move || !full.get(), move || {
         if wide {
-            w::row(&u2)
-                .grow(1.0)
-                .fill_width()
-                .align(Align::Stretch)
-                .gap(unit * 4.0)
+            let nodes = crate::views::Sidebar::Nodes;
+            let side = w::column(&u2).width(196.0)
+                .layout(|l| { l.shrink = 0.0; l.min_height = Length::Px(0.0); })
+                .child(w::row(&u2).justify(Justify::End).child(nodes.move_button(&u2, &f2)))
+                .child(decks(&u2, &f2, false).grow(1.0));
+            let content = w::row(&u2).grow(1.0).align(Align::Stretch).gap(unit * 4.0)
+                .layout(|l| l.min_width = Length::Px(0.0))
+                .child(w::column(&u2).grow(1.0).gap(unit * 2.0).layout(|l| l.min_width = Length::Px(0.0)).child(table(&u2, &f2, false).grow(1.0)).child(envelope(&u2, &f2)))
+                .child(notes(&u2, &f2).width(340.0).layout(|l| l.shrink = 0.0));
+            let row = w::row(&u2).grow(1.0).fill_width().align(Align::Stretch).gap(unit * 4.0)
                 .padding(ins(0.0, unit * 4.0, unit * 2.0, unit * 4.0))
                 .layout(|l| l.min_height = Length::Px(0.0))
-                .child(decks(&u2, &f2, false))
-                .child(w::column(&u2).grow(1.0).gap(unit * 2.0).layout(|l| l.min_width = Length::Px(0.0)).child(table(&u2, &f2, false).grow(1.0)).child(envelope(&u2, &f2)))
-                .child(notes(&u2, &f2).width(340.0).layout(|l| l.shrink = 0.0))
+                .child(side).child(content);
+            nodes.layout(&f2, row)
         } else {
             w::scroll(&u2).grow(1.0).fill_width().child(
                 w::column(&u2)
@@ -362,7 +366,7 @@ fn deck(ui: &Ui, fs: &Fs, i: usize, r: &(u32, String, bool, bool, usize, u32, us
         .style(StylePatch::new().foreground(rgb(0xf4eee2)).weight(700.0).text_size(if phone { 14.0 } else { 17.0 }).background(back))
         .layout(|l| l.max_width = Length::Px(wd - 34.0));
     let f = fs.clone();
-    ui.el("button")
+    let el = ui.el("button")
         .column()
         .align(Align::Center)
         .justify(remedy_ui::layout::Justify::Center)
@@ -379,7 +383,8 @@ fn deck(ui: &Ui, fs: &Fs, i: usize, r: &(u32, String, bool, bool, usize, u32, us
             }
         })
         .semantics(Semantics::new(Role::Button).label(label).checked(here).action(Action::Click))
-        .paint(move |cx| deck_art(cx, back, cards, here, voice, count, unread, id))
+        .paint(move |cx| deck_art(cx, back, cards, here, voice, count, unread, id));
+    stage::node_context(fs, el, id)
 }
 
 /// A deck: as many card edges under the top card as the room is busy, the top card's back

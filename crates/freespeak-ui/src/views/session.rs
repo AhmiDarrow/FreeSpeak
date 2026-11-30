@@ -73,11 +73,7 @@ pub fn screen(ui: &Ui, fs: &Fs, win: &Window) -> El {
     let rooms_open = fs.rooms_open;
     let (u2, f2) = (ui.clone(), fs.clone());
     let rev = fs.revs.settings;
-    let f_pos = fs.clone();
-    let right = Memo::new(move || {
-        rev.get();
-        f_pos.with(|m| m.settings.nodes_right) != crate::lang::is_rtl()
-    });
+    let right = super::Sidebar::Nodes.at_end(fs);
     let drawer = |edge, at_end| {
         let (u, f) = (u2.clone(), f2.clone());
         show(ui, move || !wide() && !detached.get() && right.get() == at_end, move || {
@@ -140,11 +136,7 @@ pub fn screen(ui: &Ui, fs: &Fs, win: &Window) -> El {
         .child(side)
         .child(main)
         .child(start).child(end);
-    let layout = screen.clone();
-    screen.bind(move || {
-        let reverse = right.get();
-        let _ = layout.clone().layout(|l| l.reverse = reverse);
-    })
+    super::Sidebar::Nodes.layout(fs, screen)
 }
 
 /// The same controls are used docked, in the mobile drawer, and in the node window.
@@ -654,6 +646,7 @@ pub(crate) fn sidebar(ui: &Ui, fs: &Fs) -> El {
                 .align(Align::Center).justify(remedy_ui::layout::Justify::Center)
                 .child(w::text(ui, move || view.with(|v| v.as_ref().map(|v| crate::views::initials(&v.title)).unwrap_or_default())).variant("rail-letters")))
             .child(w::column(ui).grow(1.0).layout(|l| l.min_width = Length::Px(0.0)).child(title).child(sub.variant("small")))
+            .child(super::Sidebar::Nodes.move_button(ui, fs))
             .child(popout))
         .child(w::divider(ui, false))
         .child(scroller)
@@ -731,7 +724,7 @@ pub fn switch_voice(m: &mut Model, id: u32) {
     m.sync_voice();
 }
 
-/// Applies a room change (create, delete).
+/// Applies a change to a node through the host or client.
 pub fn room_op(m: &mut Model, op: RoomOp) -> bool {
     let mut ok = false;
     on_session(m, |s, err| {
@@ -846,8 +839,9 @@ fn room_row(
         row = row.child(del);
     }
     let r2 = row.clone();
-    row.bind(move || r2.state(States::SELECTED, selected))
-        .semantics(remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::ListItem).action(remedy_ui::a11y::Action::Click).label(name.to_owned()).selected(selected))
+    let row = row.bind(move || r2.state(States::SELECTED, selected))
+        .semantics(remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::ListItem).action(remedy_ui::a11y::Action::Click).label(name.to_owned()).selected(selected));
+    crate::stage::node_context(fs, row, id)
 }
 
 /// A member under a voice room or in "Not in voice": avatar (lit while they speak), name,

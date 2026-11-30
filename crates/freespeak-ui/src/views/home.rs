@@ -2,11 +2,16 @@
 //! joined, each as a card with Open (or Rejoin) and a menu; and the dialogs for joining,
 //! adding a friend, renaming, removing, the friend invite and a friend's safety number.
 
+mod feed_views;
+mod collections;
+mod name_dialog;
+
 use freespeak_core::friend;
 use freespeak_core::roster::{self, FriendRecord, Roster, SpaceRecord};
+use freespeak_core::settings::HomeFeedKind;
 use remedy_ui::core::Insets;
 use remedy_ui::layout::{Align, Length};
-use remedy_ui::reactive::{Memo, Signal};
+use remedy_ui::reactive::{untrack, Memo, Signal};
 use remedy_ui::widgets::{self as w, MenuItem};
 use remedy_ui::{show, El, Ui};
 
@@ -36,7 +41,6 @@ impl Card {
 /// Home.
 pub fn screen(ui: &Ui, fs: &Fs) -> El {
     let unit = ui.theme().spacing.unit;
-    let rev = fs.revs.home;
     let settings_rev = fs.revs.settings;
     let fs1 = fs.clone();
     let me = w::text(ui, move || {
@@ -50,62 +54,17 @@ pub fn screen(ui: &Ui, fs: &Fs) -> El {
     let actions = w::wrap(ui)
         .gap(unit * 2.0)
         .child(w::toggle_button(ui, t("Customize Home"), customize))
+        .child(feed_views::picker(ui, fs))
         .child(w::button(ui, t("Add friend"), move || f2.act(Model::start_friend_offer)).variant("quiet"))
         .child(w::button(ui, t("Join with invite"), move || f3.act(|m| m.open_paste(false))).variant("quiet"))
         .child(w::button(ui, t("Host a hub"), move || f4.act(host_setup)).variant("primary"));
     let head = w::wrap(ui).fill_width().gap(unit * 3.0).align(Align::Center).child(title).child(actions);
 
-    let fs5 = fs.clone();
-    let lists = Memo::new(move || {
-        rev.get();
-        fs5.with(|m| {
-            let friends: Vec<Card> = m
-                .roster
-                .visible_friends()
-                .into_iter()
-                .map(|f| Card::Friend(f.clone(), !f.blocked && *m.online.get(&f.id).unwrap_or(&false)))
-                .collect();
-            let hosted: Vec<Card> = m
-                .roster
-                .hosted()
-                .into_iter()
-                .map(|s| Card::Space(s.clone(), true, m.bg_hosts.contains_key(&s.id) || *m.online.get(&s.id).unwrap_or(&false)))
-                .collect();
-            let joined: Vec<Card> = m
-                .roster
-                .joined()
-                .into_iter()
-                .map(|s| Card::Space(s.clone(), false, *m.online.get(&s.id).unwrap_or(&false)))
-                .collect();
-            [friends, hosted, joined]
-        })
-    });
-    let body = w::column(ui).fill_width().gap(unit * 2.0).layout(|l| l.max_width = Length::Px(720.0));
-    for i in 0..3 {
-        let (name, empty, hint) = group_words(i);
-        let cards: Signal<Vec<Card>> = Signal::new(Vec::new());
-        let _ = remedy_ui::reactive::Effect::new(move || cards.set(lists.with(|l| l[i].clone())));
-        let mut header = w::row(ui).fill_width().align(Align::Center).child(caption(ui, name).grow(1.0));
-        w::tooltip(&header, hint);
-        if i == 0 {
-            let f = fs.clone();
-            let u = ui.clone();
-            let link = show(ui, move || !cards.with(Vec::is_empty), move || {
-                let f = f.clone();
-                w::link(&u, t("Have a friend invite?"), move || f.act(|m| m.open_paste(true)))
-            })
-            .el();
-            header = header.child(link);
-        }
-        let (u, f) = (ui.clone(), fs.clone());
-        let none = show(ui, move || cards.with(Vec::is_empty), move || empty_card(&u, &f, i, empty, hint)).el();
-        let list = w::column(ui).fill_width().gap(unit * 2.0);
-        let (u, f) = (ui.clone(), fs.clone());
-        let _ = w::for_each(&list, cards, Card::key, move |c| card(&u, &f, c));
-        let _ = body.clone().child(header.padding(crate::views::ins(unit * 4.0, 0.0, 0.0, 0.0))).child(none).child(list);
-    }
     let (u, f) = (ui.clone(), fs.clone());
-    let options = show(ui, customize, move || customization(&u, &f)).el();
+    let options = show(ui, customize, move || {
+        w::column(&u).fill_width().gap(unit * 3.0).child(feed_editor(&u, &f)).child(customization(&u, &f))
+    }).el();
+    let body = feed(ui, fs);
     let page = w::column(ui)
         .fill_width()
         .gap(unit * 4.0)
@@ -213,25 +172,182 @@ fn host_setup(m: &mut Model) {
     });
 }
 
-/// The caption, the empty-state text and the hint of a group on Home, in the language in use.
-fn group_words(group: usize) -> (&'static str, &'static str, &'static str) {
-    match group {
-        0 => (
-            t("Friends"),
-            t("No friends yet. Add a friend to start a private conversation."),
-            t("Private 1:1 messages, paired with a one-time invite. No account, no directory."),
-        ),
-        1 => (
-            t("Hubs you host"),
-            t("You are not hosting a hub yet."),
-            t("Hubs that run on this computer. People join with an invite you share."),
-        ),
-        _ => (
-            t("Hubs you've joined"),
-            t("You have not joined a hub yet."),
-            t("Hubs someone else invited you to. Rejoin with one click."),
-        ),
+fn feed_name(kind: HomeFeedKind) -> &'static str {
+    match kind {
+        HomeFeedKind::Online => t("Online now"),
+        HomeFeedKind::Friends => t("Friends"),
+        HomeFeedKind::Hosted => t("Hubs you host"),
+        HomeFeedKind::Joined => t("Hubs you've joined"),
+        HomeFeedKind::Favorites => t("Favorites"),
+        HomeFeedKind::Unread => t("Unread conversations"),
+        HomeFeedKind::Collections => t("Collections"),
     }
+}
+
+fn feed(ui: &Ui, fs: &Fs) -> El {
+    let unit = ui.theme().spacing.unit;
+    let (f, rev) = (fs.clone(), fs.revs.home);
+    let data = Memo::new(move || {
+        rev.get();
+        f.with(|m| {
+            let friends: Vec<_> = m.roster.visible_friends().into_iter().map(|f| {
+                Card::Friend(f.clone(), !f.blocked && m.online.get(&f.id).copied().unwrap_or(false))
+            }).collect();
+            let hosted: Vec<_> = m.roster.hosted().into_iter().map(|s| {
+                Card::Space(s.clone(), true, m.bg_hosts.contains_key(&s.id) || m.online.get(&s.id).copied().unwrap_or(false))
+            }).collect();
+            let joined: Vec<_> = m.roster.joined().into_iter().map(|s| {
+                Card::Space(s.clone(), false, m.online.get(&s.id).copied().unwrap_or(false))
+            }).collect();
+            let all = || friends.iter().chain(&hosted).chain(&joined);
+            let online = all().filter(|c| matches!(c, Card::Friend(_, true) | Card::Space(_, _, true))).cloned().collect();
+            let favorites = all().filter(|c| !matches!(c, Card::Friend(f, _) if f.blocked) && m.navigation.is_favorite(&c.key())).cloned().collect();
+            let unread = all().filter(|c| match c {
+                Card::Friend(f, _) => !f.blocked && f.unread > 0,
+                Card::Space(s, _, _) => m.navigation.has_unread_hub(&s.id),
+            }).cloned().collect();
+            [online, friends, hosted, joined, favorites, unread]
+        })
+    });
+    let enabled: Signal<Vec<HomeFeedKind>> = Signal::new(Vec::new());
+    let (f, settings) = (fs.clone(), fs.revs.settings);
+    let _ = remedy_ui::reactive::Effect::new(move || {
+        settings.get();
+        enabled.set_if_changed(f.with(|m| m.settings.home_feed.iter().filter(|s| s.visible).map(|s| s.kind).collect()));
+    });
+    let order = w::column(ui).fill_width().gap(unit * 4.0);
+    let (u, f) = (ui.clone(), fs.clone());
+    w::for_each(&order, enabled, |kind| *kind, move |kind| feed_section(&u, &f, *kind, data));
+    let u = ui.clone();
+    let empty = show(ui, move || enabled.with(Vec::is_empty), move || {
+        w::text(&u, t("Use Customize Home to show feed sections.")).variant("muted")
+    }).el();
+    w::column(ui).fill_width().gap(unit * 3.0).child(order).child(empty)
+}
+
+fn feed_section(ui: &Ui, fs: &Fs, kind: HomeFeedKind, data: Memo<[Vec<Card>; 6]>) -> El {
+    let index = match kind {
+        HomeFeedKind::Online => 0,
+        HomeFeedKind::Friends => 1,
+        HomeFeedKind::Hosted => 2,
+        HomeFeedKind::Joined => 3,
+        HomeFeedKind::Favorites => 4,
+        HomeFeedKind::Unread => 5,
+        HomeFeedKind::Collections => return collections::section(ui, fs, data),
+    };
+    let unit = ui.theme().spacing.unit;
+    let cards = Memo::new(move || data.with(|v| v[index].clone()));
+    let name = feed_name(kind);
+    let mut header = w::row(ui).fill_width().align(Align::Center).child(caption(ui, name).grow(1.0));
+    if kind == HomeFeedKind::Friends {
+        let (u, f) = (ui.clone(), fs.clone());
+        header = header.child(show(ui, move || !cards.with(Vec::is_empty), move || {
+            let f = f.clone();
+            w::link(&u, t("Have a friend invite?"), move || f.act(|m| m.open_paste(true)))
+        }).el());
+    }
+    let list = w::column(ui).fill_width().gap(unit * 2.0);
+    let (u, f, out) = (ui.clone(), fs.clone(), list.clone());
+    let list = list.bind(move || {
+        let cards = cards.get();
+        untrack(|| {
+            out.clear();
+            for entry in &cards {
+                let _ = out.clone().child(card(&u, &f, entry));
+            }
+            if cards.is_empty() {
+                let empty = match kind {
+                    HomeFeedKind::Friends => empty_card(&u, &f, 0,
+                        t("No friends yet. Add a friend to start a private conversation."),
+                        t("Private 1:1 messages, paired with a one-time invite. No account, no directory.")),
+                    HomeFeedKind::Hosted => empty_card(&u, &f, 1, t("You are not hosting a hub yet."),
+                        t("Hubs that run on this computer. People join with an invite you share.")),
+                    HomeFeedKind::Joined => empty_card(&u, &f, 2, t("You have not joined a hub yet."),
+                        t("Hubs someone else invited you to. Rejoin with one click.")),
+                    HomeFeedKind::Online => w::text(&u, t("Nobody is online right now.")).variant("muted"),
+                    HomeFeedKind::Favorites => w::text(&u, t("No favorites yet.")).variant("muted"),
+                    HomeFeedKind::Unread => w::text(&u, t("You are caught up.")).variant("muted"),
+                    HomeFeedKind::Collections => return,
+                };
+                let _ = out.clone().child(empty);
+            }
+        });
+    });
+    w::column(ui).fill_width().gap(unit * 2.0).child(header).child(list)
+        .semantics(remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Group).label(name))
+}
+
+#[derive(Clone, Copy)]
+struct FeedDrag(HomeFeedKind);
+
+fn move_feed(fs: &Fs, source: HomeFeedKind, index: usize) {
+    fs.act_on(0, |m| m.change_settings(|s| {
+        if let Some(from) = s.home_feed.iter().position(|section| section.kind == source) {
+            let section = s.home_feed.remove(from);
+            s.home_feed.insert(index.min(s.home_feed.len()), section);
+        }
+    }));
+}
+
+fn feed_editor(ui: &Ui, fs: &Fs) -> El {
+    let unit = ui.theme().spacing.unit;
+    let (f, rev) = (fs.clone(), fs.revs.settings);
+    let order = Memo::new(move || {
+        rev.get();
+        f.with(|m| m.settings.home_feed.iter().map(|s| s.kind).collect::<Vec<_>>())
+    });
+    let rows = w::column(ui).fill_width().gap(unit);
+    let (u, f, out) = (ui.clone(), fs.clone(), rows.clone());
+    let rows = rows.bind(move || {
+        let order = order.get();
+        untrack(|| {
+            out.clear();
+            for (index, &kind) in order.iter().enumerate() {
+                let name = feed_name(kind);
+                let visible = crate::settings::setting(&f,
+                    move |s| s.home_feed.iter().any(|section| section.kind == kind && section.visible),
+                    move |s, value| {
+                        if let Some(section) = s.home_feed.iter_mut().find(|section| section.kind == kind) {
+                            section.visible = value;
+                        }
+                    });
+                let (up, down, drop) = (f.clone(), f.clone(), f.clone());
+                let grip = w::icon(&u, w::Icon::Menu, 16.0)
+                    .cursor(remedy_ui::input::Cursor::Grab);
+                w::tooltip(&grip, t("Move section"));
+                let row = w::wrap(&u).fill_width().align(Align::Center).gap(unit)
+                    .child(grip)
+                    .child(w::switch(&u, name, visible).grow(1.0))
+                    .child(w::icon_button(&u, w::Icon::ChevronUp, tf!("Move {} up", name), move || move_feed(&up, kind, index.saturating_sub(1)))
+                        .disabled(index == 0).variant("quiet"))
+                    .child(w::icon_button(&u, w::Icon::ChevronDown, tf!("Move {} down", name), move || move_feed(&down, kind, index + 1))
+                        .disabled(index + 1 == order.len()).variant("quiet"))
+                    .draggable(move || Some(remedy_ui::view::Drag::new(Default::default()).with_local(FeedDrag(kind))
+                        .allow(&[remedy_ui::host::DropEffect::Move])), |_| {})
+                    .keyboard_alternative(|| format!("{} / {}", t("Move up"), t("Move down")))
+                    .on_drop(move |drag, _| {
+                        if drag.local::<FeedDrag>().is_some_and(|source| source.0 != kind) {
+                            remedy_ui::host::DropEffect::Move
+                        } else {
+                            remedy_ui::host::DropEffect::None
+                        }
+                    }, move |drag, _, _| {
+                        if let Some(source) = drag.local::<FeedDrag>().filter(|source| source.0 != kind) {
+                            move_feed(&drop, source.0, index);
+                        }
+                    });
+                let _ = out.clone().child(row);
+            }
+        });
+    });
+    let reset = fs.clone();
+    w::card(ui).fill_width().gap(unit * 2.0).padding(Insets::all(unit * 3.0))
+        .child(w::heading(ui, 2, t("Feed sections")))
+        .child(collections::create_button(ui, fs))
+        .child(rows)
+        .child(w::button(ui, t("Restore default feed"), move || {
+            reset.act_on(0, |m| m.change_settings(|s| s.home_feed = HomeFeedKind::default_feed()));
+        }).variant("quiet"))
 }
 
 /// The card shown when a group is empty, with the button that fills it.
@@ -273,7 +389,10 @@ fn card(ui: &Ui, fs: &Fs, c: &Card) -> El {
                 f.name.clone(),
                 fp,
                 *online,
-                format!("{state}  {}", roster::format_activity(f.last_activity)),
+                {
+                    let activity = format!("{state}  {}", roster::format_activity(f.last_activity));
+                    if !f.blocked && f.unread > 0 { format!("{activity} · {}", tf!("{} unread", f.unread)) } else { activity }
+                },
                 t("Message"),
                 !f.blocked && !f.peer_fingerprint.is_empty(),
             )
@@ -337,19 +456,39 @@ fn card(ui: &Ui, fs: &Fs, c: &Card) -> El {
         .padding(Insets::symmetric(unit * 3.0, unit * 4.0))
         .child(w::wrap(ui).fill_width().gap(unit * 3.0).align(Align::Center).child(who).child(buttons));
     let (f, c) = (fs.clone(), c.clone());
-    w::context_menu(&card, move || menu_items(&f, &c))
+    w::context_menu(&card, move || place_menu(&f, &c))
+}
+
+pub(super) fn friend_menu(fs: &Fs, id: [u8; 16]) -> Vec<MenuItem> {
+    fs.with(|m| m.roster.friend(&id).cloned())
+        .map(|friend| place_menu(fs, &Card::Friend(friend, false)))
+        .unwrap_or_default()
 }
 
 pub(super) fn hub_menu(fs: &Fs, id: [u8; 16]) -> Vec<MenuItem> {
     let Some(space) = fs.with(|m| m.roster.space(&id).cloned()) else { return Vec::new() };
     let hosted = space.role == roster::SpaceRole::Host;
-    menu_items(fs, &Card::Space(space, hosted, false))
+    place_menu(fs, &Card::Space(space, hosted, false))
+}
+
+fn place_menu(fs: &Fs, card: &Card) -> Vec<MenuItem> {
+    let mut items = menu_items(fs, card);
+    let name = match card {
+        Card::Space(space, _, _) => &space.name,
+        Card::Friend(friend, _) if !friend.blocked => &friend.name,
+        _ => return items,
+    };
+    items.insert(0, super::navigation::favorite_menu_item(fs, card.key(), name));
+    items
 }
 
 /// The card menu: rename, safety number, block, remove for a friend; rename, host
 /// settings, stop hosting or leave for a space.
 fn menu_items(fs: &Fs, c: &Card) -> Vec<MenuItem> {
     let mut items = Vec::new();
+    if !matches!(c, Card::Friend(friend, _) if friend.blocked) {
+        items.push(collections::place_item(fs, c.key()));
+    }
     match c {
         Card::Friend(f, _) => {
             let (id, name) = (f.id, f.name.clone());
@@ -402,6 +541,14 @@ fn menu_items(fs: &Fs, c: &Card) -> Vec<MenuItem> {
                 && super::session::side_view(m).is_some_and(|v| v.can_create)) {
                 let f = fs.clone();
                 items.push(MenuItem::new(t("Add a node"), move || f.act(|m| m.home_modal = HomeModal::CreateNode { id })));
+            }
+            if fs.with(|m| crate::themes::personal_theme_hub(m).is_some_and(|(hub, _)| hub == id)) {
+                let f = fs.clone();
+                items.push(MenuItem::new(t("Theme for this hub"), move || {
+                    if f.with(|m| crate::themes::personal_theme_hub(m).is_some_and(|(hub, _)| hub == id)) {
+                        crate::stage::open_theme_picker(&f);
+                    }
+                }));
             }
             let f = fs.clone();
             items.push(MenuItem::new(t("Hub settings"), move || f.overlay.set(Overlay::HubSettings(id))));

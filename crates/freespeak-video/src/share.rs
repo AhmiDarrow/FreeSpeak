@@ -119,6 +119,16 @@ impl Sharer {
     /// Start sharing. `sink` runs on the share's own thread for every event;
     /// returning false from it stops the share.
     pub fn start(opts: ShareOptions, sink: impl FnMut(ShareEvent) -> bool + Send + 'static) -> Result<Self> {
+        Self::start_with_preview(opts, sink, None::<fn(u32, u32, &[u8])>)
+    }
+
+    /// Optionally inspect the same BGRA picture handed to the encoder. The preview is sampled
+    /// at most eight times per second. Its callback should return promptly.
+    pub fn start_with_preview(
+        opts: ShareOptions,
+        sink: impl FnMut(ShareEvent) -> bool + Send + 'static,
+        preview: Option<impl FnMut(u32, u32, &[u8]) + Send + 'static>,
+    ) -> Result<Self> {
         if !crate::sharing_supported() {
             return Err(VideoError("sharing a screen is not available on this system yet".into()));
         }
@@ -129,7 +139,7 @@ impl Sharer {
         let (s, k, b, st) = (stop.clone(), keyframe.clone(), kbps.clone(), stats.clone());
         let thread = std::thread::Builder::new()
             .name("fs-screen-share".into())
-            .spawn(move || run(opts, &s, &k, &b, &st, sink))
+            .spawn(move || run(opts, &s, &k, &b, &st, sink, preview))
             .map_err(|e| VideoError(format!("starting the share thread: {e}")))?;
         Ok(Sharer { stop, keyframe, kbps, stats, thread: Some(thread) })
     }
@@ -176,6 +186,7 @@ fn run(
     _: &AtomicU32,
     _: &ShareStats,
     mut sink: impl FnMut(ShareEvent) -> bool,
+    _: Option<impl FnMut(u32, u32, &[u8])>,
 ) {
     sink(ShareEvent::Failed("sharing a screen is not available on this system yet".into()));
 }
@@ -270,6 +281,7 @@ fn run(
     kbps: &AtomicU32,
     stats: &ShareStats,
     mut sink: impl FnMut(ShareEvent) -> bool,
+    mut preview: Option<impl FnMut(u32, u32, &[u8])>,
 ) {
     use std::time::{Duration, Instant};
 
@@ -314,6 +326,7 @@ fn run(
         let mut picture: Vec<u8> = Vec::new();
         let mut next = Instant::now();
         let mut last_sent = Instant::now();
+        let mut next_preview = last_sent;
         let resized = loop {
             if stop.load(Ordering::Relaxed) {
                 sink(ShareEvent::Ended);
@@ -350,6 +363,10 @@ fn run(
                 } else {
                     scale_bgra(cap.last(), sw as usize, sh as usize, &mut picture, w as usize, h as usize);
                 }
+            }
+            if let Some(preview) = preview.as_mut().filter(|_| !picture.is_empty() && began >= next_preview) {
+                preview(w, h, &picture);
+                next_preview = began + Duration::from_millis(125);
             }
             let want_key = keyframe.swap(false, Ordering::Relaxed);
             // A still screen sends one picture a second, so viewers see the share is alive.

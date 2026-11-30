@@ -1766,7 +1766,7 @@ mod tests {
 
     #[test]
     fn only_plain_https_addresses_are_opened() {
-        assert!(is_web_url(RELEASES_PAGE) && is_web_url(crate::giphy::DEVELOPERS_URL));
+        assert!(is_web_url(RELEASES_PAGE) && is_web_url(crate::giphy::API_BASE));
         assert!(is_web_url("https://example.com/?a=1&b=2"));
         for bad in [
             "http://example.com/",

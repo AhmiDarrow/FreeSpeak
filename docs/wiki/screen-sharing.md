@@ -36,12 +36,16 @@ FreeSpeak's own sound is always left out, so the voices you hear in FreeSpeak ar
 
 Sharing sound needs Windows 10 version 2004 or newer. On older Windows, the share starts without sound and says why. On Linux it needs a sound server (PulseAudio or PipeWire), which nearly every desktop has.
 
+## Previewing your own share
+
+While you are sharing, choose **Preview my share**. The preview shows the picture from your capture on this device. Choose **Hide my preview** to close it while the share continues.
+
 ## Watching a share
 
-When someone shares, their picture takes the larger part of the node, above the chat. The ring moves to the side and gets smaller.
+The shared screen has its own viewer above the chat. Drag the horizontal handle under the picture to resize it, or focus the handle and use **Up** and **Down**. FreeSpeak remembers the size. Use the arrows on the viewer toolbar to dock the sharing panel to either side.
 
 - With more than one share, click a name along the top to pick which one you see.
-- **Pop out** puts the share in a window of its own. **Back beside the ring** puts it back.
+- **Pop out** puts the share in a window of its own. **Full screen** opens that viewer full screen. **Back beside the ring** puts the share back in the hub.
 - **Stop watching** stops showing it on your device. **Watch** in the voice bar starts it again.
 - If the share has sound, press **Sound** to mute it on your device, and use the slider beside it to set how loud it is, up to twice as loud.
 - Deafening yourself also silences the share's sound.

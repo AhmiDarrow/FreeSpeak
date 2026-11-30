@@ -586,6 +586,12 @@ fn right_clicking_the_hosted_hub_can_create_a_text_node() {
     let (fs, mut app) = host_window(&tmp.0);
     let name = fs.with(|m| m.roster.hosted()[0].name.clone());
     let tile = app.find(Role::Button, &name).expect("hub tile");
+    assert!(app.find(Role::Button, "More").is_none());
+    tile.focus();
+    let keyboard_menu = remedy_ui::input::Modifiers { shift: true, ..Default::default() };
+    app.key(KeyEvent::press(Key::F(10)).with_modifiers(keyboard_menu));
+    assert!(app.find(Role::MenuItem, "Add a node").is_some());
+    app.key(KeyEvent::press(Key::Escape));
     let bounds = tile.bounds().expect("tile bounds");
     let at = remedy_ui::core::Point::new(bounds.min.x + bounds.width() / 2.0, bounds.min.y + bounds.height() / 2.0);
     let ui = app.ui().unwrap();
@@ -672,4 +678,316 @@ fn editing_a_background_hub_leaves_the_foreground_host_and_defaults_alone() {
     until(&mut app, "second hub's own draft", |_| fs.with(|m| {
         m.session_ref().is_some_and(|s| s.roster_id == Some(second) && s.draft == "Second hub draft")
     }));
+}
+
+
+#[test]
+fn home_sections_can_be_added_duplicated_and_shared_as_layouts() {
+    let tmp = Temp::new("section-layout");
+    let (fs, mut app) = host_window(&tmp.0);
+    let snapshot = || fs.with(|m| {
+        let Screen::Session(s) = &m.screen else { unreachable!() };
+        let Live::Host(host) = &s.live else { unreachable!() };
+        host.home().unwrap()
+    });
+    assert!(app.press(Role::Button, "Edit Home"));
+    let choose = |app: &mut TestApp, button, option| {
+        assert!(app.press(Role::Button, button), "{:?}", names(app));
+        assert!(app.press(Role::MenuItem, option), "{:?}", names(app));
+    };
+    choose(&mut app, "Add a layout", "Event lobby");
+    until(&mut app, "an event section", |_| snapshot().pages[0].sections.len() == 2);
+    let starter = snapshot();
+    assert_eq!(starter.pages[0].sections[1].title, "Event lobby");
+    assert!(starter.pages[0].sections[1].blocks.iter().any(|b| b.kind == "events"));
+
+    choose(&mut app, "Section layout", "Duplicate section");
+    until(&mut app, "a duplicate", |_| snapshot().pages[0].sections.len() == 3);
+    let duplicated = snapshot();
+    let sections = &duplicated.pages[0].sections;
+    assert_eq!(sections[0], starter.pages[0].sections[0]);
+    assert_ne!(sections[0].blocks[0].id, sections[1].blocks[0].id);
+    assert_eq!(sections[0].blocks[0].config, sections[1].blocks[0].config);
+    let duplicate_feed = sections[1].blocks.iter().find(|block| block.kind == "feed").unwrap().id;
+    fs.with(|m| {
+        let Live::Host(host) = &m.session_ref().unwrap().live else { unreachable!() };
+        assert_eq!(host.home_data(102).unwrap().items.len(), 1);
+        assert!(host.home_data(duplicate_feed).unwrap().items.is_empty());
+    });
+
+    let path = tmp.0.join("layout.fshome");
+    app.host().answer_dialog(vec![path.clone()]);
+    choose(&mut app, "Section layout", "Export section layout");
+    until(&mut app, "a saved layout", |_| path.is_file());
+    let file = std::fs::read_to_string(&path).unwrap();
+    for content in ["Welcome to the test hub", "https://example.com", "Patch 1.0"] {
+        assert!(!file.contains(content), "portable layout included source content");
+    }
+
+    app.host().answer_dialog(vec![path]);
+    choose(&mut app, "Add a layout", "Import section layout");
+    until(&mut app, "an imported layout", |_| snapshot().pages[0].sections.len() == 4);
+    let imported = snapshot();
+    assert_eq!(&imported.pages[0].sections[..3], sections);
+    let copied = &imported.pages[0].sections[3];
+    assert_eq!(copied.blocks.len(), sections[0].blocks.len());
+    for (original, portable) in sections[0].blocks.iter().zip(&copied.blocks) {
+        assert_ne!(original.id, portable.id);
+        assert_eq!(original.kind, portable.kind);
+        assert_eq!(original.place, portable.place);
+    }
+}
+
+
+#[test]
+fn node_notification_filters_leave_unreads_and_replies_in_catch_up() {
+    use freespeak_core::bots::RichMessage;
+    use freespeak_core::settings::{NodeAlertMode, NodeNotifications};
+    use freespeak_ui::model::ChatLine;
+
+    let (host_dir, peer_dir) = (Temp::new("notification-host"), Temp::new("notification-peer"));
+    let fs = host(&host_dir.0);
+    freespeak_core::client::join(peer_dir.0.clone(), &invite(&fs), Some("Other member".into())).unwrap();
+    let (peer, _) = freespeak_core::client::chat(peer_dir.0.clone()).unwrap();
+    let (hub, room) = fs.with(|m| {
+        let s = m.session_ref().unwrap();
+        (s.roster_id.unwrap(), s.current_text_room)
+    });
+    let mode = |mode, snooze_until| fs.act(|m| {
+        m.focused = false;
+        m.settings.sounds = false;
+        m.last_notify = Instant::now() - Duration::from_secs(10);
+        m.notices.clear();
+        m.settings.set_node_notifications(hub, room, NodeNotifications { mode, snooze_until });
+    });
+    let receive = |text| {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            fs.act(Model::poll_session);
+            if fs.with(|m| m.session_ref().unwrap().messages.iter().any(|e| matches!(&e.line, ChatLine::Text(t) if t.text == text))) {
+                break;
+            }
+            assert!(Instant::now() < until, "did not receive {text}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    mode(NodeAlertMode::Quiet, 0);
+    peer.send_chat_in("Quiet chatter", room).unwrap();
+    receive("Quiet chatter");
+    assert!(fs.with(|m| m.notices.is_empty()));
+    assert_eq!(fs.with(|m| m.session_ref().unwrap().unread.get(&room).copied()), Some(1));
+
+    mode(NodeAlertMode::Directed, 0);
+    peer.send_chat_in("Other chatter", room).unwrap();
+    receive("Other chatter");
+    assert!(fs.with(|m| m.notices.is_empty()));
+    let parent = RichMessage::new(room, "Question for the hub").unwrap();
+    fs.with(|m| {
+        let Live::Host(h) = &m.session_ref().unwrap().live else { unreachable!() };
+        h.send_rich(parent.clone()).unwrap();
+    });
+    receive("Question for the hub");
+    let reply = |text| {
+        let mut line = RichMessage::new(room, text).unwrap();
+        line.reply_to = Some(parent.id);
+        peer.send_rich(line).unwrap();
+        receive(text);
+    };
+    reply("An answer to your question");
+    assert_eq!(fs.with(|m| m.notices.len()), 1);
+
+    mode(NodeAlertMode::Directed, freespeak_core::frame::unix_millis() + 60_000);
+    reply("Another answer while snoozed");
+    assert!(fs.with(|m| m.notices.is_empty()));
+    fs.with(|m| {
+        let s = m.session_ref().unwrap();
+        assert_eq!(s.attention.get(&room).unwrap().replies, 2);
+        assert_eq!(s.unread.get(&room).copied(), Some(4));
+    });
+}
+
+
+#[test]
+fn personal_home_feed_can_be_reordered_and_tracks_online_activity() {
+    use freespeak_core::settings::{HomeFeedKind, Settings};
+    use remedy_ui::core::Point;
+    use remedy_ui::input::{Buttons, PointerEvent, PointerPhase};
+    let tmp = Temp::new("personal-feed");
+    let fs = host(&tmp.0);
+    let hub = fs.with(|m| m.session_ref().unwrap().roster_id.unwrap());
+    let friend = [7; 16];
+    fs.act(Model::leave_session);
+    let mut app = window(&fs);
+    until(&mut app, "personal Home", |a| a.find(Role::Button, "Customize Home").is_some());
+    fs.act(|m| {
+        m.online.insert(hub, true);
+        m.online.insert(friend, true);
+        m.roster.friends.push(freespeak_core::roster::FriendRecord {
+            id: friend, role: freespeak_core::roster::FriendRole::Accepter, name: "Feed friend".into(),
+            rel_path: String::new(), peer_fingerprint: "ab".repeat(32), peer_public_key: Vec::new(),
+            safety_number: String::new(), advertise: String::new(), unread: 2, last_activity: 0, blocked: false,
+        });
+    });
+    app.frames(2);
+    let shows_friend = |app: &TestApp, section| {
+        let nodes = app.reader_view();
+        let index = nodes.iter().position(|n| n.role == Role::Group && n.name.as_deref() == Some(section)).unwrap();
+        let depth = nodes[index].depth;
+        nodes[index + 1..].iter().take_while(|n| n.depth > depth)
+            .any(|n| n.name.as_deref().is_some_and(|name| name.contains("Feed friend")))
+    };
+    assert!(shows_friend(&app, "Online now"), "{:?}", names(&app));
+    fs.act(|m| { m.online.insert(friend, false); });
+    app.frames(3);
+    assert!(!shows_friend(&app, "Online now"));
+    assert!(app.find(Role::Group, "Hubs you host").is_some());
+    assert!(app.find(Role::Group, "Favorites").is_none());
+    assert!(app.press(Role::Button, "Customize Home"));
+    assert!(app.press(Role::Switch, "Favorites"), "{:?}", names(&app));
+    assert!(app.press(Role::Switch, "Unread conversations"));
+    app.frames(2);
+    assert!(shows_friend(&app, "Unread conversations"));
+    assert!(app.press(Role::Switch, "Hubs you've joined"));
+    assert!(app.press(Role::Button, "Move Friends up"));
+    app.frames(3);
+    assert!(app.find(Role::Group, "Favorites").is_some());
+    assert!(app.find(Role::Group, "Hubs you've joined").is_none());
+    let read = || Settings::load(&freespeak_core::paths::DataDir::new(tmp.0.clone()).settings()).unwrap().home_feed;
+    let persisted = read();
+    assert_eq!(persisted[0].kind, HomeFeedKind::Friends);
+    assert!(persisted.iter().find(|s| s.kind == HomeFeedKind::Favorites).unwrap().visible);
+    assert!(!persisted.iter().find(|s| s.kind == HomeFeedKind::Joined).unwrap().visible);
+    let grip = |name| {
+        let row = app.find(Role::Switch, name).unwrap().parent().unwrap().bounds().unwrap();
+        Point::new(row.min.x + 8.0, row.center().y)
+    };
+    let (from, to) = (grip("Friends"), grip("Online now"));
+    let ui = app.ui().unwrap();
+    ui.pointer(&PointerEvent::new(PointerPhase::Down, from).with_buttons(Buttons::PRIMARY));
+    ui.pointer(&PointerEvent::new(PointerPhase::Move, to).with_buttons(Buttons::PRIMARY));
+    assert!(ui.dragging().is_some());
+    ui.pointer(&PointerEvent::new(PointerPhase::Up, to));
+    app.frames(2);
+    assert_eq!(read()[0].kind, HomeFeedKind::Online);
+    assert!(app.press(Role::Button, "Restore default feed"));
+    assert_eq!(read(), HomeFeedKind::default_feed());
+}
+
+#[test]
+fn home_views_capture_recall_and_manage_independent_feeds() {
+    use freespeak_core::{paths::DataDir, settings::Settings};
+
+    let tmp = Temp::new("home-views");
+    let fs = model(&tmp.0);
+    let mut app = window(&fs);
+    let menu = |app: &mut TestApp, role, label| {
+        assert!(app.press(role, label), "{label}: {:?}", names(app));
+    };
+    let open = |app: &mut TestApp| menu(app, Role::Button, "Home views");
+    let save = |app: &mut TestApp, name| {
+        open(app);
+        menu(app, Role::MenuItem, "Save current view");
+        app.find(Role::TextInput, "Name").unwrap().focus();
+        app.type_text(name);
+        menu(app, Role::Button, "Save");
+    };
+    let manage = |app: &mut TestApp, name| {
+        open(app);
+        menu(app, Role::MenuItem, "Manage Home views");
+        menu(app, Role::MenuItem, name);
+    };
+
+    save(&mut app, "Browse hubs");
+    menu(&mut app, Role::Button, "Customize Home");
+    menu(&mut app, Role::Switch, "Unread conversations");
+    menu(&mut app, Role::Switch, "Hubs you host");
+    save(&mut app, "Catch up");
+    assert!(app.find(Role::Group, "Unread conversations").is_some());
+    assert!(app.find(Role::Group, "Hubs you host").is_none());
+
+    open(&mut app);
+    menu(&mut app, Role::MenuItemRadio, "Browse hubs");
+    assert!(app.find(Role::Group, "Hubs you host").is_some());
+    assert!(app.find(Role::Group, "Unread conversations").is_none());
+    manage(&mut app, "Catch up");
+    menu(&mut app, Role::MenuItem, "Rename");
+    app.find(Role::TextInput, "Name").unwrap().focus();
+    app.key(KeyEvent::press(Key::Character("a".into())).with_modifiers(Modifiers::CTRL));
+    app.type_text("Unread first");
+    menu(&mut app, Role::Button, "Save");
+
+    open(&mut app);
+    menu(&mut app, Role::MenuItemRadio, "Unread first");
+    menu(&mut app, Role::Switch, "Favorites");
+    manage(&mut app, "Unread first");
+    menu(&mut app, Role::MenuItem, "Update from current feed");
+    manage(&mut app, "Browse hubs");
+    menu(&mut app, Role::MenuItem, "Remove");
+    menu(&mut app, Role::Button, "Remove");
+
+    let settings = Settings::load(&DataDir::new(tmp.0.clone()).settings()).unwrap();
+    assert_eq!(settings.home_views.len(), 1);
+    assert_eq!(settings.home_views[0].name, "Unread first");
+    assert_eq!(settings.home_views[0].feed, settings.home_feed);
+    assert!(app.find(Role::Group, "Favorites").is_some());
+}
+
+#[test]
+fn personal_collections_share_roster_entries_without_changing_the_roster() {
+    use freespeak_core::{paths::DataDir, settings::Settings};
+
+    let tmp = Temp::new("home-collections");
+    let fs = host(&tmp.0);
+    let (hub, hub_name) = fs.with(|m| {
+        let hub = m.session_ref().unwrap().roster_id.unwrap();
+        (hub, m.roster.space(&hub).unwrap().name.clone())
+    });
+    fs.act(Model::leave_session);
+    let mut app = window(&fs);
+    let click = |app: &mut TestApp, role, label| {
+        assert!(app.press(role, label), "{label}: {:?}", names(app));
+    };
+    let add = |app: &mut TestApp, name| {
+        click(app, Role::Button, "New collection");
+        app.find(Role::TextInput, "Name").unwrap().focus();
+        app.type_text(name);
+        click(app, Role::Button, "Save");
+    };
+    let toggle = |app: &mut TestApp, name| {
+        click(app, Role::Button, "More");
+        click(app, Role::MenuItem, "Collections");
+        click(app, Role::MenuItemCheckBox, name);
+        app.key(KeyEvent::press(Key::Escape));
+    };
+    let includes_hub = |app: &TestApp, name| {
+        let nodes = app.reader_view();
+        let index = nodes.iter().position(|node| node.role == Role::Group && node.name.as_deref() == Some(name)).unwrap();
+        nodes[index + 1..].iter().take_while(|node| node.depth > nodes[index].depth)
+            .any(|node| node.name.as_deref().is_some_and(|name| name.contains(&hub_name)))
+    };
+    click(&mut app, Role::Button, "Customize Home");
+    add(&mut app, "Weekend");
+    add(&mut app, "Projects");
+    click(&mut app, Role::Button, "Customize Home");
+    toggle(&mut app, "Weekend");
+    toggle(&mut app, "Projects");
+    assert!(includes_hub(&app, "Weekend"));
+    assert!(includes_hub(&app, "Projects"));
+    toggle(&mut app, "Weekend");
+    assert!(!includes_hub(&app, "Weekend"));
+    assert!(includes_hub(&app, "Projects"));
+
+    click(&mut app, Role::Button, "Collection options for Projects");
+    click(&mut app, Role::MenuItem, "Move up");
+    let saved = Settings::load(&DataDir::new(tmp.0.clone()).settings()).unwrap();
+    assert_eq!(saved.home_collections[0].name, "Projects");
+    assert_eq!(saved.home_collections[0].places, [hub].into());
+    assert!(saved.home_collections[1].places.is_empty());
+
+    click(&mut app, Role::Button, "Collection options for Projects");
+    click(&mut app, Role::MenuItem, "Remove");
+    click(&mut app, Role::Button, "Remove");
+    assert!(app.find(Role::Group, "Projects").is_none());
+    assert!(fs.with(|m| m.roster.space(&hub).is_some()));
 }

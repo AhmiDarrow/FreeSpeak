@@ -61,7 +61,7 @@ pub const PARTS: &[Part] = &[
     Part { tab: SettingsTab::Appearance, title: "Theme", advanced: false, words: &[] },
     Part { tab: SettingsTab::Appearance, title: "Animated backgrounds", advanced: false, words: &[] },
     Part { tab: SettingsTab::Appearance, title: "Interface size", advanced: false, words: &["Stronger contrast", "Reduce motion (hold animations on the first frame)", "Lightweight graphics"] },
-    Part { tab: SettingsTab::Appearance, title: "Panel layout", advanced: false, words: &["Navigation rail on the right", "Node sidebar on the right", "Screen sharing panel on the left"] },
+    Part { tab: SettingsTab::Appearance, title: "Panel layout", advanced: false, words: &["Navigation rail on the right", "Node sidebar on the right", "Screen sharing panel on the left", "Workspaces", "Save current layout"] },
     Part { tab: SettingsTab::Appearance, title: "Skin", advanced: false, words: &[] },
     Part { tab: SettingsTab::Appearance, title: "Fonts", advanced: false, words: &[] },
     Part { tab: SettingsTab::Appearance, title: "The ring", advanced: false, words: &["Show the ring of people while I am in a voice node"] },

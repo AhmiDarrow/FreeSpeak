@@ -163,7 +163,7 @@ fn stage(ui: &Ui, fs: &Fs, win: &Window) -> El {
             room.set(s.height);
         }
     });
-    w::row(ui)
+    let row = w::row(ui)
         .grow(1.0)
         .fill_width()
         .align(Align::Stretch)
@@ -193,7 +193,8 @@ fn stage(ui: &Ui, fs: &Fs, win: &Window) -> El {
         })
         .child(rack(ui, fs, rooms, people))
         .child(main)
-        .semantics(Semantics::new(Role::Group).label(t("Mixing desk").to_owned()))
+        .semantics(Semantics::new(Role::Group).label(t("Mixing desk").to_owned()));
+    crate::views::Sidebar::Nodes.layout(fs, row)
 }
 
 // ----- The rack: rooms as rack units -----
@@ -222,7 +223,8 @@ fn rack(ui: &Ui, fs: &Fs, rooms: Memo<Vec<Room>>, people: Memo<Vec<Person>>) -> 
         .gap(unit)
         .padding(Insets::all(unit * 2.0))
         .child(common::settings_button(ui, fs))
-        .child(common::leave_button(ui, fs));
+        .child(common::leave_button(ui, fs))
+        .child(crate::views::Sidebar::Nodes.move_button(ui, fs));
     w::column(ui)
         .width(236.0)
         .layout(|l| {
@@ -375,7 +377,7 @@ fn rack_unit(ui: &Ui, fs: &Fs, rooms: Memo<Vec<Room>>, people: Memo<Vec<Person>>
         },
     );
     w::tooltip(&el, if voice { t("Switch to this node's desk") } else { t("Open this node's track") });
-    el
+    stage::node_context(fs, el, id)
 }
 
 // ----- The transport bar: FreeSpeak's trust strip in a lit frame -----

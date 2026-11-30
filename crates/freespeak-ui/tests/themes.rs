@@ -278,8 +278,82 @@ fn every_theme(size: &str) {
     app.key(KeyEvent::press(Key::Character("t".into())).with_modifiers(ctrl_shift));
     settle(&mut app, 4);
     assert_eq!(fs.with(freespeak_ui::themes::current).id, "traditional", "{size}: set aside for this hub");
+    personal_theme_lifecycle(&mut app, &fs);
     fs.act(|m| m.leave_session());
     settle(&mut app, 4);
+}
+
+fn personal_theme_lifecycle(app: &mut TestApp, fs: &Fs) {
+    use freespeak_core::settings::{HubTheme, Settings};
+
+    let first = session(fs, |s| s.roster_id).expect("first hub ID");
+    let name = fs.with(|m| m.roster.space(&first).unwrap().name.clone());
+    app.find(Role::Button, &name).expect("active hub tile").focus();
+    app.key(KeyEvent::press(Key::F(10)).with_modifiers(Modifiers { shift: true, ..Default::default() }));
+    settle(app, 2);
+    assert!(app.press(Role::MenuItem, "Theme for this hub"), "{:?}", names(app));
+    settle(app, 4);
+    let choose = |app: &mut TestApp, theme| {
+        assert!(app.press(Role::ComboBox, "Theme for this hub"), "{:?}", names(app));
+        settle(app, 2);
+        assert!(app.press(Role::Option, theme), "{:?}", names(app));
+        settle(app, 5);
+    };
+    choose(app, "Treehouse");
+    assert_eq!(fs.with(freespeak_ui::themes::current).id, "treehouse");
+    let file = fs.with(|m| freespeak_core::paths::DataDir::new(m.data_dir.clone()).settings());
+    let saved = Settings::load(&file).unwrap();
+    assert_eq!(saved.ui_theme, "traditional");
+    assert_eq!(saved.hub_themes.get(&first), Some(&HubTheme::Theme("treehouse".into())));
+
+    fs.overlay.set(Overlay::None);
+    fs.act(|m| {
+        m.leave_session();
+        m.start_host();
+    });
+    settle(app, 8);
+    let second = session(fs, |s| s.roster_id).expect("second hub ID");
+    assert_ne!(first, second);
+    let second_theme = fs.with(freespeak_ui::themes::current).id;
+    assert_ne!(second_theme, "treehouse");
+    freespeak_ui::stage::open_theme_picker(fs);
+    settle(app, 4);
+    choose(app, "Radio");
+    assert_eq!(fs.with(freespeak_ui::themes::current).id, "radio");
+    fs.overlay.set(Overlay::None);
+    fs.act(|m| {
+        m.leave_session();
+        m.open_space(first);
+    });
+    settle(app, 8);
+    assert_eq!(session(fs, |s| s.roster_id), Some(first));
+    assert_eq!(fs.with(freespeak_ui::themes::current).id, "treehouse");
+
+    fs.act(|m| {
+        let dir = m.session_ref().unwrap().session_dir.clone();
+        m.load_host_settings(dir).unwrap();
+        m.host_settings.theme_policy = ThemePolicy::Required;
+        m.persist_host();
+    });
+    freespeak_ui::stage::open_theme_picker(fs);
+    settle(app, 5);
+    assert_eq!(fs.with(freespeak_ui::themes::current).id, "studio");
+    assert!(app.find(Role::ComboBox, "Theme for this hub").is_none());
+
+    fs.act(|m| {
+        let dir = m.session_ref().unwrap().session_dir.clone();
+        m.load_host_settings(dir).unwrap();
+        m.host_settings.theme_policy = ThemePolicy::Optional;
+        m.persist_host();
+    });
+    settle(app, 5);
+    assert_eq!(fs.with(freespeak_ui::themes::current).id, "treehouse");
+    choose(app, "Follow the hub or my default");
+    assert_eq!(fs.with(freespeak_ui::themes::current).id, "studio");
+    let saved = Settings::load(&file).unwrap();
+    assert_eq!(saved.hub_themes.get(&first), Some(&HubTheme::Follow));
+    assert_eq!(saved.hub_themes.get(&second), Some(&HubTheme::Theme("radio".into())));
+    fs.overlay.set(Overlay::None);
 }
 
 #[test]

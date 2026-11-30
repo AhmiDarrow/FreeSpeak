@@ -296,16 +296,16 @@ fn cell(ui: &Ui, fs: &Fs, e: &Entry, open: Signal<bool>, lib_rev: Signal<u64>) -
 
 fn giphy_tab(ui: &Ui, fs: &Fs, panel: &Panel, open: Signal<bool>, tab: Signal<usize>, sample: bool) -> El {
     let unit = ui.theme().spacing.unit;
-    let (ready, key, rating) = fs.with(|m| (m.giphy_route(), m.giphy_key.clone(), m.settings.gif_search_rating.clone()));
+    let (ready, rating) = fs.with(|m| (m.giphy_route(), m.settings.gif_search_rating.clone()));
     let note = w::text(
         ui,
         t("Results come from GIPHY. Your search words and IP address go to GIPHY; the GIF you pick is downloaded here and sent encrypted, so the people you send it to never contact GIPHY."),
     )
     .variant("muted");
     let col = w::column(ui).fill_width().grow(1.0).gap(unit * 2.0).child(note);
-    let (route, key) = match (ready, key) {
-        (Ok(route), Some(key)) => (route, key),
-        (Err(why), _) if !sample => {
+    let route = match ready {
+        Ok(route) => route,
+        Err(why) if !sample => {
             let f = fs.clone();
             return col.child(w::text(ui, unavailable_text(why))).child(
                 w::button(ui, t("Open settings"), move || {
@@ -316,19 +316,18 @@ fn giphy_tab(ui: &Ui, fs: &Fs, panel: &Panel, open: Signal<bool>, tab: Signal<us
                 .variant("primary"),
             );
         }
-        (_, _) if !sample => return col,
-        _ => (Route { proxy: None }, String::new()),
+        Err(_) => Route { proxy: None },
     };
 
     // What a search or "More results" does: nothing at all in the sample.
     let start: Rc<dyn Fn(Query, u32)> = {
-        let (f, p, route, key, rating) = (fs.clone(), panel.clone(), route.clone(), key, rating);
+        let (f, p, route, rating) = (fs.clone(), panel.clone(), route.clone(), rating);
         Rc::new(move |q, offset| {
             if sample {
                 return;
             }
             let Some(app) = f.app() else { return };
-            p.search(&app, route.clone(), key.clone(), q, rating.clone(), offset);
+            p.search(&app, route.clone(), q, rating.clone(), offset);
         })
     };
 

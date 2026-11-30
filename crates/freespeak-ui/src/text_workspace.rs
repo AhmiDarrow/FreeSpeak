@@ -202,6 +202,24 @@ pub(crate) fn save(s: &mut SessionState, force: bool) -> Result<()> {
     Ok(())
 }
 
+/// Clear unread markers and leave the saved reading position intact.
+pub(crate) fn mark_node_read(s: &mut SessionState, id: u32) -> bool {
+    let unread = s.unread.remove(&id).is_some();
+    let marker = s.unread_first.remove(&id).is_some();
+    let attention = s.attention.remove(&id).is_some();
+    unread || marker || attention
+}
+
+/// Mark one visible node as read without changing the open node or reading position.
+pub(crate) fn mark_visible_node_read(fs: &crate::fs::Fs, hub: Option<[u8; 16]>, room: u32) {
+    fs.act_on(0, |m| {
+        let crate::model::Screen::Session(s) = &mut m.screen else { return };
+        if s.roster_id == hub && visible(s, room) && mark_node_read(s, room) {
+            m.dirty |= crate::model::dirty::ROOMS | crate::model::dirty::HOME;
+        }
+    });
+}
+
 /// A visible reader moved to a message, or reached the newest messages.
 pub(crate) fn read_position(fs: &crate::fs::Fs, room: u32, anchor: Option<String>) {
     fs.act_on(0, |m| {
@@ -217,9 +235,7 @@ pub(crate) fn read_position(fs: &crate::fs::Fs, room: u32, anchor: Option<String
             }
             None => {
                 s.compose.workspace.anchors.remove(&room);
-                s.unread_first.remove(&room);
-                s.attention.remove(&room);
-                if s.unread.remove(&room).is_some() {
+                if mark_node_read(s, room) {
                     m.dirty |= crate::model::dirty::ROOMS | crate::model::dirty::HOME;
                 }
             }
@@ -289,9 +305,7 @@ pub(crate) fn run(fs: &crate::fs::Fs, action: TextAction) -> bool {
             TextAction::MarkRead => {
                 let visible: Vec<_> = nodes(s).map(|node| node.id).collect();
                 for id in visible {
-                    s.unread.remove(&id);
-                    s.unread_first.remove(&id);
-                    s.attention.remove(&id);
+                    mark_node_read(s, id);
                 }
             }
             TextAction::CopyName => {

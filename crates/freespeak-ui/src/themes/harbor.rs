@@ -5,7 +5,7 @@
 //!   over them, and the room's name and clock over the boat. It rocks on the swell.
 //! - The lighthouse's beam swings to whoever is talking (and sweeps the sea while nobody
 //!   is); held still under reduced motion.
-//! - The left side, under the lighthouse (the space), lists the voice rooms as boats (the
+//! - The sidebar, under the lighthouse (the space), lists the voice rooms as boats (the
 //!   AFK room is the rowboat; pressing one boards it), the text rooms, and the people not
 //!   in voice, who wait on the dock. In the AFK room you sit in the rowboat on the water.
 //! - Messages are notes pinned to the notice board on the right, with their reactions.
@@ -80,14 +80,14 @@ fn stage(ui: &Ui, fs: &Fs, win: &Window) -> El {
     let build: Rc<dyn Fn(&Ui, &Fs, bool) -> (El, Option<El>, El)> = Rc::new(|ui, fs, wide| {
         let now = stage::now(fs);
         let art = kit::rebuilt(ui, fs, harbour_scene);
-        let left = kit::panel(ui, DECO, shore(ui, fs, wide));
+        let nodes = kit::node_sidebar(ui, fs, DECO, shore(ui, fs, wide), wide);
         let board = kit::panel(ui, DECO, kit::notes(ui, fs, DECO, now, false));
-        (art, Some(left), board)
+        (art, Some(nodes), board)
     });
     kit::shell(ui, fs, win, kit::Shell { deco: DECO, bg: 0x0a1424, build })
 }
 
-/// The left side: the lighthouse header, the voice rooms as boats, the text rooms and the
+/// The sidebar: the lighthouse header, the voice rooms as boats, the text rooms and the
 /// people on the dock.
 fn shore(ui: &Ui, fs: &Fs, wide: bool) -> El {
     let unit = ui.theme().spacing.unit;
@@ -112,7 +112,7 @@ fn shore(ui: &Ui, fs: &Fs, wide: bool) -> El {
         untrack(|| {
             b2.clear();
             for (i, r) in rs.iter().filter(|r| r.voice).enumerate() {
-                let (f, id, afk) = (f.clone(), r.id, kit::is_afk(r));
+                let (action, id, afk) = (f.clone(), r.id, kit::is_afk(r));
                 let icon = if afk { kit::slot(ID, "rowboat", "", rowboat) } else { kit::slot(ID, "boat_small", &format!("{}", i % 3), || boat(false, i as u64)) };
                 let (iw, ih) = (32.0, 32.0 * icon.height as f32 / icon.width.max(1) as f32);
                 let mut row = w::row(&u)
@@ -125,11 +125,11 @@ fn shore(ui: &Ui, fs: &Fs, wide: bool) -> El {
                     row = row.child(w::text(&u, r.people.len().to_string()).variant("small"));
                 }
                 let words = if afk { tf!("{} (rowboat)", kit::room_words(r)) } else { tf!("{} (board)", kit::room_words(r)) };
-                let b = u.el("button").variant("quiet").fill_width().child(row).on_click(move || stage::join_voice(&f, id)).semantics(
+                let b = u.el("button").variant("quiet").fill_width().child(row).on_click(move || stage::join_voice(&action, id)).semantics(
                     remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Button).label(words).action(remedy_ui::a11y::Action::Click).checked(r.here),
                 );
                 b.state(States::CHECKED, r.here);
-                let _ = b2.clone().child(b);
+                let _ = b2.clone().child(stage::node_context(&f, b.focusable(true), id));
             }
         });
     });
@@ -140,17 +140,17 @@ fn shore(ui: &Ui, fs: &Fs, wide: bool) -> El {
         untrack(|| {
             l2.clear();
             for r in rs.iter().filter(|r| !r.voice) {
-                let (f, id) = (f.clone(), r.id);
+                let (action, id) = (f.clone(), r.id);
                 let mut row = w::row(&u).gap(unit * 2.0).align(Align::Center).fill_width();
                 row = row.child(w::text(&u, if r.private { tf!("{} (private)", r.name) } else { r.name.clone() }).truncate().grow(1.0));
                 if r.unread > 0 {
                     row = row.child(w::badge(&u, r.unread.to_string()));
                 }
-                let b = u.el("button").variant("quiet").fill_width().child(row).on_click(move || stage::open_text(&f, id)).semantics(
+                let b = u.el("button").variant("quiet").fill_width().child(row).on_click(move || stage::open_text(&action, id)).semantics(
                     remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Button).label(kit::room_words(r)).action(remedy_ui::a11y::Action::Click).checked(r.here),
                 );
                 b.state(States::CHECKED, r.here);
-                let _ = l2.clone().child(b);
+                let _ = l2.clone().child(stage::node_context(&f, b.focusable(true), id));
             }
         });
     });

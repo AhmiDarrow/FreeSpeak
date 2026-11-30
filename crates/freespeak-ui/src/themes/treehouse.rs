@@ -8,10 +8,10 @@
 //! - Text rooms are lanterns hanging from the branches: lit and flagged with "!" while they
 //!   hold unread messages, dim when read. Rooms past the lantern hooks go in the mailbox at
 //!   the foot of the tree (its flag up while any is unread).
-//! - Every room is listed down the left side: voice rooms with a little tree and the faces
+//! - Every room is listed in the sidebar: voice rooms with a little tree and the faces
 //!   inside, text rooms with a lantern. Pressing one climbs in or opens it.
 //! - The name of whoever is talking is carved into the trunk while they talk.
-//! - Messages are wooden signs nailed down the right side, newest on top, each with its
+//! - Messages are wooden signs nailed beside the tree, newest on top, each with its
 //!   reactions; the message box sits under them.
 //! - Plank buttons for Mic, Deafen, the talk mode, Share and Volumes; the trust strip is at
 //!   the top.
@@ -87,7 +87,7 @@ fn stage(ui: &Ui, fs: &Fs, win: &Window) -> El {
         let art = kit::rebuilt(ui, fs, tree_scene);
         // On a phone the list keeps a fixed slice under the tree rather than being squeezed
         // out by the messages.
-        let side = kit::panel(ui, DECO, rooms_panel(ui, fs, wide));
+        let side = kit::node_sidebar(ui, fs, DECO, rooms_panel(ui, fs, wide), wide);
         let side = if wide { side } else { side.height(150.0).layout(|l| l.shrink = 0.0) };
         (art, Some(side), kit::panel(ui, DECO, kit::notes(ui, fs, DECO, now, true)))
     });
@@ -175,7 +175,7 @@ fn tree_scene(ui: &Ui, fs: &Fs, rooms_now: &[Room]) -> (El, Rc<std::cell::Cell<b
             let sky = kit::slot(ID, "sky", &format!("{}x{}", tr.w, tr.h), || sky(&tr));
             kit::put(cx, &sky, -MARGIN, -MARGIN, 1.0);
             kit::stars(cx, Rect::new(-MARGIN, -MARGIN, tr.w + MARGIN, tr.h * 0.6), 41, 140, ph);
-            let img = kit::slot(ID, "tree", &format!("{}x{}x{}", tr.w, tr.h, tr.houses.len()), || great_tree(&tr));
+            let img = kit::slot(ID, "tree", &format!("{}x{}x{}x{}", tr.w, tr.h, tr.houses.len(), !tr.mail.is_empty()), || great_tree(&tr));
             kit::put(cx, &img, -MARGIN, -MARGIN, 1.0);
         }
     };
@@ -200,7 +200,7 @@ fn tree_scene(ui: &Ui, fs: &Fs, rooms_now: &[Room]) -> (El, Rc<std::cell::Cell<b
         let plate = kit::plate(ui, move || room.get().map(|r| r.name).unwrap_or_default(), 0x24160c, 0xf7eedb).truncate().layout(|l| l.max_width = remedy_ui::layout::Length::Px(HOUSE.0 + 8.0));
         let f = fs.clone();
         let spot = kit::hotspot(ui, move || room.get().map(|r| tf!("{} (climb in)", kit::room_words(&r))).unwrap_or_default(), plate, hover_of(id), move || stage::join_voice(&f, id));
-        sc = sc.place_at(Anchor::rect(p.x - 4.0, p.y - 26.0, HOUSE.0 + 8.0, HOUSE.1 + 26.0), spot);
+        sc = sc.place_at(Anchor::rect(p.x - 4.0, p.y - 26.0, HOUSE.0 + 8.0, HOUSE.1 + 26.0), stage::node_context(fs, spot, id));
         for i in 0..FACES {
             let words = move || {
                 let rs = rooms.get();
@@ -419,10 +419,12 @@ fn great_tree(tr: &Tree) -> Canvas {
         c.hline(lx + 2, y, 6, 0xa07040);
         c.hline(lx + 2, y + 1, 6, 0x5a3a20);
     }
-    // Mailbox on its post.
-    let (mx, my) = (m + tr.mailbox.x as i32, m + tr.mailbox.y as i32);
-    c.rect(mx - 1, my, 3, (gy - my).max(4), BARK[2]);
-    c.blit(&mailbox(), mx - 9, my - 12);
+    if !tr.mail.is_empty() {
+        let (mx, my) = (m + tr.mailbox.x as i32, m + tr.mailbox.y as i32);
+        // The post meets the underside of the sprite and continues into the turf.
+        c.rect(mx - 1, my - 5, 3, (gy - my + 8).max(4), BARK[2]);
+        c.blit(&mailbox(), mx - 8, my - 12);
+    }
     // Canopy: overlapping leaf masses lit from the upper left, past the top.
     canopy(&mut c, m, 21);
     c
@@ -745,6 +747,21 @@ mod tests {
     }
 
     #[test]
+    fn the_overflow_mailbox_only_appears_when_needed_and_sits_on_its_post() {
+        let small = tree(&[room(1, true), room(2, false)]);
+        let full = tree(&(0..8).map(|id| room(id, id == 0)).collect::<Vec<_>>());
+        assert!(!full.mail.is_empty());
+        let (x, y) = (MARGIN as i32 + full.mailbox.x as i32, MARGIN as i32 + full.mailbox.y as i32);
+        assert_eq!(small.mailbox, full.mailbox);
+        let art = great_tree(&small);
+        assert_eq!(art.get(x, y - 5), None);
+        assert_eq!(art.get(x, y - 4), None);
+        let art = great_tree(&full);
+        assert_eq!(art.get(x, y - 5), Some(0x1a1410));
+        assert_eq!(art.get(x, y - 4), Some(BARK[2]));
+    }
+
+    #[test]
     fn the_ladder_reaches_the_lowest_house_and_no_name_covers_it() {
         for voice in [0, 1, 2, 5, 10] {
             let rooms: Vec<Room> = (0..voice).map(|i| room(i, true)).collect();
@@ -815,7 +832,7 @@ fn rooms_panel(ui: &Ui, fs: &Fs, wide: bool) -> El {
         });
     });
     let _ = wide;
-    w::scroll(ui).fill_width().grow(1.0).layout(|l| l.min_height = remedy_ui::layout::Length::Px(0.0)).child(list)
+    w::scroll(ui).fill_width().grow(1.0).layout(|l| l.min_height = remedy_ui::layout::Length::Px(0.0)).child(stage::node_list_keys(list))
 }
 
 /// One room in the list: its picture, its name (and unread count) and the faces in it.
@@ -862,7 +879,8 @@ fn room_row(ui: &Ui, fs: &Fs, l: &Listed) -> El {
     let row = if here { row.style(remedy_ui::style::Style::new().background(col(0x24160c).with_alpha(0.75)).radius(6.0)) } else { row };
     let f = fs.clone();
     let label = if voice { tf!("{} (climb in)", kit::room_words(r)) } else { kit::room_words(r) };
-    kit::hotspot(ui, label, row, Signal::new(false), move || if voice { stage::join_voice(&f, id) } else { stage::open_text(&f, id) }).fill_width().align(remedy_ui::layout::Align::Stretch)
+    let target = kit::hotspot(ui, label, row, Signal::new(false), move || if voice { stage::join_voice(&f, id) } else { stage::open_text(&f, id) }).fill_width().align(remedy_ui::layout::Align::Stretch);
+    stage::node_context(fs, target, id)
 }
 
 /// A little tree: the voice rooms' picture in the list.

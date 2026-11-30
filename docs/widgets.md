@@ -25,6 +25,23 @@ scripted widgets as well as permission to edit Home.
 | Roleplay | Session schedule, character and party cards, quests, scene boards, and initiative order |
 | Utility | Quick links, release notes, service updates, and a featured resource |
 
+## Reuse a section
+
+While editing Home, open **Add a layout** to add a **Community welcome**,
+**Event lobby**, or **Project workspace** to the current page. Edit and move
+the widgets as you would in any other section.
+
+Open **Section layout → Duplicate section** to copy a section on the same
+page with its widget settings and role visibility. Posts, votes, and RSVPs
+start fresh in the duplicate.
+
+Use **Section layout → Export section layout** to save a `.fshome` file.
+In another Home, use **Add a layout → Import section layout** to append it
+to the current page. The file keeps the section title, grid, built-in widget
+types, desktop and phone positions, and basic display options. Configure
+text, links, images, and role visibility again in the destination. Widget
+scripts, built-widget outlines, and live activity stay in the source hub.
+
 ## Automatic values and links
 
 Hub presence uses the member and online counts supplied by FreeSpeak. Stream

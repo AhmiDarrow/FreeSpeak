@@ -1,10 +1,4 @@
-//! Opt-in GIF search through GIPHY, with the user's own API key.
-//!
-//! FreeSpeak runs no service and ships no secret, so there is no built-in
-//! key: a user who wants online search creates a free key at
-//! developers.giphy.com and pastes it in Settings. The key is sealed on this
-//! device with the local identity, like the update token
-//! ([`save_key`], [`load_key`]).
+//! Opt-in GIF search through GIPHY using the FreeSpeak client API key.
 //!
 //! Nothing here runs unless the user turned search on, chose a route, and
 //! the space's host allows it ([`route`]). The search request is the only
@@ -16,19 +10,13 @@
 //! library import is checked, and sends the bytes end-to-end encrypted like
 //! any other GIF. Receivers never contact GIPHY, and no GIPHY link is sent.
 
-use std::fs;
-use std::path::Path;
-
 use crate::error::{Error, Result};
 use crate::gifs::{GifSearchConfig, GifSearchVia, MAX_IMPORT_BYTES};
-use crate::identity::DeviceIdentity;
-use crate::paths::DataDir;
 use crate::update::{https_get_private, PrivateGetError};
-use crate::vault;
 
 pub const API_BASE: &str = "https://api.giphy.com/v1/gifs";
-/// Where a user creates their own free API key.
-pub const DEVELOPERS_URL: &str = "https://developers.giphy.com/dashboard/";
+// Application key used in client-side GIPHY requests.
+const CLIENT_API_KEY: &str = "Bb2EccBHDRfjQUxh3cdOhGYQigycJj9q";
 /// GIPHY's content ratings, mildest first.
 pub const RATINGS: [&str; 4] = ["g", "pg", "pg-13", "r"];
 pub const DEFAULT_RATING: &str = "pg-13";
@@ -71,8 +59,6 @@ pub enum Unavailable {
     CustomProvider,
     /// The proxy route is chosen but no proxy is set.
     NoProxy,
-    /// No GIPHY API key is saved on this device.
-    NoKey,
 }
 
 /// How a request leaves this device.
@@ -94,7 +80,6 @@ pub fn route(
     cfg: &GifSearchConfig,
     http_proxy: Option<&str>,
     host_allows: bool,
-    has_key: bool,
 ) -> std::result::Result<Route, Unavailable> {
     if !cfg.enabled {
         return Err(Unavailable::Off);
@@ -122,9 +107,6 @@ pub fn route(
             }
         }
     };
-    if !has_key {
-        return Err(Unavailable::NoKey);
-    }
     Ok(Route { proxy })
 }
 
@@ -320,7 +302,7 @@ fn parse_item(item: &json::Value) -> Option<GiphyGif> {
 
 fn net_error(e: PrivateGetError) -> Error {
     match e.http_status {
-        Some(401) | Some(403) => Error::protocol("GIPHY refused the API key. Check the key in Settings."),
+        Some(401) | Some(403) => Error::protocol("GIPHY refused the request"),
         Some(429) => Error::protocol("GIPHY's rate limit for this key was reached. Try again later."),
         _ if e.too_large => Error::protocol("the download from GIPHY was too large"),
         _ if e.timed_out => Error::Timeout,
@@ -329,8 +311,8 @@ fn net_error(e: PrivateGetError) -> Error {
 }
 
 /// Ask GIPHY for one page of trending or search results.
-pub fn fetch_page(route: &Route, key: &str, query: &Query, rating: &str, offset: u32) -> Result<Page> {
-    let url = page_url(key, query, rating, offset)?;
+pub fn fetch_page(route: &Route, query: &Query, rating: &str, offset: u32) -> Result<Page> {
+    let url = page_url(CLIENT_API_KEY, query, rating, offset)?;
     let body = https_get_private(&url, route.proxy.as_deref(), MAX_RESPONSE_BYTES, API_TIMEOUT_SECS)
         .map_err(net_error)?;
     let text = String::from_utf8(body).map_err(|_| Error::protocol("GIPHY sent a response FreeSpeak cannot read"))?;
@@ -374,48 +356,6 @@ fn fetch_for_send_with(
         }
     }
     Err(last)
-}
-
-/// The user's GIPHY key, if one is saved on this device.
-pub fn load_key(data_dir: &Path) -> Result<Option<String>> {
-    let dir = DataDir::new(data_dir.to_path_buf());
-    let path = dir.giphy_key();
-    if !path.exists() || !dir.identity().exists() {
-        return Ok(None);
-    }
-    let ident = fs::read(dir.identity())?;
-    let key = vault::key_from_identity_file(&ident)?;
-    let plain = vault::open(&key, vault::PURPOSE_GIPHY_KEY, &fs::read(&path)?)?;
-    let text = String::from_utf8(plain).map_err(|_| Error::storage("the saved GIPHY key is damaged"))?;
-    let text = text.trim();
-    Ok(valid_key(text).then(|| text.to_string()))
-}
-
-/// Seal the key with the local identity and save it. Never in settings.txt.
-pub fn save_key(data_dir: &Path, api_key: &str) -> Result<()> {
-    let api_key = api_key.trim();
-    if !valid_key(api_key) {
-        return Err(Error::protocol("the GIPHY API key is not valid"));
-    }
-    let dir = DataDir::new(data_dir.to_path_buf());
-    dir.ensure().map_err(|e| Error::storage(format!("data dir: {e}")))?;
-    if !dir.identity().exists() {
-        // The vault key comes from a local identity; mint one if the user
-        // has not hosted or joined yet, as the update token does.
-        DeviceIdentity::generate(false, "Local".to_string())?.save(&dir.identity())?;
-    }
-    let ident = fs::read(dir.identity())?;
-    let key = vault::key_from_identity_file(&ident)?;
-    let blob = vault::seal(&key, vault::PURPOSE_GIPHY_KEY, api_key.as_bytes())?;
-    crate::storage::atomic_write(&dir.giphy_key(), &blob).map_err(|e| Error::storage(format!("GIPHY key: {e}")))
-}
-
-pub fn clear_key(data_dir: &Path) -> Result<()> {
-    let path = DataDir::new(data_dir.to_path_buf()).giphy_key();
-    if path.exists() {
-        fs::remove_file(&path).map_err(|e| Error::storage(format!("GIPHY key: {e}")))?;
-    }
-    Ok(())
 }
 
 /// A small JSON reader: enough for GIPHY's responses, with a depth limit
@@ -772,33 +712,32 @@ mod tests {
 
     #[test]
     fn search_is_off_by_default_and_follows_policy() {
-        // Default settings: nothing may run, even with a key and host consent.
+        // Default settings: nothing may run, even with host consent.
         let s = crate::settings::Settings::default();
         assert!(!s.gif_search_enabled);
         assert_eq!(s.gif_search_rating, DEFAULT_RATING);
-        assert_eq!(route(&GifSearchConfig::default(), None, true, true), Err(Unavailable::Off));
+        assert_eq!(route(&GifSearchConfig::default(), None, true), Err(Unavailable::Off));
         // The host's policy wins over the user's choice.
-        assert_eq!(route(&cfg(true, GifSearchVia::Direct), None, false, true), Err(Unavailable::HostForbids));
-        assert_eq!(route(&cfg(true, GifSearchVia::Off), None, true, true), Err(Unavailable::NoRoute));
-        assert_eq!(route(&cfg(true, GifSearchVia::Host), None, true, true), Err(Unavailable::HostRoute));
-        assert_eq!(route(&cfg(true, GifSearchVia::Direct), None, true, false), Err(Unavailable::NoKey));
-        assert_eq!(route(&cfg(true, GifSearchVia::Direct), Some("http://p:1"), true, true), Ok(Route { proxy: None }));
+        assert_eq!(route(&cfg(true, GifSearchVia::Direct), None, false), Err(Unavailable::HostForbids));
+        assert_eq!(route(&cfg(true, GifSearchVia::Off), None, true), Err(Unavailable::NoRoute));
+        assert_eq!(route(&cfg(true, GifSearchVia::Host), None, true), Err(Unavailable::HostRoute));
+        assert_eq!(route(&cfg(true, GifSearchVia::Direct), Some("http://p:1"), true), Ok(Route { proxy: None }));
         // The proxy route uses the GIF proxy, else the general proxy, else refuses.
-        assert_eq!(route(&cfg(true, GifSearchVia::Proxy), None, true, true), Err(Unavailable::NoProxy));
+        assert_eq!(route(&cfg(true, GifSearchVia::Proxy), None, true), Err(Unavailable::NoProxy));
         assert_eq!(
-            route(&cfg(true, GifSearchVia::Proxy), Some(" socks5h://127.0.0.1:9050 "), true, true),
+            route(&cfg(true, GifSearchVia::Proxy), Some(" socks5h://127.0.0.1:9050 "), true),
             Ok(Route { proxy: Some("socks5h://127.0.0.1:9050".into()) })
         );
         let mut c = cfg(true, GifSearchVia::Proxy);
         c.proxy = Some("http://gif-proxy:3128".into());
-        assert_eq!(route(&c, Some("http://other:1"), true, true), Ok(Route { proxy: Some("http://gif-proxy:3128".into()) }));
+        assert_eq!(route(&c, Some("http://other:1"), true), Ok(Route { proxy: Some("http://gif-proxy:3128".into()) }));
         // A custom search URL is not a provider FreeSpeak can read.
         let mut c = cfg(true, GifSearchVia::Direct);
         c.provider = "https://example.invalid/gif?q={q}".into();
-        assert_eq!(route(&c, None, true, true), Err(Unavailable::CustomProvider));
+        assert_eq!(route(&c, None, true), Err(Unavailable::CustomProvider));
         // The old default provider name means GIPHY.
         c.provider = "off".into();
-        assert!(route(&c, None, true, true).is_ok());
+        assert!(route(&c, None, true).is_ok());
     }
 
     #[test]
@@ -851,39 +790,20 @@ mod tests {
         // Every rendition too large: refused with the cap in the message.
         let e = fetch_for_send_with(&gif, |_| Err(too_large.clone())).unwrap_err();
         assert!(e.to_string().contains("8 MiB"));
-        // A refused key is named as such.
+        // An access failure gives a readable error.
         let denied = PrivateGetError { http_status: Some(403), too_large: false, timed_out: false, detail: String::new() };
         let e = fetch_for_send_with(&gif, |_| Err(denied.clone())).unwrap_err();
-        assert!(e.to_string().contains("API key"));
+        assert!(e.to_string().contains("GIPHY refused the request"));
     }
 
+    /// Opt-in smoke test against the actual API and media endpoints.
     #[test]
-    fn the_key_is_sealed_on_disk() {
-        let root = std::env::temp_dir().join(format!("fs-giphy-key-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        assert_eq!(load_key(&root).unwrap(), None);
-        assert!(save_key(&root, "bad key!").is_err());
-        save_key(&root, &format!(" {KEY} ")).unwrap();
-        assert_eq!(load_key(&root).unwrap().as_deref(), Some(KEY));
-        let raw = fs::read(DataDir::new(root.clone()).giphy_key()).unwrap();
-        assert!(!raw.windows(KEY.len()).any(|w| w == KEY.as_bytes()), "the key is stored in the clear");
-        // Nothing about the key lands in settings.txt.
-        let settings = crate::settings::Settings::default().to_text();
-        assert!(!settings.contains(KEY));
-        clear_key(&root).unwrap();
-        assert_eq!(load_key(&root).unwrap(), None);
-        let _ = fs::remove_dir_all(root);
-    }
-
-    /// A real request, only when a key is in the environment. It never
-    /// prints the key.
-    #[test]
-    fn live_trending_when_a_key_is_present() {
-        let Ok(key) = std::env::var("FREESPEAK_GIPHY_KEY") else {
+    fn live_trending_when_enabled() {
+        if std::env::var_os("FREESPEAK_GIPHY_LIVE_TEST").is_none() {
             return;
-        };
+        }
         let route = Route { proxy: None };
-        let page = fetch_page(&route, key.trim(), &Query::Trending, "g", 0).expect("trending");
+        let page = fetch_page(&route, &Query::Trending, "g", 0).expect("trending");
         assert!(!page.gifs.is_empty());
         let thumb = fetch_thumb(&route, &page.gifs[0].thumb_url).expect("thumbnail");
         assert!(crate::transfer::is_gif(&thumb));

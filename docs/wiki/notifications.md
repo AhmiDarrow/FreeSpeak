@@ -27,6 +27,17 @@ Settings → Chat → **Notify on a new message** is on by default.
 
 While FreeSpeak is in the background or hidden in the tray, a new message shows a desktop notification. By default it says who wrote and in which node, not what they wrote, because notifications can show on a locked screen and are kept by the system. To see the message itself, turn on **Show the message in the notification** under it. If many messages arrive at once you get one notification, not one for each.
 
+## Choose alerts for a text node
+
+Right-click a text node, or focus it and press **Shift+F10**, then open **Notifications**.
+
+- **Follow notification settings** uses the app-wide settings.
+- **Mentions and replies only** limits alerts to messages that mention you or reply to one of your messages.
+- **Quiet** silences desktop notices and message sounds from that node.
+- **Snooze for 1 hour** temporarily silences those alerts, then restores your previous mode. **Resume notifications** ends the snooze early.
+
+These choices are saved on this device for each hub and text node. The app-wide sound and desktop notification switches still apply. Quiet and snoozed nodes keep their unread counts, mentions, and replies in Catch up.
+
 ## Unread marks
 
 - A text node with new messages shows a count next to its name.

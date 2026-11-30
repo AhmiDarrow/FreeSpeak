@@ -34,6 +34,106 @@ fn a_tree_of_houses_and_lanterns() {
 }
 
 #[test]
+fn node_menus_rename_over_mouse_and_keyboard() {
+    use remedy_ui::{
+        a11y::Role,
+        core::Point,
+        input::{Buttons, Key, KeyEvent, Modifiers, PointerEvent, PointerPhase},
+    };
+    let mut w = world("treehouse", "1280x800");
+    let ids = rooms(&mut w, &[("Planning", false)]);
+    let text = ids[2];
+    let open = session(&w.fs, |s| s.current_text_room);
+    freespeak_ui::stage::open_text(&w.fs, open);
+    settle(&mut w.app, 5);
+    let row = w.app.find(Role::Button, "Planning, text node").expect("text node row");
+    let b = row.bounds().unwrap();
+    let at = Point::new((b.min.x + b.max.x) / 2.0, (b.min.y + b.max.y) / 2.0);
+    let ui = w.app.ui().unwrap();
+    ui.pointer(&PointerEvent::new(PointerPhase::Down, at).with_buttons(Buttons::SECONDARY));
+    w.app.frames(2);
+    ui.pointer(&PointerEvent::new(PointerPhase::Up, at));
+    w.app.frames(2);
+    assert!(w.app.find(Role::MenuItem, "Rename node").is_some(), "{:?}", names(&w.app));
+    shot(&mut w, "treehouse-node-menu");
+    assert!(w.app.press(Role::MenuItem, "Rename node"));
+    w.app.frames(2);
+    assert!(w.app.find(Role::TextInput, "Node name").is_some());
+    w.app.type_text("Project notes");
+    w.app.key(KeyEvent::press(Key::Enter));
+    assert!(until(&mut w, 20, |m| m.session_ref().unwrap().rooms.room(text).unwrap().name == "Project notes"));
+    assert_eq!(session(&w.fs, |s| s.current_text_room), open);
+    let arrow = w.app.find(Role::Button, "Move node sidebar left").expect("right sidebar arrow");
+    assert!(arrow.bounds().unwrap().min.x > 900.0);
+    assert!(w.app.press(Role::Button, "Move node sidebar left"));
+    w.app.frames(2);
+    let arrow = w.app.find(Role::Button, "Move node sidebar right").expect("left sidebar arrow");
+    assert!(arrow.bounds().unwrap().max.x < 350.0);
+    assert!(w.app.press(Role::Button, "Move node sidebar right"));
+    w.app.frames(2);
+
+    let voice = ids[0];
+    let row = w.app.find(Role::Button, "General, voice node, empty (climb in)").expect("voice node row");
+    row.focus();
+    w.app.key(KeyEvent::press(Key::F(10)).with_modifiers(Modifiers { shift: true, ..Default::default() }));
+    assert!(w.app.find(Role::MenuItem, "Copy node name").is_some());
+    w.app.key(KeyEvent::press(Key::Escape));
+    w.app.key(KeyEvent::press(Key::F(2)));
+    w.app.frames(2);
+    assert!(w.app.find(Role::TextInput, "Node name").is_some());
+    w.app.type_text("Hangout");
+    assert!(w.app.press(Role::Button, "Save"));
+    assert!(until(&mut w, 20, |m| m.session_ref().unwrap().rooms.room(voice).unwrap().name == "Hangout"));
+    assert_eq!(session(&w.fs, |s| s.rooms.voice_room_of(s.own_leaf)), None);
+
+    // A member without edit rights still gets the local unread and copy actions.
+    w.fs.act(|m| {
+        let Screen::Session(s) = &mut m.screen else { unreachable!() };
+        s.is_host = false;
+        s.role_state = Default::default();
+        if let Some(policy) = &mut s.space_policy {
+            policy.members_can_edit_rooms = false;
+        }
+        s.unread.insert(text, 2);
+    });
+    settle(&mut w.app, 3);
+    let row = w.app.find(Role::Button, "Project notes, text node, 2 unread").expect("unread text node");
+    row.focus();
+    w.app.key(KeyEvent::press(Key::ArrowUp));
+    assert!(w.app.node(Role::Button, "General, text node, open").is_some_and(|n| n.focused));
+    w.app.key(KeyEvent::press(Key::ArrowDown));
+    assert!(row.is_focused());
+    w.app.key(KeyEvent::press(Key::F(2)));
+    assert!(w.app.find(Role::TextInput, "Node name").is_none());
+    w.app.key(KeyEvent::press(Key::F(10)).with_modifiers(Modifiers { shift: true, ..Default::default() }));
+    assert!(w.app.find(Role::MenuItem, "Rename node").is_none());
+    assert!(w.app.find(Role::MenuItem, "Copy node name").is_some());
+    assert!(w.app.press(Role::MenuItem, "Notifications"));
+    assert!(w.app.press(Role::MenuItemRadio, "Mentions and replies only"));
+    let hub = session(&w.fs, |s| s.roster_id).unwrap();
+    let prefs = || w.fs.with(|m| m.settings.node_notifications(hub, text));
+    assert_eq!(prefs().mode, freespeak_core::settings::NodeAlertMode::Directed);
+    let menu = |app: &mut remedy_ui::testing::TestApp| {
+        app.find(Role::Button, "Project notes, text node, 2 unread").unwrap().focus();
+        app.key(KeyEvent::press(Key::F(10)).with_modifiers(Modifiers { shift: true, ..Default::default() }));
+    };
+    menu(&mut w.app);
+    assert!(w.app.press(Role::MenuItem, "Notifications"));
+    assert!(w.app.press(Role::MenuItem, "Snooze for 1 hour"));
+    let now = freespeak_core::frame::unix_millis();
+    assert!(prefs().is_snoozed(now));
+    assert_eq!(prefs().mode_at(prefs().snooze_until), freespeak_core::settings::NodeAlertMode::Directed);
+    menu(&mut w.app);
+    assert!(w.app.press(Role::MenuItem, "Notifications"));
+    assert!(w.app.press(Role::MenuItem, "Resume notifications"));
+    assert!(!prefs().is_snoozed(now));
+    menu(&mut w.app);
+    assert!(w.app.press(Role::MenuItem, "Mark node as read"));
+    assert!(session(&w.fs, |s| !s.unread.contains_key(&text)));
+    assert_eq!(session(&w.fs, |s| s.current_text_room), open);
+}
+
+#[test]
 fn many_text_rooms_are_all_listed() {
     let mut w = world("treehouse", "1280x800");
     let list: Vec<String> = (0..9).map(|i| format!("Quiet corner {i}")).collect();

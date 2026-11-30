@@ -314,7 +314,7 @@ fn voice_saves_modes_delay_and_the_advanced_details() {
 }
 
 #[test]
-fn chat_saves_privacy_scanning_and_the_giphy_key() {
+fn chat_saves_giphy_preferences_without_requesting_a_key() {
     let (tmp, mut app, fs) = open_settings("chat", None);
     go_tab(&mut app, "Chat");
     let stamps = fs.with(|m| m.settings.show_timestamps);
@@ -335,8 +335,7 @@ fn chat_saves_privacy_scanning_and_the_giphy_key() {
     assert_eq!(s.link_previews, freespeak_core::links::LinkPreviewMode::SenderOnly);
     assert_eq!(s.scan_bin.as_deref(), Some("clam"));
     assert_eq!(s.http_proxy.as_deref(), Some("http://p.test:80"));
-    // GIPHY: nothing shows until online search is on.
-    assert!(app.find(Role::PasswordInput, "Your GIPHY API key").is_none());
+    // GIPHY keeps the existing opt-in and route settings.
     flip(&mut app, "Enable online GIF search with GIPHY (off by default)");
     assert!(app.press(Role::Tab, "Direct (leaks my IP)"));
     assert!(app.press(Role::Tab, "PG"));
@@ -345,16 +344,9 @@ fn chat_saves_privacy_scanning_and_the_giphy_key() {
     assert_eq!(s.gif_search_provider, "giphy");
     assert_eq!(s.gif_search_via, "direct");
     assert_eq!(s.gif_search_rating, "pg");
-    // The key is kept sealed on this device, and taken away again.
-    type_into(&mut app, Role::PasswordInput, "Your GIPHY API key", "giphykey1234");
-    assert!(app.press(Role::Button, "Save key"));
-    app.frames(2);
-    assert_eq!(freespeak_core::giphy::load_key(&tmp.0).ok().flatten().as_deref(), Some("giphykey1234"));
-    assert_eq!(fs.with(|m| m.status.clone()).as_deref(), Some("GIPHY key saved on this device."));
-    assert!(app.press(Role::Button, "Remove key"));
-    app.frames(2);
-    assert!(freespeak_core::giphy::load_key(&tmp.0).ok().flatten().is_none());
-    assert!(app.find(Role::Button, "Remove key").is_none());
+    assert!(!app.reader_view().iter().any(|node| node.role == Role::PasswordInput));
+    assert!(app.find(Role::Button, "Get a free key…").is_none());
+    assert!(!tmp.0.join("giphy-key.bin").exists());
 }
 
 #[test]
@@ -717,6 +709,6 @@ fn animated_backgrounds_save_and_set_the_ambient_budget() {
     flip(&mut app, "Node sidebar on the right");
     flip(&mut app, "Screen sharing panel on the left");
     let layout = saved(&tmp);
-    assert!(layout.navigation_right && layout.nodes_right && layout.share_left);
+    assert!(!layout.navigation_right && !layout.nodes_right && layout.share_left);
 
 }

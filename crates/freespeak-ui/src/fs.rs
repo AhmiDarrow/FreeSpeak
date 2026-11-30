@@ -86,6 +86,7 @@ pub struct Fs {
     /// The height of a session's middle column (strip, ring or stage, chat and voice bar):
     /// the ring and the stage take their part of it.
     pub room_height: Signal<f32>,
+    pub share_stage_percent: Signal<f32>,
     /// How tall the safety and invite panels under the strip are now: the ring leaves them
     /// that much of the room.
     pub strip_panels: Signal<f32>,
@@ -102,6 +103,7 @@ impl std::fmt::Debug for Fs {
 impl Fs {
     /// The views' handle on `model`.
     pub fn new(model: Model) -> Self {
+        let share_stage_percent = Signal::new(f32::from(model.settings.share_stage_percent));
         Fs {
             nook: crate::nook::Home::open(&model.data_dir),
             model: Rc::new(RefCell::new(model)),
@@ -113,6 +115,7 @@ impl Fs {
             rooms_open: Signal::new(false),
             nodes_detached: Signal::new(false),
             room_height: Signal::new(650.0),
+            share_stage_percent,
             strip_panels: Signal::new(0.0),
             app: Rc::new(RefCell::new(None)),
         }

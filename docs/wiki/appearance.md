@@ -17,13 +17,21 @@ You can also change the size anywhere in FreeSpeak with the keyboard:
 - **Ctrl and −** makes it smaller.
 - **Ctrl and 0** puts it back to 100%.
 
+## A different theme for each hub
+
+Open **Theme** in the hub or right-click its rail icon and choose **Theme for this hub**. In Appearance, pick a built-in or locally installed theme under **Theme for this hub**. For example, use Treehouse for a gaming hub and Studio for a production hub.
+
+Choose **Follow the hub or my default** to use the hub’s suggested theme when available. Choose **Use my own theme in this hub** to always use your default there. The **Default theme** tiles set the appearance used when your default applies.
+
+Personal theme choices are saved on this device per hub. A required hub theme takes precedence while that policy is active.
+
 ## Skins
 
-A **skin** sets the colours and shapes of FreeSpeak. **Dark Forest** is the default.
+A **skin** sets the colours and shapes of FreeSpeak. **Mecha** is the default.
 
 To change it, open Settings → Appearance and pick a skin under **Skin**.
 
-Thirteen skins come with FreeSpeak: Dark Forest, Dark, Light, Lime, Neutral Dark, Emerald, Amethyst, Dark Purple, Amber, Ocean, Deutan, Protan and Tritan.
+Built-in skins include Dark Forest, Dark, Light, Lime, Neutral Dark, Emerald, Amethyst, Dark Purple, Amber, Ocean, Deutan, Protan and Tritan.
 
 > **Deutan**, **Protan** and **Tritan** are made for people who see some colours differently (colour-vision differences). Every built-in skin is checked so text stays easy to read.
 
@@ -93,3 +101,15 @@ While you use the keyboard, the control in focus has a ring around it.
 - **Linux**: `$XDG_DATA_HOME/freespeak`, which is `~/.local/share/freespeak` unless you changed it
 
 Settings → General shows the exact folder under **Data directory**.
+
+## Panel layout
+
+The navigation rail and desktop node sidebars start on the right. Use the arrow on either sidebar to move it to the other edge. FreeSpeak saves each choice on this device. You can also set both sides in Settings → Appearance → **Panel layout**.
+
+Chat and screen sharing have left and right arrows beside their panel options. Open the options to return a panel to the theme layout or pop it out into its own window.
+
+### Save several workspaces
+
+In **Settings → Appearance → Panel layout**, choose **Save current layout** and give it a name. A workspace saves the rail and sidebar sides, the chat and sharing panel placements and pop-outs, the attached share viewer height, and ring visibility.
+
+Open **Workspaces** in the navigation rail and select a name to apply that layout while staying in the current conversation. In Settings, open the options beside a saved workspace to rename it, update it from your current layout, or remove it. Workspaces are saved on this device.
