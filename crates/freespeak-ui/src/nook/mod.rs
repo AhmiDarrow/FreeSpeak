@@ -116,12 +116,17 @@ fn portrait(ui: &Ui, fs: &Fs, id: &str, pose: Pose, size: f32) -> El {
         return w::text(ui, t("Companion"));
     };
     let alt = name(&fs.nook.book.borrow(), id);
-    let image = if ui.reduced_motion() || fs.with(|m| m.settings.reduced_motion) {
-        remedy_ui::image::image(ui, source, alt, Fit::Contain)
-    } else {
-        remedy_ui::anim::animated(ui, source, alt, Fit::Contain)
-    };
-    image.width(size).height(size).pass_through()
+    let reduced = ui.reduced_motion() || fs.with(|m| m.settings.reduced_motion);
+    // A crossfade can retain the outgoing portrait after its binding runs again.
+    // Keep the image's signals and decoder alive until that portrait is removed.
+    w::row(ui).width(size).height(size).pass_through().child_with(|| {
+        let image = if reduced {
+            remedy_ui::image::image(ui, source, alt, Fit::Contain)
+        } else {
+            remedy_ui::anim::animated(ui, source, alt, Fit::Contain)
+        };
+        image.width(size).height(size).pass_through()
+    })
 }
 
 // The animation player owns frame timing. This slower clock changes behavior only.

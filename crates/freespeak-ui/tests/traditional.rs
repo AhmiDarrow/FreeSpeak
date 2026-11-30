@@ -614,6 +614,8 @@ fn navigation_rail_and_node_sidebar_can_collapse_on_desktop_and_phone() {
         assert!(run.press("Expand navigation rail"), "{size}: {:?}", run.names());
         assert_eq!(rail_width(&run), expanded);
         assert!(run.has("Visit the Nook"));
+        let failures = run.app.ui().unwrap().failures();
+        assert!(failures.is_empty(), "{size}: {failures:?}");
     }
 }
 
