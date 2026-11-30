@@ -48,7 +48,7 @@ Create a hub, invite your group, and start talking. FreeSpeak makes device keys 
 
 | Screen sharing | Chat and original emoji |
 | --- | --- |
-| ![Watching a shared display in FreeSpeak](docs/screenshots/screen-share.png) | ![The emoji picker beside a chat in FreeSpeak](docs/screenshots/showcase/chat-and-emoji.webp) |
+| ![FreeSpeak screen sharing controls alongside a chat](docs/screenshots/showcase/screen-sharing.webp) | ![The emoji picker beside a chat in FreeSpeak](docs/screenshots/showcase/chat-and-emoji.webp) |
 
 ## Privacy and security
 
@@ -72,6 +72,8 @@ Get a signed installer from [the latest FreeSpeak release](https://github.com/Ah
 3. Compare the hub fingerprint with your host, then open a text or voice node.
 
 For connectivity across networks, see [Networking and relays](docs/networking.md). For signed installers and updating, see [Updates](docs/updates.md).
+
+![FreeSpeak 0.5.0 Settings showing the official update controls](docs/screenshots/showcase/updates.webp)
 
 ## Build from source
 
