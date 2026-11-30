@@ -1435,11 +1435,13 @@ mod extra_tests {
 
     #[test]
     fn home_collections_store_roster_references_and_empty_groups() {
-        let mut settings = Settings::default();
-        settings.home_collections = vec![
-            HomeCollection { name: "ゲーム = Night".into(), places: [[1; 16], [2; 16]].into() },
-            HomeCollection { name: "Empty".into(), places: BTreeSet::new() },
-        ];
+        let settings = Settings {
+            home_collections: vec![
+                HomeCollection { name: "ゲーム = Night".into(), places: [[1; 16], [2; 16]].into() },
+                HomeCollection { name: "Empty".into(), places: BTreeSet::new() },
+            ],
+            ..Settings::default()
+        };
         assert_eq!(Settings::parse(&settings.to_text()).home_collections, settings.home_collections);
         let id = crate::roster::hex16(&[1; 16]);
         let partial = Settings::parse(&format!("home_collection=Group\t{id},bad,{id}\nhome_collection=Group\tbad"));
@@ -1467,14 +1469,16 @@ mod extra_tests {
 
     #[test]
     fn named_workspaces_round_trip_and_apply_only_layout() {
-        let mut s = Settings::default();
-        s.navigation_right = false;
-        s.nodes_right = false;
-        s.share_left = true;
-        s.ring_hidden = true;
-        s.chat_panel = PanelPlacement { dock: PanelDock::Right, floating: true };
-        s.share_panel = PanelPlacement { dock: PanelDock::Left, floating: false };
-        s.share_stage_percent = 57;
+        let mut s = Settings {
+            navigation_right: false,
+            nodes_right: false,
+            share_left: true,
+            ring_hidden: true,
+            chat_panel: PanelPlacement { dock: PanelDock::Right, floating: true },
+            share_panel: PanelPlacement { dock: PanelDock::Left, floating: false },
+            share_stage_percent: 57,
+            ..Settings::default()
+        };
         let layout = WorkspaceLayout::capture(&s);
         s.workspaces.push(WorkspacePreset { name: "配信 | Studio = 2".into(), layout });
         let mut restored = Settings::parse(&s.to_text());

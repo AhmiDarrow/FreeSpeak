@@ -698,7 +698,7 @@ fn start_share(opts: ShareOptions, target: Target, sender: ScreenSender, sound: 
         let w = ((width as f32 * scale) as u32).max(1);
         let h = ((height as f32 * scale) as u32).max(1);
         freespeak_video::scale_bgra(picture, width as usize, height as usize, &mut rgba, w as usize, h as usize);
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
         let _ = sink.push(Picture::packed(w, h, PixelFormat::Rgba, Arc::<[u8]>::from(rgba.as_slice())));

@@ -330,7 +330,7 @@ fn chat_node(ui: &Ui, fs: &Fs, visit: Option<std::time::Instant>, room: u32) -> 
     let mut jump = ui.el("chat_jump_placeholder");
     for part in list.child_elements() {
         if part.info().is_some_and(|i| i.widget == "button") {
-            let _ = part.remove();
+            part.remove();
         } else if part.info().is_some_and(|i| i.widget == "scroll") {
             jump = reading_controls(ui, fs, &part, state, all, rows.clone(), visit, room);
         }
@@ -346,6 +346,7 @@ fn chat_node(ui: &Ui, fs: &Fs, visit: Option<std::time::Instant>, room: u32) -> 
 
 /// The virtual list supplies follow-on-append. Keep the top visible message as the bookmark,
 /// and restore it by estimating the scroll to its row and correcting after it is mounted.
+#[allow(clippy::too_many_arguments)]
 fn reading_controls(ui: &Ui, fs: &Fs, scroll: &El, state: remedy_ui::data::ChatState,
     all: Memo<Vec<Line>>, rows: MountedRows, visit: Option<std::time::Instant>, room: u32) -> El {
     let bookmark = fs.with(|m| m.session_ref().and_then(|s| s.compose.workspace.anchors.get(&room).cloned()));

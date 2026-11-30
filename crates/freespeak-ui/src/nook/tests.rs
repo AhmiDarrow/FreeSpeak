@@ -15,7 +15,7 @@ fn every_bundled_theme_has_three_distinct_looping_animations() {
             assert_eq!(first.dimensions(), (320, 320));
             assert_ne!(first, second, "{} has motion", r.name);
             // WebP combines adjacent identical pixel-art frames into one longer frame.
-            let count = frames.map(|frame| frame.unwrap()).count() + 2;
+            let count = frames.try_fold(2, |count, frame| frame.map(|_| count + 1)).unwrap();
             assert!((15..=16).contains(&count), "{}: {count}", r.name);
         }
         assert_ne!(r.clips[0], r.clips[1]);

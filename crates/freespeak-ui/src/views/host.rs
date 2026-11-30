@@ -910,7 +910,7 @@ pub fn hub_plugins(ui: &Ui, fs: &Fs, hub: [u8; 16]) -> El {
                     let name = bot.name.clone();
                     let remove = w::button(&u, tf!("Remove {}", name), move || {
                         let f = remove_fs.clone();
-                        w::dialog(&dialog_ui, &tf!("Remove {}?", name), t("This removes the plugin from this hub."), vec![
+                        w::dialog(&dialog_ui, tf!("Remove {}?", name), t("This removes the plugin from this hub."), vec![
                             w::DialogButton::new(t("Remove"), "danger", move || {
                                 f.act(|m| {
                                     let res = match plugin_host(m, hub) {
