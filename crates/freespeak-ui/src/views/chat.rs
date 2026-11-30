@@ -264,7 +264,7 @@ pub fn chat(ui: &Ui, fs: &Fs) -> El {
         f.with(|m| m.session_ref().filter(|s| !s.compose.workspace.is_restoring())
             .map(|s| (s.compose.workspace.visit, s.current_text_room)))
     });
-    let holder = w::column(ui).grow(1.0).fill_width().layout(|l| l.min_height = Length::Px(48.0));
+    let holder = w::column(ui).grow(1.0).fill_width().layout(|l| l.min_height = Length::Px(0.0));
     let (panel, u, f) = (holder.clone(), ui.clone(), fs.clone());
     let transcript = holder.bind(move || {
         let node = node.get();
@@ -276,9 +276,15 @@ pub fn chat(ui: &Ui, fs: &Fs) -> El {
         });
     });
     let unit = ui.theme().spacing.unit;
-    w::column(ui).grow(1.0).fill_width().layout(|l| l.min_height = Length::Px(120.0))
-        .padding(Insets::symmetric(unit * 2.0, unit * 4.0)).gap(unit * 2.0)
-        .child(game_files(ui, fs)).child(transcript).child(composer(ui, fs))
+    let panel = w::column(ui).grow(1.0).fill_width()
+        .child(game_files(ui, fs)).child(transcript).child(composer(ui, fs));
+    let (view, height) = (panel.clone(), fs.room_height);
+    panel.bind(move || {
+        let compact = height.get() < 440.0;
+        let _ = view.clone().layout(|l| l.min_height = Length::Px(if compact { 0.0 } else { 120.0 }))
+            .padding(Insets::symmetric(if compact { unit } else { unit * 2.0 }, unit * 4.0))
+            .gap(if compact { 0.0 } else { unit * 2.0 });
+    })
 }
 
 const CHAT_ROW_ESTIMATE: f32 = 56.0;

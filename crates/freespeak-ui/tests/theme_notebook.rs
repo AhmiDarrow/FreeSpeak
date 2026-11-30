@@ -73,6 +73,8 @@ fn notebook_phone() {
 #[test]
 fn notebook_crowded_empty_and_rtl() {
     let mut run = start(ID, "1280x800");
+    freespeak_ui::stage::open_text(&run.fs, GENERAL_TEXT_ROOM_ID);
+    run.settle(3);
     assert!(run.has("Nothing written here yet"));
     assert!(run.has("No voice node") || run.node("General", &[Role::Tab]).is_some());
     let rooms: Vec<(String, bool)> = (0..18).map(|i| (format!("Tab {i} with a rather long node name"), i % 3 == 0)).collect();

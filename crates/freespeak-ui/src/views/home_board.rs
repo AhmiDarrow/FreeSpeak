@@ -507,8 +507,6 @@ fn build_page(ui: &Ui, fs: &Fs, holder: &El, sh: &Shape, editing: Signal<bool>, 
         }
         let manage = section_tools(ui, fs, sh, *id, title, editing);
         part = part.child(manage).child(board::board(ui, &sb.state, registry.clone(), cx.clone()));
-        let (u, state, reg, context) = (ui.clone(), sb.state.clone(), registry.clone(), cx.clone());
-        part = part.child(show(ui, editing, move || board::board_panel(&u, &state, reg.clone(), &context)).el());
         let label = if title.is_empty() { t("Section").to_owned() } else { title.clone() };
         let _ = holder.clone().child(part.semantics(Semantics::new(Role::Group).label(label)));
         boards.push(sb);

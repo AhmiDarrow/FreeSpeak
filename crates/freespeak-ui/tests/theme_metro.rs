@@ -86,6 +86,8 @@ fn metro_phone() {
 #[test]
 fn metro_crowded_empty_and_rtl() {
     let mut run = start(ID, "1280x800");
+    freespeak_ui::stage::open_text(&run.fs, GENERAL_TEXT_ROOM_ID);
+    run.settle(3);
     // Empty: only the built-in rooms, nobody else, no messages.
     assert!(run.has("General"));
     assert!(run.has("No departures yet"));
