@@ -6,6 +6,39 @@ says so.
 
 ## Unreleased
 
+## 0.7.0
+
+### A cleaner FreeSpeak
+
+- New **Clean** theme: floating panes of black glass, white on black, with the
+  controls folded away until you need them.
+- Any theme can use any mascot. Choose one for each theme in the Nook.
+- Every theme now has icon voice buttons and a one-line message box, with files and
+  GIFs under **+**. One lock holds what a node's encryption and safety number say.
+- Hub, node and app menus show icons and shortcuts, group what belongs together, and
+  scroll when the window is short. Small windows and phones have layouts that fit.
+- Choose what to share from one set of screen and window tiles, see that you are
+  sharing at a glance, and watch with a slim bar that stays out of the way.
+
+### Voice you can rely on
+
+- A microphone or headset that drops out is opened again by itself, and people who
+  rejoin a voice node are heard at once.
+- The microphone lights while your talk key is held, and is struck through when muted.
+  A warning opens Voice settings when something is wrong with a call.
+- Voice sent directly over a local network is now authenticated when the host and the
+  member both have 0.7.0. With an older version on either side it works as before.
+
+### Safer and steadier
+
+- Removing someone, or taking away a permission or a node, takes effect at once.
+  Hosts limit the memory, queues and disk space a member or bot can use.
+- A hub cannot quietly swap the identity key of someone you know, even if your saved
+  list of keys is damaged.
+- Large files finish sending over poor connections. Saves and restores survive a power
+  cut, and damaged history is kept aside instead of being lost.
+- Bot rules and scripts have limits, so a faulty one cannot slow down the hub.
+
 ## 0.6.0
 
 ### Make FreeSpeak your own
