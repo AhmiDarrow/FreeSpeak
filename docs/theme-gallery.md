@@ -1,6 +1,6 @@
 # FreeSpeak theme gallery
 
-All thirteen built-in themes, captured in FreeSpeak with the same demo hub.
+All fourteen built-in themes, captured in FreeSpeak with the same demo hub.
 Select a screenshot to view it at full size. To switch themes, open **Settings → Appearance → Theme**.
 
 [How to make a theme](themes.md)
@@ -29,6 +29,6 @@ Select a screenshot to view it at full size. To switch themes, open **Settings �
 | --- | --- |
 | [![Harbor theme in a populated FreeSpeak hub](screenshots/showcase/themes/harbor.webp)](screenshots/showcase/themes/harbor.webp) | [![River theme in a populated FreeSpeak hub](screenshots/showcase/themes/river.webp)](screenshots/showcase/themes/river.webp) |
 
-| Tabletop |
-| --- |
-| [![Tabletop theme in a populated FreeSpeak hub](screenshots/showcase/themes/tabletop.webp)](screenshots/showcase/themes/tabletop.webp) |
+| Tabletop | Clean |
+| --- | --- |
+| [![Tabletop theme in a populated FreeSpeak hub](screenshots/showcase/themes/tabletop.webp)](screenshots/showcase/themes/tabletop.webp) | [![Clean theme in a populated FreeSpeak hub](screenshots/showcase/themes/clean.webp)](screenshots/showcase/themes/clean.webp) |

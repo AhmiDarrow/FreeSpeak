@@ -24,7 +24,7 @@ Create a hub, invite your group, and start talking. FreeSpeak makes device keys 
 
 ## Make the hub yours
 
-**Thirteen built-in themes** change the whole layout of a hub, including how you navigate rooms, see who is talking, and reach controls. Start with Traditional or try Metro, Notebook, Arcade, and others. [Explore the theme system](docs/themes.md).
+**Fourteen built-in themes** change the whole layout of a hub, including how you navigate rooms, see who is talking, and reach controls. Start with Traditional or try Clean, Metro, Notebook, Arcade, and others. [Explore the theme system](docs/themes.md).
 
 | Treehouse | Tabletop |
 | --- | --- |
@@ -34,7 +34,7 @@ Create a hub, invite your group, and start talking. FreeSpeak makes device keys 
 | --- | --- |
 | [![Terrarium theme](docs/screenshots/showcase/themes/terrarium.webp)](docs/screenshots/showcase/themes/terrarium.webp) | [![Constellation theme](docs/screenshots/showcase/themes/constellation.webp)](docs/screenshots/showcase/themes/constellation.webp) |
 
-[See all thirteen themes](docs/theme-gallery.md).
+[See all fourteen themes](docs/theme-gallery.md).
 
 **Home widgets** give a hub a shared landing page. Browse 30 bundled RemedyLua starters for community hubs, streaming, roleplay, and utilities. Each widget has its own settings. [Read the widget guide](docs/widgets.md).
 

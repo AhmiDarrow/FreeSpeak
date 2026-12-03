@@ -1,6 +1,6 @@
 # The Nook
 
-Select the animated mascot in the FreeSpeak rail to visit its habitat. Each of the thirteen bundled themes has its own resident. A custom theme starts with Echo until you assign a companion. The Nook is personal to this FreeSpeak data directory. Care history stays on this device. If you host a hub and select a custom resident for roaming, members receive a small animation of that resident.
+Select the animated mascot in the FreeSpeak rail to visit its habitat. Thirteen of the fourteen bundled themes have their own resident; Clean has none until you choose one. Any theme can use any mascot: choose it in the Nook under **Mascot for each theme**. A custom theme starts with Echo until you assign a companion. The Nook is personal to this FreeSpeak data directory. Care history stays on this device. If you host a hub and select a custom resident for roaming, members receive a small animation of that resident.
 
 Choose a toy, play the resident's game, share a snack, or settle it for a nap. After three toy choices, the resident puts a keepsake on the shelf. Favorite toys follow your choices. Rest restores energy over time, including while FreeSpeak is closed. Residents also take short naps and play on their own. A resident in the rail can perk up during a voice conversation. Reduced motion shows a still pose.
 
