@@ -354,12 +354,12 @@ pub fn tab(ui: &Ui, fs: &Fs) -> El {
         .child(s::help(ui, t("Skins are plain-text .fskin files. Nothing in a skin is executed. See docs/skins.md.")))
         .child(s::skin_tiles(ui, fs));
     let sec = |title: &str| s::section(ui, title);
-    // Only Traditional draws the ring, so its switch shows only there.
+    // Only Traditional's layout draws the ring, so its switch shows only there.
     let (settings, rooms, f1, u) = (fs.revs.settings, fs.revs.rooms, fs.clone(), ui.clone());
     let ring = remedy_ui::show(ui, move || {
         settings.get();
         rooms.get();
-        f1.with(|m| crate::themes::current(m).id == crate::themes::TRADITIONAL)
+        f1.with(crate::themes::traditional_layout)
     }, move || {
         s::section(&u, t("The ring")).child(w::row(&u).fill_width().child(w::switch(&u, t("Show the ring of people while I am in a voice node"), show_ring))).into()
     })
@@ -380,6 +380,7 @@ pub fn tab(ui: &Ui, fs: &Fs) -> El {
             .child(s::toggle(ui, fs, t("Navigation rail on the right"), |s| s.navigation_right, |s, v| s.navigation_right = v))
             .child(s::toggle(ui, fs, t("Node sidebar on the right"), |s| s.nodes_right, |s, v| s.nodes_right = v))
             .child(s::toggle(ui, fs, t("Screen sharing panel on the left"), |s| s.share_panel.dock == freespeak_core::settings::PanelDock::Left, |s, v| {
+                s.share_panel.floating = false;
                 s.share_panel.dock = if v { freespeak_core::settings::PanelDock::Left } else { freespeak_core::settings::PanelDock::Theme };
             }))
             .child(s::slider_setting(ui, fs, t("Docked chat width"), (260.0, 640.0, 10.0),

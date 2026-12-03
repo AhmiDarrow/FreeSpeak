@@ -39,3 +39,21 @@ fn clean_glass_on_desktop_and_phone() {
     let problems = remedy_ui::devtools::audit(&ui);
     assert!(problems.is_empty(), "folded: accessibility audit: {problems:?}");
 }
+
+/// Clean's middle is the whole chat: a node with unread messages opens there, not in a panel
+/// beside an empty conversation as in the themes that draw a room of their own.
+#[test]
+fn an_unread_node_opens_in_the_conversation() {
+    use remedy_ui::a11y::Role;
+    std::env::set_var("FREESPEAK_CI_QUIET", "1");
+    let mut rig = Rig::new("1080x760", "clean");
+    rig.populate();
+    let lounge = rig.room("Lounge");
+    rig.session(move |s| { s.unread.insert(lounge, 3); });
+    freespeak_ui::stage::open_text(&rig.fs, lounge);
+    rig.settle(6);
+    assert_eq!(rig.session(|s| s.current_text_room), lounge);
+    let message = rig.app.find(Role::MultilineTextInput, "Message").and_then(|e| e.bounds()).expect("the message box");
+    assert!(message.min.x < 200.0 && message.width() > 400.0, "the chat keeps the middle: {message:?}");
+    assert!(rig.app.find(Role::Button, "Chat panel options").is_none(), "no panel of its own");
+}

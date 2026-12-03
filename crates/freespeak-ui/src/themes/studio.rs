@@ -926,11 +926,12 @@ fn master(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, now: Memo<Option<Now>>, s
     )
     .fill_width();
     let f1 = fs.clone();
+    let open = stage::mic_open(fs);
     let mic = big_button(
         ui,
         move || kit::mic_name(&now.get()),
         move || stage::toggle_mic(&f1),
-        BigButtonOptions::default().look(ButtonLook::Plate).size(40.0).variant("ok").hide_label(true).lit(move || now.with(|n| n.as_ref().is_some_and(|n| !n.muted))),
+        BigButtonOptions::default().look(ButtonLook::Plate).size(40.0).variant("ok").hide_label(true).lit(move || open.get()),
     );
     let mic = cap_icon(mic, w::Icon::Mic, 18.0, k.off, 22.0, move || now.with(|n| n.as_ref().is_some_and(|n| n.muted)));
     w::tooltip(&mic, crate::stage::mic_tip(fs));

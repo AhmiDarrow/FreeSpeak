@@ -122,6 +122,9 @@ pub fn hold(el: El, fs: &Fs, held: remedy_ui::reactive::Signal<bool>) -> El {
         }
     };
     let e = w::min_target(el).focusable(true);
+    // Lit by the talk key too, so it is seen to register.
+    let (down, lit) = (stage::talk_key_down(fs), e.clone());
+    let e = e.bind(move || lit.state(remedy_ui::style::States::CHECKED, down.get() || held.get()));
     e.on_pointer(move |e| match e.phase {
         PointerPhase::Down => {
             set(&f1, true);

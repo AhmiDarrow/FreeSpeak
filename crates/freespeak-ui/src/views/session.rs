@@ -191,7 +191,9 @@ fn conversation_header(ui: &Ui, fs: &Fs) -> El {
     let trust = trust(ui, fs, Signal::new(false), true);
     let title = w::column(ui).grow(1.0).gap(0.0).layout(|l| l.min_width = Length::Px(0.0))
         .child(w::heading(ui, 2, move || title.get()).nowrap().truncate())
-        .child(w::wrap(ui).gap(unit * 2.0).align(Align::Center).child(trust.conn).child(trust.readers));
+        .child(w::wrap(ui).gap(unit * 2.0).align(Align::Center).child(trust.conn).child(trust.readers)
+            // On a phone what is wrong with the call is here, not beside the buttons.
+            .child(crate::settings::hide_when(crate::views::voice::health(ui, fs), move || width.get() >= 720.0)));
     let row = w::row(ui).fill_width().align(Align::Center).gap(unit).variant("conversation-header")
         .padding(Insets::symmetric(unit * 2.0, unit * 4.0))
         .child(drawer)
@@ -200,7 +202,7 @@ fn conversation_header(ui: &Ui, fs: &Fs) -> El {
             (!s.is_dm && !crate::home::shown(m)).then_some(s.current_text_room)
         }))
         .child(title)
-        .child(trust.health.layout(|l| l.shrink = 0.0))
+        .child(crate::settings::hide_when(trust.health.layout(|l| l.shrink = 0.0), move || width.get() < 720.0))
         .child(trust.lock)
         .child(trust.actions)
         .child(unread)
@@ -431,6 +433,9 @@ fn hub_menu(ui: &Ui, fs: &Fs, invite: bool, themed: bool) -> El {
             items.push(w::MenuItem::new(t("Theme"), move || crate::stage::open_theme_picker(&g)).icon(w::Icon::Image));
         }
         items.push(w::MenuItem::submenu(t("Chat panel options"), crate::panels::items(&f, crate::panels::Panel::Chat)).icon(w::Icon::Theater));
+        if freespeak_video::sharing_supported() {
+            items.push(w::MenuItem::submenu(t("Screen sharing panel options"), crate::panels::items(&f, crate::panels::Panel::Share)).icon(w::Icon::Monitor));
+        }
         items.push(w::MenuItem::submenu(t("Node sidebar options"), sidebar_items(&f, !themed)).icon(w::Icon::ListNumber));
         items.push(w::MenuItem::separator());
         let g = f.clone();
@@ -907,12 +912,12 @@ fn room_row(
     let options = w::icon_button(ui, w::Icon::Menu, label, move || {
         let _ = w::menu(&u, &anchor, crate::stage::node_menu(&u, &f, id));
     }).variant("quiet");
-    // Beside the node you are in, and beside another while the pointer or the keyboard is on
-    // it; a phone or tablet has neither, so there it is always seen.
+    // Bright beside the node you are in, and beside another while the pointer or the keyboard is
+    // on it; otherwise faint, not gone: a finger has neither.
     let (hover, focus, width, button) = (Signal::new(false), Signal::new(false), fs.width, options.clone());
     let options = options.on_focus_change(move |on| focus.set_if_changed(on)).bind(move || {
-        let seen = selected || hover.get() || focus.get() || width.get() < 720.0 || cfg!(target_os = "android");
-        let _ = button.clone().style(remedy_ui::style::StylePatch::new().opacity(if seen { 1.0 } else { 0.0 }));
+        let seen = selected || hover.get() || focus.get() || width.get() < 720.0;
+        let _ = button.clone().style(remedy_ui::style::StylePatch::new().opacity(if seen { 1.0 } else { 0.3 }));
     });
     w::row(ui).fill_width().align(Align::Center).on_hover(move |on| hover.set_if_changed(on))
         .child(row.grow(1.0).layout(|l| l.min_width = Length::Px(0.0))).child(options)

@@ -232,7 +232,10 @@ fn header(ui: &Ui, fs: &Fs) -> El {
     let now = stage::now(fs);
     let whole = |l: &mut remedy_ui::layout::LayoutStyle| l.shrink = 0.0;
     let title = w::heading(ui, 2, move || now.with(|n| n.as_ref().map(|n| n.title.clone()).unwrap_or_default())).nowrap().truncate().layout(|l| { l.shrink = 0.0; l.max_width = Length::Percent(0.3); });
-    let room = w::text(ui, move || now.with(|n| n.as_ref().map(|n| tf!("# {}", n.text_room_name)).unwrap_or_default())).variant("strong").nowrap().layout(whole);
+    let room = w::text(ui, move || now.with(|n| n.as_ref().map(|n| tf!("# {}", n.text_room_name)).unwrap_or_default())).variant("strong").nowrap().truncate().layout(|l| {
+        l.min_width = Length::Px(0.0);
+        l.max_width = Length::Percent(0.22);
+    });
     let open = Signal::new(false);
     let spaces = kit::switch(w::text(ui, t("Hubs")).variant("small").nowrap().layout(whole).padding(Insets::symmetric(unit, unit * 3.0)).style(StylePatch::new().radius(12.0).border(ink::branch()).border_width(1.0)), || t("Hubs and friends").to_owned(), move || open.get(), move || open.update(|o| *o = !*o));
     let (u, f) = (ui.clone(), fs.clone());
@@ -244,7 +247,7 @@ fn header(ui: &Ui, fs: &Fs) -> El {
         .padding(Insets::symmetric(unit, unit * 4.0))
         .child(title)
         .child(room)
-        .child(stage::trust_strip(ui, fs).grow(1.0).layout(|l| l.min_width = Length::Px(0.0)))
+        .child(stage::trust_strip(ui, fs).grow(1.0).layout(|l| l.min_width = Length::Px(230.0)))
         .child(spaces);
     w::column(ui).fill_width().child(row).child(list.padding(Insets::symmetric(0.0, unit * 4.0)))
 }

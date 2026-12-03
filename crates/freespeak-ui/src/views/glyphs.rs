@@ -11,7 +11,6 @@ use remedy_ui::{El, PaintCx, Ui};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Glyph {
     Sliders,
-    Help,
     Paw,
     /// The line through an icon for what is off.
     Slash,
@@ -44,14 +43,6 @@ fn path(g: Glyph) -> Path {
             p.cubic_to(pt(10.5, 19.2), pt(8.0, 20.6), pt(7.2, 18.0));
             p.cubic_to(pt(6.5, 15.5), pt(9.0, 11.5), pt(12.0, 11.5));
             p.close();
-        }
-        Glyph::Help => {
-            append(&mut p, &Path::circle(pt(12.0, 12.0), 9.5));
-            p.move_to(pt(9.2, 9.4));
-            p.cubic_to(pt(9.4, 6.4), pt(14.8, 6.2), pt(14.8, 9.4));
-            p.cubic_to(pt(14.8, 11.6), pt(12.0, 11.8), pt(12.0, 14.0));
-            p.move_to(pt(12.0, 17.2));
-            p.line_to(pt(12.0, 17.3));
         }
     }
     p

@@ -818,6 +818,21 @@ pub fn share_controls(ui: &Ui, fs: &Fs) -> El {
         .child(crate::views::voice::poor_suggestion(ui, fs))
 }
 
+/// The talk key (or Hold to talk) is held now: your voice is being sent in push to talk.
+pub fn talk_key_down(fs: &Fs) -> Memo<bool> {
+    let (voice, f) = (fs.revs.voice, fs.clone());
+    Memo::new(move || {
+        voice.get();
+        f.with(|m| with_session(m, |s| s.live.voice_stats().is_some_and(|v| v.ptt_down)))
+    })
+}
+
+/// The microphone is open: on and, in push to talk, with the talk key held.
+pub fn mic_open(fs: &Fs) -> Memo<bool> {
+    let (down, now) = (talk_key_down(fs), now(fs));
+    Memo::new(move || now.with(|n| n.as_ref().is_some_and(|n| !n.muted && (n.mode != VoiceMode::Ptt || down.get()))))
+}
+
 /// The microphone's tooltip, with the mute key when one is set.
 pub fn mic_tip(fs: &Fs) -> impl Fn() -> String + 'static {
     crate::views::voice::mic_tip(fs)

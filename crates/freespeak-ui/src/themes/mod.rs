@@ -111,6 +111,12 @@ pub fn is_finished(id: &str) -> bool {
 /// as much and ignores Settings → Appearance → Animated backgrounds.
 pub(crate) const MOVING_FPS: u32 = 15;
 
+/// Whether the theme on screen is Traditional's layout (its own, or Clean's look of it): the
+/// whole chat is in its middle, with the ring over it.
+pub(crate) fn traditional_layout(m: &Model) -> bool {
+    matches!(current(m).id, TRADITIONAL | clean::ID)
+}
+
 /// The built-in theme `id`.
 pub fn find(id: &str) -> Option<&'static ThemeInfo> {
     all().iter().find(|t| t.id == id)

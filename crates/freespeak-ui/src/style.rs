@@ -94,16 +94,11 @@ pub fn sheet(t: &Theme) -> StyleSheet {
     s.rule("column", Some("sidebar"), States::NONE, StylePatch::new().background(panel));
     s.rule("row", Some("conversation-header"), States::NONE, StylePatch::new().background(panel));
     s.rule("column", Some("voice-dock"), States::NONE, StylePatch::new().background(panel));
-    s.rule("row", Some("hub-monogram"), States::NONE, StylePatch::new()
-        .background(mix(c.card, c.accent, 0.18)).border(mix(d.line, c.accent, 0.4)).border_width(1.0).radius(t.radii.medium.max(7.0)));
     // Room rows: the room you are in on the card color; speaking people lit.
     s.rule("room_row", None, States::NONE, StylePatch::new().radius(r));
     s.rule("room_row", None, States::HOVER, StylePatch::new().background(d.hover));
     s.rule("room_row", None, States::SELECTED, StylePatch::new().background(mix(c.card, c.accent, 0.14)).border(mix(d.line, c.accent, 0.4)).border_width(1.0));
     s.rule("column", Some("voice-here"), States::NONE, StylePatch::new().background(c.card).radius(r));
-    s.rule("room_dot", Some("here"), States::NONE, StylePatch::new().background(c.accent).radius(4.0));
-    s.rule("room_dot", Some("occupied"), States::NONE, StylePatch::new().background(c.muted).radius(4.0));
-    s.rule("room_dot", Some("empty"), States::NONE, StylePatch::new().border(c.muted).border_width(1.0).radius(4.0));
     s.rule("presence", Some("online"), States::NONE, StylePatch::new().background(c.ok).radius(4.0));
     s.rule("presence", Some("offline"), States::NONE, StylePatch::new().background(c.muted).radius(4.0));
     s.rule("label", None, States::CHECKED, StylePatch::new().foreground(c.text));
@@ -165,8 +160,6 @@ pub fn sheet(t: &Theme) -> StyleSheet {
     // The emoji picker's skin tones: the chosen one ringed in the accent.
     s.rule("tone", None, States::NONE, StylePatch::new().radius(12.0).border_width(2.0));
     s.rule("tone", None, States::SELECTED, StylePatch::new().border(c.accent));
-    s.rule("button", Some("alarm"), States::NONE, StylePatch::new().background(c.card).border(d.line).border_width(1.0));
-    s.rule("button", Some("alarm"), States::CHECKED, StylePatch::new().background(mix(c.bg, c.danger, 0.3)).foreground(c.text));
     s.rule("button", None, States::CHECKED, StylePatch::new().background(mix(c.bg, c.accent, 0.35)));
     let active_primary = mix(c.accent, c.card, 0.20);
     s.rule("button", Some("primary"), States::CHECKED, StylePatch::new()

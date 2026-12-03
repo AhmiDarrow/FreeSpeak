@@ -259,11 +259,19 @@ fn running_bar(ui: &Ui, fs: &Fs, r: &Running, v: Memo<Option<ShareView>>) -> El 
                 }
             }
         }));
+    // The panel's own header, or the share being watched, has the menu when there is one.
+    let (u, f, staged) = (ui.clone(), fs.clone(), Memo::new(move || v.with(|v| v.as_ref().is_some_and(|v| v.staged.is_some()))));
+    let inline = fs.clone();
+    let options = show(ui, move || !staged.get() && crate::panels::Panel::Share.inline(&inline), move || crate::panels::options(&u, &f, crate::panels::Panel::Share)).el();
     let f = fs.clone();
     let stop = w::button(ui, t("Stop sharing"), move || act_share(&f, sh::Share::stop)).variant("danger");
-    let mut row = w::row(ui).fill_width().gap(unit * 2.0).align(Align::Center)
-        .child(w::icon(ui, w::Icon::Monitor, 20.0))
-        .child(words);
+    // The words keep a line of their own where the buttons would leave them none.
+    let what = w::row(ui).gap(unit * 2.0).align(Align::Center).layout(|l| {
+        l.grow = 1.0;
+        l.basis = Length::Px(200.0);
+        l.min_width = Length::Px(0.0);
+    }).child(w::icon(ui, w::Icon::Monitor, 20.0)).child(words);
+    let mut row = w::row(ui).gap(unit).align(Align::Center).layout(|l| l.shrink = 0.0);
     if r.sound {
         let sound = w::row(ui).child(w::icon(ui, w::Icon::Volume, 18.0));
         w::tooltip(&sound, t("Your computer's sound is shared, without FreeSpeak's own."));
@@ -271,7 +279,7 @@ fn running_bar(ui: &Ui, fs: &Fs, r: &Running, v: Memo<Option<ShareView>>) -> El 
     }
     let mut card = w::card(ui).fill_width().gap(unit * 2.0).padding(Insets::symmetric(unit * 2.0, unit * 3.0))
         .semantics(Semantics::new(Role::Group).label(t("You are sharing")))
-        .child(row.child(preview).child(crate::panels::options(ui, fs, crate::panels::Panel::Share)).child(stop));
+        .child(w::wrap(ui).fill_width().gap(unit * 2.0).align(Align::Center).child(what).child(row.child(preview).child(options).child(stop)));
     if r.paused {
         card = card.child(w::text(ui, t("The window is minimized. Sharing is paused until you restore it.")).variant("warn"));
     }
@@ -308,6 +316,7 @@ pub(crate) fn watch_form(ui: &Ui, fs: &Fs, win: &Window, on: El) -> El {
             // Asked for from the sharing panel's own window: this one may be in the tray.
             if f.with(|m| m.settings.share_panel.floating) {
                 win.set_visible(true);
+                win.set_minimized(false);
                 win.focus();
             }
             let f2 = f.clone();
@@ -335,8 +344,9 @@ fn source(ui: &Ui, icon: w::Icon, name: &str, about: &str, on: impl Fn() -> bool
         .child(w::text(ui, name.to_owned()).variant("strong").nowrap().truncate())
         .child(w::text(ui, about.to_owned()).variant("small").nowrap().truncate());
     let t2 = tile.clone();
-    let label = name.to_owned();
-    w::tooltip(&tile, format!("{name} \u{00b7} {about}"));
+    // Two windows may have one title: the name says the program, and that it is minimized.
+    let label = if about.is_empty() { name.to_owned() } else { format!("{name} \u{00b7} {about}") };
+    w::tooltip(&tile, label.clone());
     tile.bind(move || t2.state(States::SELECTED, on()))
         .semantics(move || Semantics::new(Role::Radio).label(label.clone()).checked(on()).action(Action::Click))
 }

@@ -1,5 +1,5 @@
 //! The safety numbers on a first join: shown large over the window for a few seconds, then
-//! folded away into the strip's Safety number chip, which opens them again.
+//! folded away into the strip's lock, which opens them again.
 //!
 //! Every theme gets the same: the panel is a dialog in the theme's own colours, and the chip
 //! (or the theme's own picture of it) is how to see the numbers after.
@@ -81,7 +81,7 @@ pub fn show_now(ui: &Ui, fs: &Fs) {
     .variant("quiet");
     let c1 = close.clone();
     let done = w::button(ui, t("Done"), c1).variant("primary");
-    w::tooltip(&done, t("Fold the numbers away. The Safety number chip at the top opens them again."));
+    w::tooltip(&done, t("Fold the numbers away. The lock at the top opens them again."));
     let buttons = w::row(ui).gap(unit * 2.0).align(Align::Center).child(copy).child(done);
     let body = w::column(ui)
         .gap(unit * 3.0)
@@ -91,7 +91,7 @@ pub fn show_now(ui: &Ui, fs: &Fs) {
         .child(w::text(ui, t("Compare these with the others in the hub, by voice or in person. If they match, no one is listening in.")).variant("muted"))
         .child(line(t("Group safety number"), number))
         .child(line(t("Host fingerprint"), host_fp))
-        .child(w::text(ui, t("This folds into the Safety number chip in a few seconds.")).variant("small"))
+        .child(w::text(ui, t("This folds into the lock at the top in a few seconds.")).variant("small"))
         .child(buttons);
     // While the pointer is on it, it stays up.
     let resting = Rc::new(Cell::new(false));

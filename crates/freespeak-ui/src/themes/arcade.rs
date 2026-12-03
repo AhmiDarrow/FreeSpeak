@@ -744,11 +744,12 @@ fn deck(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, now: Memo<Option<Now>>, sel
     let unit = ui.theme().spacing.unit;
     let size = if wide { 72.0 } else { 60.0 };
     let f1 = fs.clone();
+    let open = stage::mic_open(fs);
     let mic = big_button(
         ui,
         move || kit::mic_name(&now.get()),
         move || stage::toggle_mic(&f1),
-        BigButtonOptions::default().look(ButtonLook::Round).size(size).variant("danger").hide_label(true).lit(move || now.with(|n| n.as_ref().is_some_and(|n| !n.muted))),
+        BigButtonOptions::default().look(ButtonLook::Round).size(size).variant("danger").hide_label(true).lit(move || open.get()),
     );
     let mic = super::studio::cap_icon(mic, w::Icon::Mic, size * 0.4, Color::WHITE, size * 0.5, move || now.with(|n| n.as_ref().is_some_and(|n| n.muted)));
     w::tooltip(&mic, crate::stage::mic_tip(fs));

@@ -716,14 +716,15 @@ fn bar_state(fs: &Fs) -> Memo<BarState> {
     })
 }
 
-/// The microphone switch, as the voice bar has it: lit while live, the alarm colour while off.
+/// The microphone switch, as the voice bar has it: lit while it is open (in push to talk, while
+/// the talk key is held), the alarm colour while off.
 pub fn mic_button(ui: &Ui, fs: &Fs) -> El {
     let (state, f) = (bar_state(fs), fs.clone());
     let mic = super::icon_key(ui, w::Icon::Mic, move || if state.get().0 { t("Mic off") } else { t("Mic on") }.to_owned(), mic_tip(fs), move || f.act(toggle_mute))
         .variant(move || if state.get().0 { "voice-alert" } else { "voice-control" });
-    let lit = mic.clone();
+    let (lit, open) = (mic.clone(), crate::stage::mic_open(fs));
     let mic = mic.bind(move || {
-        lit.state(States::CHECKED, true);
+        lit.state(States::CHECKED, state.get().0 || open.get());
     });
     super::glyphs::struck(mic, 22.0, move || state.get().0)
 }

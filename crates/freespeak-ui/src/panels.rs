@@ -59,7 +59,7 @@ impl Panel {
     fn uses_full_chat(m: &crate::model::Model) -> bool {
         m.settings.chat_panel.dock == PanelDock::Theme
             && m.session_ref().is_some_and(|s| s.compose.workspace.reader && !crate::home::is_shown(s))
-            && crate::themes::current(m).id != crate::themes::TRADITIONAL
+            && !crate::themes::traditional_layout(m)
     }
 
     fn in_workspace(self, m: &crate::model::Model) -> PanelPlacement {
@@ -127,7 +127,7 @@ pub(crate) fn items(fs: &Fs, panel: Panel) -> Vec<w::MenuItem> {
         let title = if is_floating { t("Dock panel") } else { t("Pop out") };
         items.push(w::MenuItem::new(title, move || panel.edit(&f, |p| p.floating = !is_floating)).icon(w::Icon::PictureInPicture));
     }
-    if panel == Panel::Chat && fs.with(|m| crate::themes::current(m).id != crate::themes::TRADITIONAL) {
+    if panel == Panel::Chat && fs.with(|m| !crate::themes::traditional_layout(m)) {
         let f = fs.clone();
         items.push(w::MenuItem::new(t("Show the whole chat"), move || {
             f.act(|m| crate::views::session::on_session(m, |s, _| {
@@ -149,7 +149,13 @@ pub(crate) fn options(ui: &Ui, fs: &Fs, panel: Panel) -> El {
         Panel::Chat => t("Chat panel options"),
         Panel::Share => t("Screen sharing panel options"),
     }, move || {
-        let _ = w::menu(&u, &a2, items(&f, panel));
+        let mut items = items(&f, panel);
+        if panel == Panel::Chat {
+            // Its window may be all that is on screen: the way between text nodes goes with it.
+            items.insert(0, crate::text_workspace::menu(&f).icon(w::Icon::ListBullet));
+            items.insert(1, w::MenuItem::separator());
+        }
+        let _ = w::menu(&u, &a2, items);
     }).variant("quiet"))
 }
 

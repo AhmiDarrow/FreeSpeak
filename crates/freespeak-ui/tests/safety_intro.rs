@@ -1,5 +1,5 @@
 //! On a first join the safety numbers show large over the window for a few seconds, then fold
-//! into the strip's Safety number chip, which opens them again; the pointer resting on them
+//! into the strip's lock, which opens them again; the pointer resting on them
 //! keeps them up. The same in every theme, since the strip and the dialog are shared.
 
 #[path = "theme_metro/support.rs"]

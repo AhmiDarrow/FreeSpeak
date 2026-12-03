@@ -1390,10 +1390,10 @@ fn control_shelf(ui: &Ui, fs: &Fs) -> El {
     let f2 = fs.clone();
     let deaf = kit::switch(control_jar(ui, Icon::Deafen, move || mic.get().deafened, w::Icon::Headphones, move || mic.get().deafened), || t("Deafen").to_owned(), move || mic.get().deafened, move || stage::toggle_deafen(&f2));
     w::tooltip(&deaf, t("Stop hearing everyone. Your microphone is not changed."));
-    let held = Signal::new(false);
+    let (held, down) = (Signal::new(false), stage::talk_key_down(fs));
     let (u, f3) = (ui.clone(), fs.clone());
     let hold = show(ui, move || mic.get().mode == VoiceMode::Ptt, move || {
-        kit::hold(control_jar(&u, Icon::Hold, move || held.get(), w::Icon::Mic, || false), &f3, held)
+        kit::hold(control_jar(&u, Icon::Hold, move || held.get() || down.get(), w::Icon::Mic, || false), &f3, held)
     })
     .el();
     let share = w::row(ui)
