@@ -234,6 +234,17 @@ impl AppendLog {
         let valid_end = scan_valid_end(&mut file)?;
         let len = file.metadata()?.len();
         if valid_end < len {
+            // A torn tail after a crash and a bad record mid-file look the same here: keep
+            // what is cut off beside the log, so a bad sector never silently loses history.
+            // Best effort, streamed: a full disk (when torn tails happen) must not keep the
+            // log from opening, and a large tail is never held in memory.
+            let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let mut aside = path.clone().into_os_string();
+            aside.push(format!(".corrupt-{secs}"));
+            let _ = file.seek(SeekFrom::Start(valid_end)).and_then(|_| {
+                let mut out = File::create(&aside)?;
+                std::io::copy(&mut (&file).take(len - valid_end), &mut out)
+            });
             file.set_len(valid_end)?;
             file.sync_all()?;
         }
@@ -407,6 +418,31 @@ fn read_record(file: &mut std::io::Take<impl Read>) -> Result<Option<std::result
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_bad_record_mid_file_keeps_what_follows_aside() {
+        let path = temp_path("corrupt-mid");
+        {
+            let mut log = AppendLog::open(&path).unwrap();
+            for i in 0..3u32 {
+                log.append_durable(REC_CHAT, &[i as u8; 64]).unwrap();
+            }
+        }
+        // Flip a byte inside the first record: everything after it looks invalid.
+        let mut bytes = fs::read(&path).unwrap();
+        let at = HEADER_LEN as usize + REC_PREFIX_LEN + 4;
+        bytes[at] ^= 0xff;
+        fs::write(&path, &bytes).unwrap();
+        drop(AppendLog::open(&path).unwrap());
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let aside: Vec<_> = fs::read_dir(path.parent().unwrap()).unwrap().flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(&format!("{name}.corrupt-")))
+            .map(|e| e.path()).collect();
+        assert_eq!(aside.len(), 1, "the cut-off records are kept beside the log");
+        assert!(fs::metadata(&aside[0]).unwrap().len() >= 3 * 64);
+        let _ = fs::remove_file(&aside[0]);
+        let _ = fs::remove_file(&path);
+    }
 
     fn temp_path(name: &str) -> PathBuf {
         let mut p = std::env::temp_dir();

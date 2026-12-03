@@ -504,14 +504,30 @@ struct Outbound {
     next: u32,
     paused: bool,
     cancelled: bool,
-    /// When a receiver last had it sent again from an earlier piece.
+    /// When a receiver last had pieces sent again.
     rewound: Option<std::time::Instant>,
+    /// Pieces receivers asked for again, taking turns with new ones. A
+    /// receiver never moves `next`, so it cannot hold the file back for everyone.
+    resend: BTreeSet<u32>,
+    /// Whether the last piece sent was one asked for again.
+    resent_last: bool,
+    /// When a piece last went out, or it was offered.
+    sent_at: std::time::Instant,
 }
 
-/// How often receivers may have a transfer sent again from an earlier
-/// piece. Each rewind goes to the whole group, so asking in a loop would
-/// make a large file go out over and over.
+impl Outbound {
+    fn new(manifest: Manifest, path: PathBuf, key: [u8; TRANSFER_KEY_LEN]) -> Self {
+        Self { manifest, path, key, next: 0, paused: false, cancelled: false, rewound: None, resend: BTreeSet::new(), resent_last: false, sent_at: std::time::Instant::now() }
+    }
+}
+
+/// How often receivers may have pieces sent again. Each resend goes to the
+/// whole group, so asking in a loop would make a large file go out over and over.
 const REWIND_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+/// Pieces one receiver's request has sent again, from the first it is missing.
+const RESEND_WINDOW: u32 = 64;
+/// Most pieces waiting to be sent again for one file.
+const MAX_RESEND: usize = 4096;
 
 /// How fast this device sends file pieces. Below what the host relays for
 /// one member ([`RELAY_BYTES_PER_SEC`]), so an honest sender is never cut.
@@ -603,6 +619,54 @@ pub struct TransferManager {
     /// shortcut: kept by leaf and in memory only, so it resets on restart; key it by fingerprint if that matters.
     stored_by: HashMap<u32, u64>,
     swept_at: Option<std::time::Instant>,
+    /// Hand a file whose pieces are all here to [`Self::take_finishing`]
+    /// instead of putting it together at once: the host does that on
+    /// another thread, so a large file does not hold up its voice relay.
+    pub defer_finish: bool,
+    finishing: Vec<FinishJob>,
+}
+
+/// A file whose pieces are all here, to be put together by [`FinishJob::run`]
+/// (off the caller's thread) and handed back with [`TransferManager::finished`].
+pub struct FinishJob {
+    id: TransferId,
+    ib: Inbound,
+}
+
+/// What [`FinishJob::run`] made of a file.
+pub struct Finished {
+    id: TransferId,
+    sender: u32,
+    len: u64,
+    event: TransferEvent,
+}
+
+impl FinishJob {
+    pub fn id(&self) -> TransferId {
+        self.id
+    }
+
+    /// Put the file together. Its pieces go either way; a file that fails leaves nothing.
+    pub fn run(self) -> Finished {
+        let FinishJob { id, ib } = self;
+        let assembled = assemble(&ib);
+        let _ = fs::remove_dir_all(&ib.parts);
+        let (sender, len) = (ib.sender, ib.manifest.total_len);
+        let event = match assembled {
+            Ok(()) => TransferEvent::Completed { id, path: ib.dest, manifest: ib.manifest },
+            Err(e) => {
+                let _ = fs::remove_dir_all(&ib.dir);
+                TransferEvent::Failed { id, reason: e.to_string() }
+            }
+        };
+        Finished { id, sender, len, event }
+    }
+}
+
+impl Finished {
+    pub fn id(&self) -> TransferId {
+        self.id
+    }
 }
 
 impl TransferManager {
@@ -620,6 +684,8 @@ impl TransferManager {
             inbound: HashMap::new(),
             stored_by: HashMap::new(),
             swept_at: None,
+            defer_finish: false,
+            finishing: Vec::new(),
         };
         // Pieces of transfers that stopped before this start; finished files wait for the days set.
         mgr.sweep(0, std::time::SystemTime::now());
@@ -638,6 +704,11 @@ impl TransferManager {
             }
             let path = e.path();
             let age = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| now.duration_since(t).ok()).unwrap_or_default();
+            // A copy of something this device sent is no use once it is not going out.
+            if name.ends_with(".source") {
+                let _ = fs::remove_file(&path);
+                continue;
+            }
             let partial = name.ends_with(".parts") || old_partial(&path);
             if (partial && age >= IDLE_AFTER) || (days > 0 && age.as_secs() >= u64::from(days) * 86_400) {
                 let _ = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
@@ -668,6 +739,18 @@ impl TransferManager {
             let reason = "nothing more arrived for a long time; the sender may have left".to_string();
             out.push((TransferEvent::Failed { id: TransferId(id), reason }, ib.sender));
         }
+        // A file going out is kept while receivers may still ask for it: one
+        // waiting to be accepted asks only once its member says yes.
+        let root = self.root.clone();
+        self.outbound.retain(|_, ob| {
+            let idle = now.saturating_duration_since(ob.sent_at);
+            let sent = ob.next >= ob.manifest.chunk_count && ob.resend.is_empty();
+            let keep = !((ob.cancelled && idle >= IDLE_AFTER) || (sent && idle >= WAITING_AFTER));
+            if !keep {
+                drop_copy(&root, ob);
+            }
+            keep
+        });
         if self.swept_at.is_none_or(|t| now.saturating_duration_since(t) >= SWEEP_EVERY) {
             self.swept_at = Some(now);
             self.sweep(self.keep_days, std::time::SystemTime::now());
@@ -695,20 +778,39 @@ impl TransferManager {
 
     /// Put together a transfer whose pieces are all here, and give back its
     /// place. Its pieces go either way; a file that fails leaves nothing.
-    fn finish(&mut self, id: TransferId) -> TransferEvent {
+    fn finish_now(&mut self, id: TransferId) -> TransferEvent {
         let ib = self.inbound.remove(&id.0).expect("a live transfer");
-        let assembled = assemble(&ib);
-        let _ = fs::remove_dir_all(&ib.parts);
-        match assembled {
-            Ok(()) => {
-                *self.stored_by.entry(ib.sender).or_default() += ib.manifest.total_len;
-                TransferEvent::Completed { id, path: ib.dest, manifest: ib.manifest }
-            }
-            Err(e) => {
-                let _ = fs::remove_dir_all(&ib.dir);
-                TransferEvent::Failed { id, reason: e.to_string() }
+        *self.stored_by.entry(ib.sender).or_default() += ib.manifest.total_len;
+        let done = FinishJob { id, ib }.run();
+        self.finished(done)
+    }
+
+    /// As [`Self::finish_now`], or with [`Self::defer_finish`] queued for
+    /// [`Self::take_finishing`] (nothing to report yet).
+    fn finish(&mut self, id: TransferId) -> Option<TransferEvent> {
+        if !self.defer_finish {
+            return Some(self.finish_now(id));
+        }
+        let ib = self.inbound.remove(&id.0).expect("a live transfer");
+        // Counted now, so the member's share holds while it is put together.
+        *self.stored_by.entry(ib.sender).or_default() += ib.manifest.total_len;
+        self.finishing.push(FinishJob { id, ib });
+        None
+    }
+
+    /// Files queued by [`Self::defer_finish`], to [`FinishJob::run`] and hand back.
+    pub fn take_finishing(&mut self) -> Vec<FinishJob> {
+        std::mem::take(&mut self.finishing)
+    }
+
+    /// A file put together by [`FinishJob::run`]: what to report of it.
+    pub fn finished(&mut self, done: Finished) -> TransferEvent {
+        if matches!(done.event, TransferEvent::Failed { .. }) {
+            if let Some(n) = self.stored_by.get_mut(&done.sender) {
+                *n = n.saturating_sub(done.len);
             }
         }
+        done.event
     }
 
     pub fn offer_path(
@@ -731,18 +833,7 @@ impl TransferManager {
         let id = TransferId::new()?;
         let mut man = plan_manifest(id, name, &mime, meta.len(), sha, flags, chunk_size)?;
         man.key = key;
-        self.outbound.insert(
-            id.0,
-            Outbound {
-                manifest: man.clone(),
-                path: path.to_path_buf(),
-                key,
-                next: 0,
-                paused: false,
-                cancelled: false,
-                rewound: None,
-            },
-        );
+        self.outbound.insert(id.0, Outbound::new(man.clone(), path.to_path_buf(), key));
         Ok(man)
     }
 
@@ -756,9 +847,8 @@ impl TransferManager {
     ) -> Result<(Manifest, PathBuf)> {
         check_policy(bytes.len() as u64, self.max_bytes)?;
         let id = TransferId::new()?;
-        let dir = self.root.join(id.hex());
-        fs::create_dir_all(&dir).map_err(|e| Error::storage(format!("offer: {e}")))?;
-        let path = dir.join("source");
+        // Beside the transfers, never in a folder a received file could share.
+        let path = self.root.join(format!("{}.source", id.hex()));
         crate::storage::atomic_write(&path, bytes)
             .map_err(|e| Error::storage(format!("offer: {e}")))?;
         let flags = flags | flags_for_name(name, bytes);
@@ -766,18 +856,7 @@ impl TransferManager {
         let sha = sha256_bytes(bytes);
         let mut man = plan_manifest(id, name, &mime, bytes.len() as u64, sha, flags, chunk_size)?;
         man.key = key;
-        self.outbound.insert(
-            id.0,
-            Outbound {
-                manifest: man.clone(),
-                path: path.clone(),
-                key,
-                next: 0,
-                paused: false,
-                cancelled: false,
-                rewound: None,
-            },
-        );
+        self.outbound.insert(id.0, Outbound::new(man.clone(), path.clone(), key));
         Ok((man, path))
     }
 
@@ -791,10 +870,13 @@ impl TransferManager {
         if ob.paused || ob.cancelled {
             return Ok(None);
         }
-        if ob.next >= ob.manifest.chunk_count {
-            return Ok(None);
-        }
-        let index = ob.next;
+        let fresh = ob.next < ob.manifest.chunk_count;
+        let again = ob.resend.first().copied().filter(|_| !(fresh && ob.resent_last));
+        let index = match again {
+            Some(i) => i,
+            None if fresh => ob.next,
+            None => return Ok(None),
+        };
         let want = ob.manifest.chunk_len(index) as usize;
         let mut buf = vec![0u8; want];
         let mut f = File::open(&ob.path).map_err(|e| Error::storage(format!("read chunk: {e}")))?;
@@ -804,7 +886,11 @@ impl TransferManager {
         f.read_exact(&mut buf)
             .map_err(|e| Error::storage(format!("read: {e}")))?;
         let ct = seal_chunk(&ob.key, id, index, &buf)?;
-        ob.next += 1;
+        ob.resent_last = again.is_some();
+        if !ob.resend.remove(&index) {
+            ob.next += 1;
+        }
+        ob.sent_at = std::time::Instant::now();
         protocol::encode_app_chunk(id, index, &ct).map(Some)
     }
 
@@ -829,6 +915,7 @@ impl TransferManager {
     pub fn cancel_out(&mut self, id: TransferId) -> Result<()> {
         if let Some(ob) = self.outbound.get_mut(&id.0) {
             ob.cancelled = true;
+            drop_copy(&self.root, ob);
         }
         Ok(())
     }
@@ -870,7 +957,7 @@ impl TransferManager {
         if id_taken(&dir, &parts, sender) {
             return Err(Error::protocol("that transfer id was already used"));
         }
-        let have = if held { BTreeSet::new() } else { start_dirs(&dir, &parts, sender)? };
+        let have = if held { BTreeSet::new() } else { start_dirs(&dir, &parts, sender, &man)? };
         let done = !held && have.len() as u32 == man.chunk_count;
         self.inbound.insert(
             man.id.0,
@@ -892,7 +979,8 @@ impl TransferManager {
         );
         // No piece to wait for: an empty file, or one all here before a restart.
         if done {
-            return Ok(self.finish(man.id));
+            // Small or rare (an empty file, or one all here before a restart): at once.
+            return Ok(self.finish_now(man.id));
         }
         Ok(if held { TransferEvent::Held(man) } else { TransferEvent::Offered(man) })
     }
@@ -930,7 +1018,10 @@ impl TransferManager {
             return Err(Error::protocol("chunk length mismatch"));
         }
         let part = ib.parts.join(format!("chunk-{index:08}"));
-        crate::storage::atomic_write(&part, &pt)
+        // Not synced: a piece cut short by a crash fails the file's hash when
+        // it is put together, and syncing every piece is too slow.
+        private_file(&part)
+            .and_then(|mut f| f.write_all(&pt))
             .map_err(|e| Error::storage(format!("chunk write: {e}")))?;
         ib.have.insert(index);
         ib.progress_at = std::time::Instant::now();
@@ -941,7 +1032,7 @@ impl TransferManager {
         let total = ib.manifest.chunk_count;
         if received == total {
             // A file that does not assemble fails as itself, not as an unknown transfer.
-            return Ok(Some(self.finish(id)));
+            return Ok(self.finish(id));
         }
         Ok(Some(TransferEvent::ChunkStored {
             id,
@@ -963,11 +1054,11 @@ impl TransferManager {
         // since everything so far was dropped.
         if ctl.kind == ControlKind::Request && from.is_none() {
             if let Some(ib) = self.inbound.get_mut(&ctl.id.0).filter(|ib| ib.held && !ib.cancelled) {
-                ib.have = start_dirs(&ib.dir, &ib.parts, ib.sender)?;
+                ib.have = start_dirs(&ib.dir, &ib.parts, ib.sender, &ib.manifest)?;
                 ib.held = false;
                 ib.progress_at = std::time::Instant::now();
                 if ib.have.len() as u32 == ib.manifest.chunk_count {
-                    return Ok(Some(self.finish(ctl.id)));
+                    return Ok(self.finish(ctl.id));
                 }
                 return Ok(Some(TransferEvent::Resumed { id: ctl.id }));
             }
@@ -1019,24 +1110,31 @@ impl TransferManager {
                 }
                 ControlKind::Cancel if from.is_none() => {
                     ob.cancelled = true;
+                    drop_copy(&self.root, ob);
                     Some(TransferEvent::Cancelled { id: ctl.id })
                 }
-                ControlKind::Request if ctl.index < ob.manifest.chunk_count => {
-                    let now = std::time::Instant::now();
-                    let back = ctl.index < ob.next;
-                    if from.is_some() {
-                        // A receiver may ask for pieces again, not skip any:
-                        // skipping ahead would leave every other receiver
-                        // without them. And it may ask again only so often.
-                        if ctl.index > ob.next || (back && ob.rewound.is_some_and(|t| now.duration_since(t) < REWIND_EVERY)) {
-                            return Ok(None);
-                        }
-                    }
-                    if back {
-                        ob.rewound = Some(now);
-                    }
+                // This device's own user may send it again from any piece.
+                ControlKind::Request if from.is_none() && ctl.index < ob.manifest.chunk_count => {
                     ob.next = ctl.index;
                     ob.paused = false;
+                    None
+                }
+                ControlKind::Request if ctl.index < ob.manifest.chunk_count => {
+                    // A receiver has pieces it missed sent again, never
+                    // moving the file for everyone (one asking for the first
+                    // piece over and over would stop a large file finishing),
+                    // never skipping any, and only so often.
+                    let now = std::time::Instant::now();
+                    if ctl.index >= ob.next || ob.rewound.is_some_and(|t| now.duration_since(t) < REWIND_EVERY) {
+                        return Ok(None);
+                    }
+                    ob.rewound = Some(now);
+                    // As many pieces as the sender sends between two asks, so a late or
+                    // held receiver catches up at full speed; MAX_RESEND still bounds it.
+                    let per_gap = (SEND_BYTES_PER_SEC * REWIND_EVERY.as_secs() / u64::from(ob.manifest.chunk_size.max(1))) as u32;
+                    let end = ob.next.min(ctl.index.saturating_add(per_gap.max(RESEND_WINDOW)));
+                    let room = MAX_RESEND.saturating_sub(ob.resend.len());
+                    ob.resend.extend((ctl.index..end).take(room));
                     None
                 }
                 _ => None,
@@ -1105,18 +1203,7 @@ impl TransferManager {
         let sha = sha256_file(path)?;
         let mut man = plan_manifest(id, name, &mime, meta.len(), sha, flags, chunk_size)?;
         man.key = key;
-        self.outbound.insert(
-            id.0,
-            Outbound {
-                manifest: man.clone(),
-                path: path.to_path_buf(),
-                key,
-                next: 0,
-                paused: false,
-                cancelled: false,
-                rewound: None,
-            },
-        );
+        self.outbound.insert(id.0, Outbound::new(man.clone(), path.to_path_buf(), key));
         Ok(man)
     }
 
@@ -1130,9 +1217,8 @@ impl TransferManager {
         chunk_size: u32,
     ) -> Result<(Manifest, PathBuf)> {
         check_policy(bytes.len() as u64, self.max_bytes)?;
-        let dir = self.root.join(id.hex());
-        fs::create_dir_all(&dir).map_err(|e| Error::storage(format!("offer: {e}")))?;
-        let path = dir.join("source");
+        // Beside the transfers, never in a folder a received file could share.
+        let path = self.root.join(format!("{}.source", id.hex()));
         crate::storage::atomic_write(&path, bytes)
             .map_err(|e| Error::storage(format!("offer: {e}")))?;
         let flags = flags | flags_for_name(name, bytes);
@@ -1140,18 +1226,7 @@ impl TransferManager {
         let sha = sha256_bytes(bytes);
         let mut man = plan_manifest(id, name, &mime, bytes.len() as u64, sha, flags, chunk_size)?;
         man.key = key;
-        self.outbound.insert(
-            id.0,
-            Outbound {
-                manifest: man.clone(),
-                path: path.clone(),
-                key,
-                next: 0,
-                paused: false,
-                cancelled: false,
-                rewound: None,
-            },
-        );
+        self.outbound.insert(id.0, Outbound::new(man.clone(), path.clone(), key));
         Ok((man, path))
     }
 
@@ -1159,7 +1234,7 @@ impl TransferManager {
     pub fn pending_out_ids(&self) -> Vec<TransferId> {
         self.outbound
             .iter()
-            .filter(|(_, o)| !o.paused && !o.cancelled && o.next < o.manifest.chunk_count)
+            .filter(|(_, o)| !o.paused && !o.cancelled && (o.next < o.manifest.chunk_count || !o.resend.is_empty()))
             .map(|(id, _)| TransferId(*id))
             .collect()
     }
@@ -1181,13 +1256,25 @@ impl TransferManager {
     }
 }
 
-fn assemble(ib: &Inbound) -> Result<()> {
+/// Remove the copy this device made of a file it sends, if it made one (a
+/// file sent from its own place stays where it is).
+fn drop_copy(root: &Path, ob: &Outbound) {
+    if ob.path.parent() == Some(root) {
+        let _ = fs::remove_file(&ob.path);
+    }
+}
+
+/// A file only this user may read: what others sent.
+fn private_file(path: &Path) -> std::io::Result<File> {
     let mut opts = OpenOptions::new();
     opts.create(true).truncate(true).write(true);
-    // Only this user may read what others sent.
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-    let mut out = opts.open(&ib.dest).map_err(|e| Error::storage(format!("assemble: {e}")))?;
+    opts.open(path)
+}
+
+fn assemble(ib: &Inbound) -> Result<()> {
+    let mut out = private_file(&ib.dest).map_err(|e| Error::storage(format!("assemble: {e}")))?;
     let mut hasher = Sha256::new();
     let mut written: u64 = 0;
     for i in 0..ib.manifest.chunk_count {
@@ -1205,33 +1292,50 @@ fn assemble(ib: &Inbound) -> Result<()> {
         out.write_all(&data)
             .map_err(|e| Error::storage(format!("assemble write: {e}")))?;
     }
-    out.flush().ok();
     let d = hasher.finalize();
     if d.as_slice() != ib.manifest.sha256 {
+        drop(out);
         let _ = fs::remove_file(&ib.dest);
         return Err(Error::protocol("transfer sha256 mismatch"));
     }
+    // Pieces are written without syncing; the finished file is synced once.
+    out.sync_all().map_err(|e| Error::storage(format!("assemble sync: {e}")))?;
+    drop(out);
+    crate::link_safety::mark_from_internet(&ib.dest);
     Ok(())
 }
 
 /// Make a transfer's folders and read which pieces it has. A folder from
 /// before pieces had their own is started again.
-fn start_dirs(dir: &Path, parts: &Path, sender: u32) -> Result<BTreeSet<u32>> {
+fn start_dirs(dir: &Path, parts: &Path, sender: u32, man: &Manifest) -> Result<BTreeSet<u32>> {
     if old_partial(dir) {
         let _ = fs::remove_dir_all(dir);
     }
     if id_taken(dir, parts, sender) {
         return Err(Error::protocol("that transfer id was already used"));
     }
+    // Pieces of another file under this id (offered again changed) are no use.
+    let plan: String = format!("{} {} {}", man.total_len, man.chunk_size, man.sha256.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    if fs::read_to_string(parts.join(PLAN_FILE)).is_ok_and(|p| p != plan) {
+        let _ = fs::remove_dir_all(parts);
+    }
     fs::create_dir_all(dir)
         .and_then(|_| fs::create_dir_all(parts))
         .and_then(|_| fs::write(parts.join(SENDER_FILE), sender.to_string()))
+        .and_then(|_| fs::write(parts.join(PLAN_FILE), &plan))
         .map_err(|e| Error::storage(format!("inbound: {e}")))?;
-    load_have(parts)
+    let mut have = load_have(parts)?;
+    // Pieces are not synced, so one cut short by a crash is asked for again.
+    have.retain(|&i| {
+        i < man.chunk_count && fs::metadata(parts.join(format!("chunk-{i:08}"))).is_ok_and(|m| m.len() == u64::from(man.chunk_len(i)))
+    });
+    Ok(have)
 }
 
 /// Who started a transfer's pieces, kept beside them so a restart remembers.
 const SENDER_FILE: &str = "sender";
+/// The file the pieces are of (length, piece size, hash), so pieces of another are never used.
+const PLAN_FILE: &str = "plan";
 
 /// True when this id already names a finished file, or pieces another member
 /// sent: reusing it would write over someone else's file.
@@ -1361,6 +1465,40 @@ mod tests {
     }
 
     #[test]
+    fn a_deferred_finish_is_put_together_by_its_job() {
+        let root = tmp();
+        let mut tx = TransferManager::new(root.join("t"), DEFAULT_HOST_MAX_BYTES).unwrap();
+        let key = [5u8; 16];
+        let mut rx = TransferManager::new(root.join("r"), DEFAULT_HOST_MAX_BYTES).unwrap();
+        rx.defer_finish = true;
+        for (name, body, corrupt) in [("a.txt", &b"first file"[..], false), ("b.txt", &b"second file"[..], true)] {
+            let (man, _) = tx.offer_bytes(name, body, 0, key, MIN_CHUNK_SIZE).unwrap();
+            let mut man_rx = man.clone();
+            if corrupt {
+                man_rx.sha256 = [0u8; 32];
+            }
+            rx.on_manifest(man_rx, key, 7).unwrap();
+            let p = tx.next_chunk_payload(man.id).unwrap().unwrap();
+            let AppPayload::Chunk { id, index, ciphertext } = protocol::decode_app_payload(&p).unwrap() else { panic!() };
+            // Nothing to report yet: the caller puts it together elsewhere.
+            assert!(rx.on_chunk(id, index, &ciphertext, 7).unwrap().is_none());
+            let jobs = rx.take_finishing();
+            assert_eq!(jobs.len(), 1);
+            assert!(rx.take_finishing().is_empty());
+            let done = jobs.into_iter().next().unwrap().run();
+            assert_eq!(done.id(), man.id);
+            match rx.finished(done) {
+                TransferEvent::Completed { path, .. } if !corrupt => assert_eq!(fs::read(path).unwrap(), body),
+                TransferEvent::Failed { .. } if corrupt => {}
+                _ => panic!("wrong outcome for {name}"),
+            }
+        }
+        // Only the file that was kept counts toward the member's share.
+        assert_eq!(rx.stored_by.get(&7).copied(), Some(10));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn a_file_that_must_be_accepted_touches_no_disk_until_it_is() {
         let root = tmp();
         let mut tx = TransferManager::new(root.join("t"), DEFAULT_HOST_MAX_BYTES).unwrap();
@@ -1483,16 +1621,117 @@ mod tests {
         // Skipping ahead would leave everyone else without those pieces.
         tx.on_control(ask(8), Some(7)).unwrap();
         assert_eq!(next(&tx), 4, "a receiver skipped pieces for everyone");
-        // Asking again from the start: once.
+        // Asking again from the start: what it missed is sent again, once,
+        // and the file goes on for everyone from where it was.
         tx.on_control(ask(0), Some(7)).unwrap();
-        assert_eq!(next(&tx), 0);
+        assert_eq!(next(&tx), 4, "a receiver rewound the file for everyone");
+        assert_eq!(tx.outbound[&man.id.0].resend, (0..4).collect::<BTreeSet<u32>>());
         tx.next_chunk_payload(man.id).unwrap();
+        tx.outbound.get_mut(&man.id.0).unwrap().resend.clear();
         tx.on_control(ask(0), Some(7)).unwrap();
-        assert_eq!(next(&tx), 1, "a receiver rewound the transfer again at once");
+        assert!(tx.outbound[&man.id.0].resend.is_empty(), "a receiver had pieces sent again at once");
         // This device's own user is not limited.
         tx.on_control(ask(0), None).unwrap();
         assert_eq!(next(&tx), 0);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_receiver_asking_for_the_first_piece_forever_cannot_stop_a_large_file() {
+        let root = tmp();
+        let mut tx = TransferManager::new(root.join("t"), DEFAULT_HOST_MAX_BYTES).unwrap();
+        let mut rx = TransferManager::new(root.join("r"), DEFAULT_HOST_MAX_BYTES).unwrap();
+        let count = RESEND_WINDOW * 3;
+        let data: Vec<u8> = (0..MIN_CHUNK_SIZE * count).map(|n| (n % 253) as u8).collect();
+        let (man, _) = tx.offer_bytes("big.bin", &data, 0, [8; 16], MIN_CHUNK_SIZE).unwrap();
+        rx.on_manifest(man.clone(), man.key, 7).unwrap();
+        let ask0 = TransferControl { id: man.id, kind: ControlKind::Request, index: 0 };
+        let (mut sent, mut done) = (0u32, None);
+        while done.is_none() {
+            let p = tx.next_chunk_payload(man.id).unwrap().expect("more to send");
+            sent += 1;
+            let AppPayload::Chunk { id, index, ciphertext } = protocol::decode_app_payload(&p).unwrap() else { panic!() };
+            if let Some(TransferEvent::Completed { path, .. }) = rx.on_chunk(id, index, &ciphertext, 7).unwrap() {
+                done = Some(path);
+            }
+            // A hostile member asks for piece 0 as often as it is allowed (time passes).
+            tx.outbound.get_mut(&man.id.0).unwrap().rewound = None;
+            tx.on_control(ask0.clone(), Some(9)).unwrap();
+            assert!(tx.outbound[&man.id.0].resend.len() <= MAX_RESEND);
+            assert!(sent <= count * 2 + 1, "asking held the file back");
+        }
+        assert_eq!(fs::read(done.expect("the file finished")).unwrap(), data);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn copies_of_sent_files_go_when_cancelled_sent_long_ago_or_left_by_a_restart() {
+        let root = tmp();
+        let t = root.join("t");
+        let mut tx = TransferManager::new(&t, DEFAULT_HOST_MAX_BYTES).unwrap();
+        tx.keep_days = 0;
+        let (a, pa) = tx.offer_bytes("a.bin", b"aaa", 0, [1; 16], MIN_CHUNK_SIZE).unwrap();
+        let (b, pb) = tx.offer_bytes("b.bin", b"bbb", 0, [1; 16], MIN_CHUNK_SIZE).unwrap();
+        assert!(pa.exists() && pb.exists());
+        tx.on_control(TransferControl { id: a.id, kind: ControlKind::Cancel, index: 0 }, None).unwrap();
+        assert!(!pa.exists(), "a cancelled file's copy stayed");
+        while tx.next_chunk_payload(b.id).unwrap().is_some() {}
+        let now = std::time::Instant::now();
+        tx.evict_idle(now);
+        assert!(pb.exists() && tx.is_outbound(b.id), "a file just sent was dropped while receivers may ask");
+        tx.evict_idle(now + WAITING_AFTER);
+        assert!(!pb.exists() && !tx.is_outbound(b.id) && !tx.is_outbound(a.id), "sent files stayed forever");
+        // A copy a restart left behind goes; a received file named like one stays.
+        let (_, pc) = tx.offer_bytes("c.bin", b"ccc", 0, [1; 16], MIN_CHUNK_SIZE).unwrap();
+        fs::create_dir_all(t.join("dd")).unwrap();
+        fs::write(t.join("dd").join("source"), "a file someone sent").unwrap();
+        drop(tx);
+        let _tx = TransferManager::new(&t, DEFAULT_HOST_MAX_BYTES).unwrap();
+        assert!(!pc.exists(), "a copy outlived a restart");
+        assert!(t.join("dd").join("source").exists(), "a received file was swept");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pieces_of_another_file_or_cut_short_are_asked_for_again_after_a_restart() {
+        let root = tmp();
+        let r = root.join("r");
+        let mut tx = TransferManager::new(root.join("t"), DEFAULT_HOST_MAX_BYTES).unwrap();
+        let id = TransferId([6; 16]);
+        let data = vec![1u8; MIN_CHUNK_SIZE as usize * 4];
+        let man = tx.offer_bytes_with_id(id, "x.bin", &data, 0, [6; 16], MIN_CHUNK_SIZE).unwrap().0;
+        let mut rx = TransferManager::new(&r, DEFAULT_HOST_MAX_BYTES).unwrap();
+        rx.on_manifest(man.clone(), man.key, 7).unwrap();
+        for _ in 0..3 {
+            let p = tx.next_chunk_payload(id).unwrap().unwrap();
+            let AppPayload::Chunk { index, ciphertext, .. } = protocol::decode_app_payload(&p).unwrap() else { panic!() };
+            rx.on_chunk(id, index, &ciphertext, 7).unwrap();
+        }
+        drop(rx);
+        // A piece cut short by a crash is not counted.
+        let parts = r.join(format!("{}.parts", id.hex()));
+        fs::write(parts.join("chunk-00000002"), b"cut").unwrap();
+        let mut rx = TransferManager::new(&r, DEFAULT_HOST_MAX_BYTES).unwrap();
+        rx.on_manifest(man.clone(), man.key, 7).unwrap();
+        assert_eq!(rx.missing_indices(id), vec![2, 3]);
+        drop(rx);
+        // The same id offered again as a smaller, different file starts over and finishes.
+        let mut tx = TransferManager::new(root.join("t2"), DEFAULT_HOST_MAX_BYTES).unwrap();
+        let small = vec![2u8; MIN_CHUNK_SIZE as usize * 2];
+        let man2 = tx.offer_bytes_with_id(id, "x.bin", &small, 0, [6; 16], MIN_CHUNK_SIZE).unwrap().0;
+        let mut rx = TransferManager::new(&r, DEFAULT_HOST_MAX_BYTES).unwrap();
+        rx.on_manifest(man2.clone(), man2.key, 7).unwrap();
+        assert_eq!(rx.missing_indices(id), vec![0, 1]);
+        let Some(TransferEvent::Completed { path, .. }) = deliver_all(&mut tx, &mut rx, &man2) else { panic!("never completed") };
+        assert_eq!(fs::read(&path).unwrap(), small);
+        // What arrived is marked as from the internet.
+        #[cfg(windows)]
+        {
+            let mut zone = path.as_os_str().to_owned();
+            zone.push(":Zone.Identifier");
+            assert!(fs::read_to_string(PathBuf::from(zone)).unwrap().contains("ZoneId=3"));
+        }
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

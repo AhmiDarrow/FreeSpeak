@@ -372,14 +372,21 @@ mod imp {
         base.join("freespeak")
     }
 
-    fn private_dir(dir: &Path) -> io::Result<()> {
-        if !dir.exists() {
+    pub(super) fn private_dir(dir: &Path) -> io::Result<()> {
+        // Not followed through a link: in the shared temp folder anyone may plant one.
+        if std::fs::symlink_metadata(dir).is_err() {
             std::fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
                 .create(dir)?;
         }
-        let meta = std::fs::metadata(dir)?;
+        let meta = std::fs::symlink_metadata(dir)?;
+        if !meta.file_type().is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{} is not a folder", dir.display()),
+            ));
+        }
         // SAFETY: getuid has no preconditions.
         let me = unsafe { libc::getuid() };
         use std::os::unix::fs::MetadataExt;
@@ -628,6 +635,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn private_dir_refuses_a_planted_link() {
+        let root = tmp("link");
+        let real = root.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(imp::private_dir(&link).is_err());
+        assert!(imp::private_dir(&root.join("fresh")).is_ok());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

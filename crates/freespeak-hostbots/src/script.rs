@@ -169,6 +169,9 @@ fn loaded(v: Option<&str>) -> Value {
     }
 }
 
+/// The actions a tick produced, and the first timer failure, if any.
+pub type TickResult = (Vec<(Action, String, u64)>, std::result::Result<(), Failure>);
+
 impl LuaBot {
     /// Load `source`. A script that does not load is refused with the line
     /// it fails on ("script:12: …").
@@ -271,7 +274,14 @@ impl LuaBot {
         r.map(|_| acts)
     }
 
-    pub fn on_tick(&mut self, now: u64) -> std::result::Result<Vec<(Action, String, u64)>, Failure> {
+    /// What the timers did, and the first failure, if any: one timer failing
+    /// does not take away what the others did.
+    pub fn on_tick(&mut self, now: u64) -> TickResult {
+        let r = self.run_timers(now);
+        (self.take(), r)
+    }
+
+    fn run_timers(&mut self, now: u64) -> std::result::Result<(), Failure> {
         // One budget for on_load and every due timer: many timers each just under the limit
         // must not add up to many times it.
         let mut b = self.budget();
@@ -294,10 +304,18 @@ impl LuaBot {
             }
             names
         };
+        // They are already off the list: one failing must not lose the others.
+        let mut first = None;
         for name in due {
-            self.call("on_timer", &[Value::Str(name)], now, &mut b)?;
+            match self.call("on_timer", &[Value::Str(name)], now, &mut b) {
+                Err(e @ Failure::Limit(_)) => return Err(e),
+                Err(e) => {
+                    first.get_or_insert(e);
+                }
+                Ok(_) => {}
+            }
         }
-        Ok(self.take())
+        first.map_or(Ok(()), Err)
     }
 }
 

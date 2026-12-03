@@ -121,6 +121,11 @@ pub enum Action {
 }
 
 impl Action {
+    /// Delete, mute, unmute and kick: never held back by the action limit.
+    pub fn is_moderation(&self) -> bool {
+        matches!(self, Self::Delete { .. } | Self::Mute { .. } | Self::Kick { .. })
+    }
+
     /// What it does, in plain words (for the audit log).
     pub fn describe(&self) -> String {
         match self {
@@ -470,6 +475,9 @@ const MAX_RUN_DEPTH: usize = 4;
 /// Rule runs and actions one bot may do for one event or tick: depth alone
 /// lets a rule of many `run`s fan out to millions.
 const MAX_RULE_WORK: usize = 1000;
+/// `matches` steps one bot may take for one event: enough for every rule to
+/// scan a long message, while a pathological pattern cannot stall the host.
+const GLOB_STEPS: usize = 20_000_000;
 /// Script time all bots' timers get each second, and the most saved up: a quarter of the
 /// host's thread at most, however many bots there are.
 const TICK_SCRIPT_US_PER_SEC: i64 = 250_000;
@@ -481,6 +489,10 @@ const MAX_CARDS: usize = 500;
 /// Events one member may cause in a minute; more are ignored, so one
 /// person cannot use up a bot's actions for everyone.
 pub const MEMBER_EVENTS_PER_MINUTE: u32 = 20;
+/// Script time one member's events may use a minute, across all bots. Each
+/// member has their own, so one member's flood cannot use up the time the
+/// scripts (moderation among them) need for everyone else.
+const MEMBER_SCRIPT_US_PER_MINUTE: i64 = 500_000;
 /// Hosts on one bot's web list.
 pub const MAX_WEB_HOSTS: usize = 16;
 /// Web requests and checks one bot may make a minute.
@@ -539,7 +551,7 @@ impl Running {
             match v.as_slice() {
                 ["unmute", member, due] => {
                     if let (Ok(member), Ok(due)) = (member.parse(), due.parse()) {
-                        if self.later.len() < MAX_LATER {
+                        if self.later.len() < 2 * MAX_LATER {
                             self.later.push((due, Action::Mute { member, muted: false }, "a timeout ending".into()));
                         }
                     }
@@ -588,10 +600,17 @@ pub struct Engine {
     newly_paused: Vec<(u32, String)>,
     /// Actions dropped for going over a bot's limit since the host last asked.
     dropped: Vec<(u32, String)>,
-    /// Events each member caused this minute: fingerprint -> (minute, count).
-    member_events: HashMap<String, (u64, u32)>,
+    /// Events each member caused this minute: fingerprint -> (minute, count, script microseconds left).
+    member_events: HashMap<String, (u64, u32, i64)>,
+    /// The event being handled comes from a member over their share: only moderation runs.
+    over_cap: bool,
+    /// The event's text, lower-cased once for every rule.
+    event_text: String,
     /// Rule work left for the bot and event being handled, and whether running out was reported.
     work: (usize, bool),
+    /// Pattern-matching steps left for the bot and event being handled.
+    /// and whether running out was reported.
+    glob_steps: (usize, bool),
     /// Script time all bots' timers may still use: (when last refilled, microseconds left).
     script_time: (u64, i64),
     /// Where the next tick starts in the bot list.
@@ -612,6 +631,9 @@ impl Engine {
             dropped: Vec::new(),
             member_events: HashMap::new(),
             work: (MAX_RULE_WORK, false),
+            glob_steps: (GLOB_STEPS, false),
+            over_cap: false,
+            event_text: String::new(),
             script_time: (0, TICK_SCRIPT_US_MAX),
             tick_turn: 0,
             open_rooms: HashMap::new(),
@@ -678,6 +700,12 @@ impl Engine {
             },
             BotKind::Script(src) => (Vec::new(), Some(src.clone())),
         };
+        let mut rules = rules;
+        for c in rules.iter_mut().flat_map(|r| r.conds.iter_mut()) {
+            if let Cond::Contains(t) | Cond::StartsWith(t) | Cond::Is(t) | Cond::Matches(t) = c {
+                *t = t.to_lowercase();
+            }
+        }
         let script = match script {
             Some(src) => Some(script::LuaBot::new(&src, &config.limits, store.clone())?),
             None => None,
@@ -864,20 +892,27 @@ impl Engine {
         }
         // One member's share of the bots' attention (the host's own user
         // is not limited).
-        if m.id != 0 && !m.fingerprint.is_empty() {
+        let mut over = false;
+        let member = (m.id != 0 && !m.fingerprint.is_empty()).then(|| m.fingerprint.clone());
+        if let Some(fp) = &member {
             let minute = now / 60;
             if self.member_events.len() > 100_000 {
-                self.member_events.retain(|_, (mi, _)| *mi == minute);
+                self.member_events.retain(|_, (mi, _, _)| *mi == minute);
             }
-            let e = self.member_events.entry(m.fingerprint.clone()).or_insert((minute, 0));
+            let e = self.member_events.entry(fp.clone()).or_insert((minute, 0, MEMBER_SCRIPT_US_PER_MINUTE));
             if e.0 != minute {
-                *e = (minute, 0);
+                *e = (minute, 0, MEMBER_SCRIPT_US_PER_MINUTE);
             }
             e.1 += 1;
-            if e.1 > MEMBER_EVENTS_PER_MINUTE {
-                return Vec::new();
-            }
+            over = e.1 > MEMBER_EVENTS_PER_MINUTE;
         }
+        // Over the cap, messages still go through the moderation rules (and
+        // nothing else: no scripts, no saved values); other events are ignored.
+        if over && !matches!(ev, Event::Message { .. }) {
+            return Vec::new();
+        }
+        self.over_cap = over;
+        self.event_text = ev.text().to_lowercase();
         let mut out = Vec::new();
         let only = match ev {
             Event::Button { to, .. } if *to != 0 => Some(*to),
@@ -911,23 +946,42 @@ impl Engine {
             };
             let mut acts = Vec::new();
             self.work = (MAX_RULE_WORK, false);
+            self.glob_steps = (GLOB_STEPS, false);
             for i in picked {
                 self.fire(id, i, Some(ev), now, 0, &mut acts);
             }
-            if self.bots[&id].script.is_some() {
+            let left = member.as_ref().map_or(1, |fp| self.member_events[fp].2);
+            if !over && self.bots[&id].script.is_some() && left > 0 {
+                let start = std::time::Instant::now();
                 self.run_script(id, ScriptCall::Event(ev), now, &mut acts);
+                let spent = i64::try_from(start.elapsed().as_micros()).unwrap_or(i64::MAX);
+                if let Some(e) = member.as_ref().and_then(|fp| self.member_events.get_mut(fp)) {
+                    e.2 = e.2.saturating_sub(spent);
+                    if e.2 <= 0 {
+                        self.dropped.push((id, "one member used up their script time for this minute: scripts skip their events until the next".into()));
+                    }
+                }
+            }
+            if over {
+                acts.retain(|(a, _, _)| a.is_moderation());
             }
             self.admit(id, acts, now, &mut out);
         }
+        self.over_cap = false;
+        self.event_text.clear();
         out
+    }
+
+    fn refill_script_time(&mut self, now: u64) {
+        let (last, left) = self.script_time;
+        let refill = now.saturating_sub(last).min(60) as i64 * TICK_SCRIPT_US_PER_SEC;
+        self.script_time = (now.max(last), left.saturating_add(refill).min(TICK_SCRIPT_US_MAX));
     }
 
     /// Time passed: timed rules, script timers, and anything waiting.
     pub fn tick(&mut self, now: u64) -> Vec<Out> {
         let mut out = Vec::new();
-        let (last, left) = self.script_time;
-        let refill = now.saturating_sub(last).min(60) as i64 * TICK_SCRIPT_US_PER_SEC;
-        self.script_time = (now, left.saturating_add(refill).min(TICK_SCRIPT_US_MAX));
+        self.refill_script_time(now);
         let mut ids = self.ids();
         let n = ids.len().max(1);
         // Whoever had to wait last time goes first, so no bot waits for ever.
@@ -962,6 +1016,7 @@ impl Engine {
                 (0..r.rules.len()).filter(|i| r.rules[*i].enabled && r.due[*i].is_some_and(|t| t <= now)).collect()
             };
             self.work = (MAX_RULE_WORK, false);
+            self.glob_steps = (GLOB_STEPS, false);
             for i in due {
                 let r = self.bots.get_mut(&id).unwrap();
                 let offset = r.config.utc_offset_minutes;
@@ -1040,6 +1095,9 @@ impl Engine {
 
     /// Run rule `i` of bot `id` if its conditions hold, adding what it does to `acts`.
     fn fire(&mut self, id: u32, i: usize, ev: Option<&Event>, now: u64, depth: usize, acts: &mut Vec<(Action, String, u64)>) {
+        if self.over_cap && !{ let rules = &self.bots[&id].rules; rules[i].moderates_via(rules) } {
+            return;
+        }
         if !self.spend(id) {
             return;
         }
@@ -1052,15 +1110,28 @@ impl Engine {
         let rule = &rules[i];
         let member_fp = ev.map(|e| e.member().fingerprint.clone()).unwrap_or_default();
         let mut rolls = chance_rolls.into_iter();
-        {
+        if !rule.conds.is_empty() {
+            // The text this bot may read: all of it (lower-cased by `handle`) or none.
+            let text: &str = if ev.is_some_and(|e| !e.text().is_empty()) { &self.event_text } else { "" };
             let store = r.store.lock().unwrap();
             for c in &rule.conds {
-                if !cond_holds(c, ev, &store, &r.last_run, i, now, &mut rolls) {
+                let mut held = cond_holds(c, ev, text, &mut self.glob_steps.0, &store, &r.last_run, i, now, &mut rolls);
+                // Matching gave up: a message built to be too hard to match
+                // must not slip past moderation, so a moderation rule counts it.
+                if !held && matches!(c, Cond::Matches(_)) && self.glob_steps.0 == 0 {
+                    held = rule.moderates_via(&rules);
+                    if !self.glob_steps.1 {
+                        self.glob_steps.1 = true;
+                        self.dropped.push((id, "a message was too hard to match: moderation rules counted it as a match, the rest as none".into()));
+                    }
+                }
+                if !held {
                     return;
                 }
             }
         }
-        for c in &rule.conds {
+        // Over the share, nothing is remembered: no cooldowns, no values.
+        for c in rule.conds.iter().filter(|_| !self.over_cap) {
             if let Cond::Cooldown { per_member, .. } = c {
                 let who = if *per_member { member_fp.clone() } else { String::new() };
                 r.last_run.insert((i, who), now);
@@ -1075,6 +1146,7 @@ impl Engine {
             let text_of = |e: &mut Engine, t: &str| e.expand(id, t, ev);
             match d {
                 Do::Wait(s) => delay = delay.saturating_add(*s),
+                Do::Set { .. } | Do::Add { .. } if self.over_cap => {}
                 Do::Set { scope, key, value } => {
                     let v = text_of(self, value);
                     let owner = owner_of(*scope, ev);
@@ -1197,18 +1269,20 @@ impl Engine {
     fn run_script(&mut self, id: u32, call: ScriptCall, now: u64, acts: &mut Vec<(Action, String, u64)>) {
         let r = self.bots.get_mut(&id).unwrap();
         let Some(lua) = r.script.as_mut() else { return };
-        let result = match call {
-            ScriptCall::Event(ev) => lua.on_event(ev, now),
+        let (list, result) = match call {
+            ScriptCall::Event(ev) => split(lua.on_event(ev, now)),
+            // The timers that did run keep what they did, even when another failed.
             ScriptCall::Tick => lua.on_tick(now),
-            ScriptCall::Web(reply) => lua.on_web(reply, now),
+            ScriptCall::Web(reply) => split(lua.on_web(reply, now)),
         };
         match result {
-            Ok(list) => {
+            Ok(()) => {
                 r.errors = 0;
                 acts.extend(list);
             }
             Err(script::Failure::Limit(what)) => self.pause(id, &format!("its script went over its {what} limit")),
             Err(script::Failure::Error(msg)) => {
+                acts.extend(list);
                 let r = self.bots.get_mut(&id).unwrap();
                 r.errors += 1;
                 if r.errors >= PAUSE_AFTER_ERRORS {
@@ -1228,7 +1302,24 @@ impl Engine {
         }
         let r = self.bots.get_mut(&id).unwrap();
         let mut dropped = 0u32;
-        for (a, why, delay) in acts {
+        let mut acts = acts.into_iter().peekable();
+        while let Some((a, why, delay)) = acts.next() {
+            // A timeout's mute goes out only if its unmute can wait too.
+            if let Action::Mute { member, muted: true } = &a {
+                if let Some((Action::Mute { member: m2, muted: false }, _, d2)) = acts.peek() {
+                    if m2 == member && *d2 > 0 {
+                        let mute_waits = delay > 0;
+                        if (mute_waits && r.later.len() >= MAX_LATER) || r.later.len() + usize::from(mute_waits) >= 2 * MAX_LATER {
+                            acts.next();
+                            dropped += 2;
+                            continue;
+                        }
+                    }
+                }
+            }
+            // Moderation is never rate-limited: a flood must not be what lets
+            // banned words through. Only the end of a timeout gets the extra room to wait.
+            let exempt = a.is_moderation();
             let unmute = matches!(a, Action::Mute { muted: false, .. });
             if delay > 0 {
                 if r.later.len() < MAX_LATER || (unmute && r.later.len() < 2 * MAX_LATER) {
@@ -1249,7 +1340,7 @@ impl Engine {
                 }
                 r.web_window.1 += 1;
             }
-            if !unmute {
+            if !exempt {
                 let minute = now / 60;
                 if r.window.0 != minute {
                     r.window = (minute, 0);
@@ -1292,6 +1383,10 @@ impl Engine {
                 }
             }
             rest = &after[close + 1..];
+            if out.len() > crate::bots::MAX_RICH_TEXT {
+                rest = "";
+                break;
+            }
         }
         out.push_str(rest);
         if out.len() > crate::bots::MAX_RICH_TEXT {
@@ -1413,6 +1508,7 @@ impl Engine {
             return Vec::new();
         }
         let mut acts = Vec::new();
+        e.event_text = ev.map(Event::text).unwrap_or("").to_lowercase();
         e.fire(u32::MAX, 0, ev, now, 0, &mut acts);
         acts.into_iter().map(|(a, _, _)| a).collect()
     }
@@ -1458,25 +1554,37 @@ fn triggers(when: &When, ev: &Event) -> bool {
     }
 }
 
+type Acts = Vec<(Action, String, u64)>;
+
+fn split(r: std::result::Result<Acts, script::Failure>) -> (Acts, std::result::Result<(), script::Failure>) {
+    match r {
+        Ok(list) => (list, Ok(())),
+        Err(e) => (Vec::new(), Err(e)),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn cond_holds(
     c: &Cond,
     ev: Option<&Event>,
+    text: &str,
+    glob_steps: &mut usize,
     store: &Store,
     last_run: &HashMap<(usize, String), u64>,
     rule: usize,
     now: u64,
     rolls: &mut impl Iterator<Item = u64>,
 ) -> bool {
-    let text = ev.map(Event::text).unwrap_or("").to_lowercase();
     match c {
         Cond::Room(r) => ev.and_then(Event::room) == Some(*r),
         Cond::NotRoom(r) => ev.and_then(Event::room) != Some(*r),
         Cond::HasRole(r) => ev.is_some_and(|e| e.member().role == *r),
         Cond::LacksRole(r) => ev.is_some_and(|e| e.member().role != *r),
-        Cond::Contains(t) => text.contains(&t.to_lowercase()),
-        Cond::StartsWith(t) => text.starts_with(&t.to_lowercase()),
-        Cond::Is(t) => text.trim() == t.to_lowercase().trim(),
-        Cond::Matches(p) => rules::glob(p, &text),
+        // The rule's text was lower-cased when the bot started.
+        Cond::Contains(t) => text.contains(t.as_str()),
+        Cond::StartsWith(t) => text.starts_with(t.as_str()),
+        Cond::Is(t) => text.trim() == t.trim(),
+        Cond::Matches(p) => rules::glob_within(p, text, glob_steps),
         Cond::Value { scope, key, cmp, number } => cmp.holds(store.number(*scope, &owner_of(*scope, ev), key), *number),
         Cond::Chance(p) => rolls.next().is_some_and(|r| r < *p as u64),
         Cond::Cooldown { secs, per_member } => {

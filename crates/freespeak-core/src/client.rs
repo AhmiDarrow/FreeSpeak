@@ -359,20 +359,24 @@ impl ClientHandle {
     /// The messages of `room` this device opened that hold every word of
     /// `query`, newest first. Searched here; nothing is sent.
     pub fn search_here(&self, room: u32, query: &str) -> Vec<Hit> {
+        LocalSearch::preload(&self.found, room);
         self.found.lock().map(|mut f| f.search(room, query)).unwrap_or_default()
     }
 
     pub fn local_reading_page(&self, room: u32, message: crate::bots::MessageId) -> Vec<Hit> {
+        LocalSearch::preload(&self.found, room);
         self.found.lock().map(|mut found| found.around(room, message)).unwrap_or_default()
     }
 
     /// The current local contents of a message reference.
     pub fn saved_message(&self, room: u32, id: crate::bots::MessageId) -> Option<Hit> {
+        LocalSearch::preload(&self.found, room);
         self.found.lock().ok()?.saved_message(room, id)
     }
 
     /// Search local message metadata without making a network request.
     pub fn find_local_matching(&self, room: u32, predicate: impl Fn(&Hit) -> bool) -> Vec<Hit> {
+        LocalSearch::preload(&self.found, room);
         self.found.lock().map(|mut found| found.matching(room, predicate)).unwrap_or_default()
     }
 
@@ -943,10 +947,60 @@ fn key_pins_path(dir: &DataDir) -> PathBuf {
     dir.root.join("key-pins.bin")
 }
 
-/// The pinned keys of this space; none yet (or an unreadable file) pins afresh.
-fn load_key_pins(dir: &DataDir) -> crate::members::KeyPins {
-    std::fs::read(key_pins_path(dir)).ok().and_then(|b| crate::members::KeyPins::decode(&b).ok()).unwrap_or_default()
+/// The pinned keys of this space; none yet pins afresh. A file that does not
+/// read is not taken as "no pins", which would let the host swap any key
+/// unseen: it is kept aside and this sign-in refused, so the person is told
+/// before anyone is trusted afresh (the next sign-in starts new pins).
+fn load_key_pins(dir: &DataDir) -> Result<crate::members::KeyPins> {
+    let path = key_pins_path(dir);
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(e) => return Err(Error::storage(format!("this hub's saved member keys could not be read: {e}"))),
+    };
+    crate::members::KeyPins::decode(&bytes).map_err(|_| {
+        let aside = dir.root.join("key-pins.unreadable");
+        let _ = std::fs::rename(&path, &aside);
+        Error::storage(format!(
+            "this hub's saved member keys could not be read (kept as {}). Sign in again to start them afresh, then compare safety numbers with the people you know",
+            aside.display()
+        ))
+    })
 }
+
+/// Keep at most [`MAX_AVATARS`] pictures in `dir`, dropping the oldest
+/// written; `own` (this device's) is never dropped.
+fn trim_avatars(dir: &Path, own: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = rd
+        .flatten()
+        .filter(|e| e.path() != own)
+        .filter_map(|e| Some((e.metadata().ok().filter(|m| m.is_file())?.modified().ok()?, e.path())))
+        .collect();
+    if files.len() <= MAX_AVATARS {
+        return;
+    }
+    files.sort();
+    for (_, p) in &files[..files.len() - MAX_AVATARS] {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// Most frames from the host waiting for the core: past this the reader
+/// stops reading and the connection itself pushes back on the host.
+const IN_QUEUE: usize = 256;
+/// Most voice frames from the host waiting for the voice worker; more are dropped.
+pub(crate) const VOICE_IN_BACKLOG: usize = 256;
+/// Most members' pictures kept on disk; the oldest go first.
+const MAX_AVATARS: usize = 1024;
+/// Most names and profile times kept; past it, those of members gone go.
+const MAX_PROFILES: usize = 10_000;
+/// A member's name or picture changes taken per window: a quick correction always lands,
+/// a flood does not.
+const PROFILE_BURST: u32 = 5;
+const PROFILE_WINDOW: Duration = Duration::from_secs(10);
+/// Pins, names and profile times changed are written at most this often.
+const SAVE_EVERY: Duration = Duration::from_secs(5);
 
 /// Tell the UI, once a session per member, that the host sent a new key for
 /// them, or (`alike`) a new member under a pinned member's name.
@@ -1209,7 +1263,7 @@ pub fn chat(data_dir: PathBuf) -> Result<(ClientHandle, JoinResult)> {
             link.recv()
         })
         .map_err(|e| downgraded(&dir, unreachable_hub(&host_info.advertise, e, false)))?;
-    let Control::AuthOk2 { space_id, your_id: leaf } = reply else {
+    let Control::AuthOk2 { space_id, your_id: leaf, udp_tags } = reply else {
         return match reply {
             Control::AuthFail { reason } => Err(Error::invite(reason)),
             _ => Err(Error::protocol("expected AuthOk")),
@@ -1221,7 +1275,7 @@ pub fn chat(data_dir: PathBuf) -> Result<(ClientHandle, JoinResult)> {
     // Signed in on protocol 2 or later: the space has moved off MLS.
     crate::host::forget_mls_state(&dir);
     note_protocol_3(&dir);
-    let mut pins = load_key_pins(&dir);
+    let mut pins = load_key_pins(&dir)?;
     let (roster, roster_partial, refused) = first_roster(&mut link, &host_info.host_public_key, &space_id, &mut pins)?;
     if roster.get(leaf).is_none_or(|m| m.signature_key != identity.public_key()) {
         return Err(Error::protocol("the host's roster does not list this device as itself"));
@@ -1255,12 +1309,13 @@ pub fn chat(data_dir: PathBuf) -> Result<(ClientHandle, JoinResult)> {
     let (out_tx, out_rx) = unbounded::<WireFrame>();
     let HostLink { stream, keys, route } = link;
     let bind_key = keys.bind;
+    let udp_tagged = udp_tags;
     let writer = Arc::new(LiveWriter {
         stream: Mutex::new(Some((stream.try_clone()?, keys.to_host))),
     });
     spawn_writer(out_rx, writer.clone(), shutdown.clone());
 
-    let (in_tx, in_rx) = unbounded::<WireFrame>();
+    let (in_tx, in_rx) = crossbeam_channel::bounded::<WireFrame>(IN_QUEUE);
     spawn_reader(stream, keys.to_device, in_tx, shutdown.clone());
 
     let messages = AppendLog::open(dir.messages())?;
@@ -1292,6 +1347,10 @@ pub fn chat(data_dir: PathBuf) -> Result<(ClientHandle, JoinResult)> {
                 opened: None,
                 keys_asked: false,
                 profile_clock,
+                profile_last: HashMap::new(),
+                pins_dirty: false,
+                names_dirty: false,
+                saved_at: Instant::now(),
                 known_readers: HashMap::new(),
                 host_reads_warned: Default::default(),
                 key_warned,
@@ -1333,6 +1392,7 @@ pub fn chat(data_dir: PathBuf) -> Result<(ClientHandle, JoinResult)> {
                 game: GameIndex::default(),
                 host_leaf: None,
                 bind_key,
+                udp_tagged,
                 last_reconnect: None,
                 reconnect_streak: 0,
             },
@@ -1379,6 +1439,13 @@ struct ClientCore {
     keys_asked: bool,
     /// Each member's newest signed name and avatar times.
     profile_clock: crate::e2e::ProfileClock,
+    /// When each member's name or picture (by type) was last taken.
+    /// Per member and kind: when the window began, and changes taken in it.
+    profile_last: HashMap<(u32, u8), (Instant, u32)>,
+    /// Pins and names changed since they were last written, and when that was.
+    pins_dirty: bool,
+    names_dirty: bool,
+    saved_at: Instant,
     /// Each room's readers as last shown, to say who is new.
     known_readers: HashMap<u32, std::collections::BTreeSet<u32>>,
     /// Rooms whose unexpected host reader was already warned about.
@@ -1439,6 +1506,8 @@ struct ClientCore {
     /// Ties this device's UDP voice to its current TCP session.
     /// Keys this session's UDP voice binds.
     bind_key: [u8; 32],
+    /// The host said (over the sealed session) that it tags UDP to devices that ask.
+    udp_tagged: bool,
     last_reconnect: Option<Instant>,
     reconnect_streak: u32,
 }
@@ -1456,10 +1525,22 @@ impl ClientCore {
         if let Ok(mut f) = self.found.lock() {
             f.sync_if_due();
         }
+        // Whole files, so written on a clock, not once per message from the host.
+        if now || self.saved_at.elapsed() >= SAVE_EVERY {
+            self.saved_at = Instant::now();
+            if std::mem::take(&mut self.pins_dirty) {
+                let _ = atomic_write(&key_pins_path(&self.dir), &self.pins.encode());
+            }
+            if std::mem::take(&mut self.names_dirty) {
+                let _ = crate::names::save_book(&self.dir.display_names(), &self.display_names);
+            }
+            self.profile_clock.save();
+        }
     }
 
     /// Keep a chat line this device opened, for search.
     fn keep(&self, m: &ChatMessage, at: u64) {
+        LocalSearch::preload(&self.found, m.room_id);
         if let Ok(mut f) = self.found.lock() {
             f.put(m, at);
         }
@@ -1477,8 +1558,39 @@ impl ClientCore {
             warn_key_changed(&self.space_tx, &mut self.key_warned, &self.roster, &e, false);
         }
         if self.pins.len() != before {
-            let _ = atomic_write(&key_pins_path(&self.dir), &self.pins.encode());
+            self.pins_dirty = true;
         }
+    }
+
+    /// Whether a name or picture (`typ`) from `leaf` may be taken now: one
+    /// each a second per member, and room for it in what is kept. Kept
+    /// names and times of members no longer here make room first.
+    fn profile_due(&mut self, leaf: u32, typ: u8) -> bool {
+        let now = Instant::now();
+        if self.profile_last.len() >= MAX_PROFILES {
+            self.profile_last.retain(|_, (t, _)| now.duration_since(*t) < PROFILE_WINDOW);
+        }
+        let slot = self.profile_last.entry((leaf, typ)).or_insert((now, 0));
+        if now.duration_since(slot.0) >= PROFILE_WINDOW {
+            *slot = (now, 0);
+        }
+        if slot.1 >= PROFILE_BURST {
+            return false;
+        }
+        slot.1 += 1;
+        // The clock keeps a name and a picture time per member: twice the members' cap. A
+        // partial roster (large hubs page it in) is not the list of who is here, so nothing
+        // is dropped on its word.
+        let clock_cap = 2 * MAX_PROFILES;
+        if !self.roster_partial && (self.profile_clock.len() >= clock_cap || self.display_names.len() >= MAX_PROFILES) {
+            let roster = &self.roster;
+            self.profile_clock.retain(|id| roster.contains(id));
+            let here: std::collections::HashSet<String> = roster.list().iter().map(|m| crate::names::fingerprint_key(&roster.fingerprint(m.leaf))).collect();
+            let before = self.display_names.len();
+            self.display_names.retain(|k, _| here.contains(k));
+            self.names_dirty |= self.display_names.len() != before;
+        }
+        self.profile_clock.len() < clock_cap || self.profile_clock.knows(leaf)
     }
 
     fn handle_frame(&mut self, frame: WireFrame) -> Result<()> {
@@ -1504,7 +1616,8 @@ impl ClientCore {
                 Ok(())
             }
             CHANNEL_VOICE => {
-                if let Some(v) = &self.voice {
+                // Late voice is worth nothing: a worker that fell behind drops it.
+                if let Some(v) = self.voice.as_ref().filter(|v| v.cmd.len() < VOICE_IN_BACKLOG) {
                     let _ = v.send(VoiceCmd::Incoming(frame));
                 }
                 Ok(())
@@ -1545,8 +1658,8 @@ impl ClientCore {
                     return;
                 }
                 Ok(Some(crate::screen::ScreenPiece::Audio(sound))) => {
-                    // Straight to the voice engine, which mixes it with voice.
-                    if let Some(v) = &self.voice {
+                    // Straight to the voice engine, which mixes it with voice; dropped if it fell behind.
+                    if let Some(v) = self.voice.as_ref().filter(|v| v.cmd.len() < VOICE_IN_BACKLOG) {
                         let _ = v.send(VoiceCmd::ShareAudio {
                             sharer: sound.sender,
                             stream_id: sound.stream_id,
@@ -2113,10 +2226,15 @@ impl ClientCore {
                 if self.is_host(sender_leaf) {
                     self.pin_keys(&mut members);
                     // They are members: keep them, as any roster change.
-                    let mut next_book = self.roster.clone();
-                    next_book.apply(&crate::members::RosterUpdate { full: false, partial: false, entries: members.entries.clone() });
-                    if next_book.host_id() == self.roster.host_id() {
-                        self.roster = next_book;
+                    let update = crate::members::RosterUpdate { full: false, partial: false, entries: members.entries.clone() };
+                    if self.roster.keeps_host(&update) {
+                        self.roster.apply(&update);
+                    } else {
+                        let mut next_book = self.roster.clone();
+                        next_book.apply(&update);
+                        if next_book.host_id() == self.roster.host_id() {
+                            self.roster = next_book;
+                        }
                     }
                     let list = members
                         .entries
@@ -2202,12 +2320,15 @@ impl ClientCore {
                 if self.profile_signed(sender_leaf, bytes, &signature)
                     && self.profile_clock.newer(sender_leaf, protocol::APP_AVATAR, ts)
                     && crate::avatar::acceptable_received(&png)
+                    && self.profile_due(sender_leaf, protocol::APP_AVATAR)
                 {
-                    self.profile_clock.note(sender_leaf, protocol::APP_AVATAR, ts);
+                    self.profile_clock.note_later(sender_leaf, protocol::APP_AVATAR, ts);
                     // The same picture again is not written again.
                     if !std::fs::read(&path).is_ok_and(|b| b == png) {
                         let _ = std::fs::create_dir_all(self.dir.avatars());
-                        let _ = crate::storage::atomic_write(&path, &png);
+                        if crate::storage::atomic_write(&path, &png).is_ok() {
+                            trim_avatars(&self.dir.avatars(), &self.dir.avatar_file(&self.roster.fingerprint(self.leaf)));
+                        }
                     }
                     let _ = self.profile_tx.try_send(ProfileUpdate {
                         sender_leaf,
@@ -2223,13 +2344,14 @@ impl ClientCore {
                     && !name.is_empty()
                     && name.len() <= protocol::MAX_DISPLAY_NAME_BYTES
                     && crate::names::name_ok(&name)
+                    && self.profile_due(sender_leaf, protocol::APP_DISPLAY_NAME)
                 {
-                    self.profile_clock.note(sender_leaf, protocol::APP_DISPLAY_NAME, ts);
+                    self.profile_clock.note_later(sender_leaf, protocol::APP_DISPLAY_NAME, ts);
                     let key = crate::names::fingerprint_key(&fp);
-                    // The same name again is not written again.
-                    if self.display_names.get(&key) != Some(&name) {
+                    // The same name again is not written again; a full book takes no one new.
+                    if self.display_names.get(&key) != Some(&name) && (self.display_names.len() < MAX_PROFILES || self.display_names.contains_key(&key)) {
                         self.display_names.insert(key, name.clone());
-                        let _ = crate::names::save_book(&self.dir.display_names(), &self.display_names);
+                        self.names_dirty = true;
                     }
                     let _ = self.profile_tx.try_send(ProfileUpdate {
                         sender_leaf,
@@ -2324,15 +2446,27 @@ impl ClientCore {
                 // the host (the key pinned from the invite).
                 if self.is_host(sender_leaf) || self.roster.is_empty() {
                     self.pin_keys(&mut update);
-                    let mut next = self.roster.clone();
-                    next.apply(&update);
-                    let host_kept = next.host_id().and_then(|h| next.get(h)).is_some_and(|m| m.signature_key == self.host_info.host_public_key);
-                    if host_kept && next.host_id() == Some(sender_leaf) {
+                    // A change that leaves the host as it is goes in place;
+                    // anything else is tried on a copy first.
+                    let in_place = self.is_host(sender_leaf) && self.roster.host_id() == Some(sender_leaf) && self.roster.keeps_host(&update);
+                    let (next, changed) = if in_place {
+                        let changed = self.roster.apply(&update);
+                        (None, changed)
+                    } else {
+                        let mut next = self.roster.clone();
+                        next.apply(&update);
+                        let changed = next.list() != self.roster.list();
+                        (Some(next), changed)
+                    };
+                    let book = next.as_ref().unwrap_or(&self.roster);
+                    let host_kept = book.host_id().and_then(|h| book.get(h)).is_some_and(|m| m.signature_key == self.host_info.host_public_key);
+                    if host_kept && book.host_id() == Some(sender_leaf) {
                         if update.full {
                             self.roster_partial = update.partial;
                         }
-                        let changed = next.list() != self.roster.list();
-                        self.roster = next;
+                        if let Some(next) = next {
+                            self.roster = next;
+                        }
                         // A member removed from the space shares nothing any more.
                         for e in update.entries.iter().filter(|e| e.gone) {
                             self.forget_screen_of(e.id);
@@ -2675,12 +2809,15 @@ impl ClientCore {
             BotPayload::Callback(cb) => {
                 let _ = self.space_tx.try_send(crate::space::SpaceEvent::Bot(BotEvent::Callback(cb)));
             }
-            BotPayload::Suggestions(s) => {
+            // Slash commands, and suggestions for them, belong to bots: these
+            // come unsigned, so one said to be from a person is not believed.
+            BotPayload::Suggestions(s) if is_bot => {
                 let _ = self.space_tx.try_send(crate::space::SpaceEvent::Bot(BotEvent::Suggestions(s)));
             }
-            BotPayload::Commands(c) => {
+            BotPayload::Commands(c) if is_bot => {
                 let _ = self.space_tx.try_send(crate::space::SpaceEvent::Bot(BotEvent::Commands { set: c, fingerprint: fp.to_string() }));
             }
+            BotPayload::Suggestions(_) | BotPayload::Commands(_) => {}
             BotPayload::Reaction(op) => {
                 let ev = if op.add {
                     BotEvent::ReactionAdd {
@@ -2698,12 +2835,14 @@ impl ClientCore {
                 let _ = self.space_tx.try_send(crate::space::SpaceEvent::Bot(ev));
             }
             BotPayload::Edit(e) => {
+                LocalSearch::preload(&self.found, e.room_id);
                 if let Ok(mut f) = self.found.lock() {
                     f.edit(e.room_id, e.id, sender_leaf, &e.text);
                 }
                 let _ = self.space_tx.try_send(crate::space::SpaceEvent::Bot(BotEvent::MessageEdit { edit: e, fingerprint: fp.to_string() }));
             }
             BotPayload::Delete(d) => {
+                LocalSearch::preload(&self.found, d.room_id);
                 if let Ok(mut f) = self.found.lock() {
                     f.delete(d.room_id, d.id);
                 }
@@ -2926,6 +3065,7 @@ impl ClientCore {
         let (link, decoded) = voice::start(voice::VoiceStart {
             leaf: self.leaf,
             bind_key: self.bind_key,
+            udp_tagged: self.udp_tagged,
             epoch,
             keys,
             // Through a relay there is no UDP path: voice takes the session.
@@ -2985,7 +3125,16 @@ fn spawn_reader(
         while !shutdown.load(Ordering::SeqCst) {
             match opener.read(&mut stream, crate::frame::MAX_PAYLOAD) {
                 Ok(f) => {
-                    if in_tx.send(f).is_err() {
+                    // Live voice and screen are worthless late: while the core is busy (hashing
+                    // a large file it offers, say) they are dropped, so the socket keeps being
+                    // read and the host never cuts this member off for a full queue. Control
+                    // and application frames wait for room.
+                    let sent = if f.channel == CHANNEL_VOICE || f.channel == CHANNEL_SCREEN {
+                        !matches!(in_tx.try_send(f), Err(crossbeam_channel::TrySendError::Disconnected(_)))
+                    } else {
+                        in_tx.send(f).is_ok()
+                    };
+                    if !sent {
                         break;
                     }
                 }
@@ -3012,7 +3161,7 @@ fn backoff_ms(attempt: u32) -> u64 {
     }
 }
 
-fn auth_reconnect(host_info: &HostInfo, identity: &DeviceIdentity) -> Result<(HostLink, u32, NodeKind, [u8; 32])> {
+fn auth_reconnect(host_info: &HostInfo, identity: &DeviceIdentity) -> Result<(HostLink, u32, NodeKind, [u8; 32], bool)> {
     let (link, _nonce, node, _, reply) =
         HostLink::open_then(&host_info.advertise, &host_info.host_public_key, |link, nonce, _| {
             let payload = protocol::auth2_sign_payload(nonce, &host_info.host_public_key, &host_info.group_id);
@@ -3020,7 +3169,7 @@ fn auth_reconnect(host_info: &HostInfo, identity: &DeviceIdentity) -> Result<(Ho
             link.send(1, &Control::Auth2 { device_public_key: identity.public_key().to_vec(), signature, protocol: protocol::PROTOCOL })?;
             link.recv()
         })?;
-    let Control::AuthOk2 { your_id: leaf, space_id } = reply else {
+    let Control::AuthOk2 { your_id: leaf, space_id, udp_tags } = reply else {
         return match reply {
             Control::AuthFail { reason } => Err(Error::invite(reason)),
             _ => Err(Error::protocol("expected AuthOk")),
@@ -3030,7 +3179,7 @@ fn auth_reconnect(host_info: &HostInfo, identity: &DeviceIdentity) -> Result<(Ho
         return Err(Error::protocol("the host's reply is for another hub"));
     }
     let bind_key = link.keys.bind;
-    Ok((link, leaf, node, bind_key))
+    Ok((link, leaf, node, bind_key, udp_tags))
 }
 
 fn reconnect_loop(
@@ -3063,7 +3212,7 @@ fn reconnect_loop(
             }
         }
         match auth_reconnect(&core.host_info, &core.identity) {
-            Ok((HostLink { stream, keys, route }, leaf, node, bind_key)) => {
+            Ok((HostLink { stream, keys, route }, leaf, node, bind_key, udp_tagged)) => {
                 // Member ids are never reused or changed: a different one is
                 // not this device's session.
                 if leaf != core.leaf {
@@ -3071,9 +3220,10 @@ fn reconnect_loop(
                 }
                 core.node = node;
                 core.bind_key = bind_key;
+                core.udp_tagged = udp_tagged;
                 core.route = route;
                 if let Some(v) = &core.voice {
-                    let _ = v.send(VoiceCmd::BindKey(bind_key));
+                    let _ = v.send(VoiceCmd::BindKey(bind_key, udp_tagged));
                 }
                 core.reconnect_streak = attempt;
                 core.last_reconnect = Some(Instant::now());
@@ -3083,7 +3233,7 @@ fn reconnect_loop(
                 if let Ok(mut guard) = writer.stream.lock() {
                     *guard = Some((stream, keys.to_host));
                 }
-                let (in_tx, in_rx) = unbounded();
+                let (in_tx, in_rx) = crossbeam_channel::bounded(IN_QUEUE);
                 spawn_reader(reader, keys.to_device, in_tx, shutdown.clone());
                 let _ = core.space_tx.try_send(SpaceEvent::Connection(
                     crate::space::ConnectionStatus::Reconnected,
@@ -3168,6 +3318,9 @@ fn run_client(
                         *input = None;
                     }
                     core.voice = None;
+                    if let Some(r) = core.voice_keys.as_mut() {
+                        r.voice_stopped();
+                    }
                 }
                 Ok(Cmd::Voice(cmd)) => {
                     if let Some(v) = &core.voice {
@@ -3371,6 +3524,20 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_pin_file_is_kept_aside_not_taken_as_no_pins() {
+        let root = unique_root("pins-unreadable");
+        fs::create_dir_all(&root).unwrap();
+        let dir = DataDir::new(root.clone());
+        assert!(load_key_pins(&dir).unwrap().is_empty(), "no file pins afresh");
+        fs::write(key_pins_path(&dir), [1, 0xff, 0xff, 0xff, 0xff]).unwrap();
+        let err = load_key_pins(&dir).unwrap_err().to_string();
+        assert!(err.contains("could not be read"), "{err}");
+        assert!(root.join("key-pins.unreadable").exists(), "the unreadable file was not kept");
+        // Told once; the next sign-in starts afresh.
+        assert!(load_key_pins(&dir).unwrap().is_empty());
+    }
+
+    #[test]
     fn signing_in_again_closes_the_devices_older_session() {
         let root = unique_root("one-session");
         let host_dir = root.join("host");
@@ -3390,8 +3557,9 @@ mod tests {
         let dir = DataDir::new(alice_dir);
         let info = HostInfo::load(&dir.host_info()).unwrap();
         let id = DeviceIdentity::load(&dir.identity()).unwrap();
-        let (mut first, leaf1, _, _) = auth_reconnect(&info, &id).unwrap();
-        let (mut second, leaf2, _, _) = auth_reconnect(&info, &id).unwrap();
+        let (mut first, leaf1, _, _, tags) = auth_reconnect(&info, &id).unwrap();
+        let (mut second, leaf2, _, _, _) = auth_reconnect(&info, &id).unwrap();
+        assert!(tags, "the host did not announce UDP tags");
         assert_eq!(leaf1, leaf2);
         assert!(closes_within(&mut first, Duration::from_secs(5)), "the older session stayed open");
         assert!(!closes_within(&mut second, Duration::from_millis(600)), "the newest session was closed");

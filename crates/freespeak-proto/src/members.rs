@@ -21,6 +21,13 @@ const FLAG_BOX: u8 = 8;
 /// Most entries one roster message may hold. The message length bounds
 /// them first.
 pub const MAX_ROSTER_ENTRIES: usize = 1 << 20;
+/// Longest member name and device key a roster entry may carry.
+const MAX_ENTRY_NAME: usize = 1024;
+const MAX_ENTRY_KEY: usize = 256;
+/// Most member ids a device pins per space: far below what a pin file can
+/// hold, so a host inventing ids cannot make the file unreadable. Once full,
+/// the pins kept stay and new ids go unpinned.
+pub const MAX_KEY_PINS: usize = 100_000;
 
 /// One member, as the roster sends it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,8 +136,11 @@ impl RosterUpdate {
         for _ in 0..n {
             let id = take_u32(data, &mut pos)?;
             let public_key = take_bytes(data, &mut pos)?.to_vec();
-            let pseudonym = String::from_utf8(take_bytes(data, &mut pos)?.to_vec())
-                .map_err(|_| Error::protocol("roster name is not utf-8"))?;
+            let name = take_bytes(data, &mut pos)?;
+            if public_key.len() > MAX_ENTRY_KEY || name.len() > MAX_ENTRY_NAME {
+                return Err(Error::protocol("roster entry is too long"));
+            }
+            let pseudonym = String::from_utf8(name.to_vec()).map_err(|_| Error::protocol("roster name is not utf-8"))?;
             let flags = *data.get(pos).ok_or_else(|| Error::protocol("truncated roster"))?;
             pos += 1;
             let box_key = if flags & FLAG_BOX != 0 { Some(SignedBoxKey::decode(data, &mut pos)?) } else { None };
@@ -173,6 +183,8 @@ pub struct MemberBook {
     list: Vec<MemberInfo>,
     fingerprints: Vec<String>,
     by_id: HashMap<u32, usize>,
+    /// Device key to the lowest id holding it, so sign-in is not a scan.
+    by_key: HashMap<Vec<u8>, u32>,
     host_id: Option<u32>,
     /// Box keys that passed [`KeyPins::check`] (or, on the host, that it checked).
     box_keys: HashMap<u32, SignedBoxKey>,
@@ -204,12 +216,17 @@ impl MemberBook {
 
     /// The member's fingerprint, or an empty string for an unknown id.
     pub fn fingerprint(&self, id: u32) -> String {
-        self.by_id.get(&id).map(|&i| self.fingerprints[i].clone()).unwrap_or_default()
+        self.fingerprint_ref(id).to_owned()
+    }
+
+    /// [`MemberBook::fingerprint`] without the copy, for per-packet checks.
+    pub fn fingerprint_ref(&self, id: u32) -> &str {
+        self.by_id.get(&id).map_or("", |&i| self.fingerprints[i].as_str())
     }
 
     /// The id of the device with this key.
     pub fn id_of_key(&self, public_key: &[u8]) -> Option<u32> {
-        self.list.iter().find(|m| m.signature_key == public_key).map(|m| m.leaf)
+        self.by_key.get(public_key).copied()
     }
 
     pub fn host_id(&self) -> Option<u32> {
@@ -224,8 +241,12 @@ impl MemberBook {
         }
         let fp = crate::identity::format_fingerprint(&member.signature_key).unwrap_or_default();
         if let Some(&i) = self.by_id.get(&id) {
+            let rekeyed = self.list[i].signature_key != member.signature_key;
             self.list[i] = member;
             self.fingerprints[i] = fp;
+            if rekeyed {
+                self.reindex();
+            }
             return;
         }
         // Keep id order: new ids are the largest, so this is a push.
@@ -234,6 +255,7 @@ impl MemberBook {
         self.fingerprints.insert(at, fp);
         if at + 1 == self.list.len() {
             self.by_id.insert(id, at);
+            self.by_key.entry(self.list[at].signature_key.clone()).or_insert(id);
         } else {
             self.reindex();
         }
@@ -241,11 +263,23 @@ impl MemberBook {
 
     /// Remove a member. Returns whether they were here.
     pub fn remove(&mut self, id: u32) -> bool {
-        let Some(i) = self.by_id.remove(&id) else { return false };
-        self.box_keys.remove(&id);
-        self.list.remove(i);
-        self.fingerprints.remove(i);
-        if self.host_id == Some(id) {
+        self.remove_all(&HashSet::from([id]))
+    }
+
+    /// Remove members, in one pass however many. Returns whether any were here.
+    fn remove_all(&mut self, ids: &HashSet<u32>) -> bool {
+        if !ids.iter().any(|id| self.by_id.contains_key(id)) {
+            return false;
+        }
+        let keep: Vec<bool> = self.list.iter().map(|m| !ids.contains(&m.leaf)).collect();
+        let mut k = keep.iter();
+        self.list.retain(|_| *k.next().unwrap_or(&true));
+        let mut k = keep.iter();
+        self.fingerprints.retain(|_| *k.next().unwrap_or(&true));
+        for id in ids {
+            self.box_keys.remove(id);
+        }
+        if self.host_id.is_some_and(|h| ids.contains(&h)) {
             self.host_id = None;
         }
         self.reindex();
@@ -254,6 +288,18 @@ impl MemberBook {
 
     fn reindex(&mut self) {
         self.by_id = self.list.iter().enumerate().map(|(i, m)| (m.leaf, i)).collect();
+        self.by_key.clear();
+        for m in &self.list {
+            self.by_key.entry(m.signature_key.clone()).or_insert(m.leaf);
+        }
+    }
+
+    /// Whether a change (not a whole roster) leaves the host as it is: it
+    /// neither removes the host nor names someone else as host. Such a
+    /// change can be applied in place, with no copy of the book to fall back on.
+    pub fn keeps_host(&self, update: &RosterUpdate) -> bool {
+        let host = self.host_id;
+        !update.full && host.is_some() && update.entries.iter().all(|e| if e.gone { Some(e.id) != host } else { !e.host || Some(e.id) == host })
     }
 
     /// Apply a roster message from the host, after [`KeyPins::check`].
@@ -266,14 +312,31 @@ impl MemberBook {
             self.key_changed = old.key_changed.clone();
         }
         let mut changed = false;
+        // Removals and out-of-order additions are done once, at the end, so
+        // a large message costs one pass, not one per entry.
+        let mut gone = HashSet::new();
+        let mut unsorted = false;
         for e in &update.entries {
             if e.gone {
-                changed |= self.remove(e.id);
+                gone.insert(e.id);
             } else {
                 let m = MemberInfo { leaf: e.id, pseudonym: e.pseudonym.clone(), signature_key: e.public_key.clone(), is_bot: e.bot };
                 if self.get(e.id) != Some(&m) || (e.host && self.host_id != Some(e.id)) {
+                    if !self.contains(e.id) && self.list.len() >= MAX_ROSTER_ENTRIES {
+                        continue;
+                    }
                     changed = true;
-                    self.insert(m, e.host);
+                    if self.list.last().is_some_and(|l| l.leaf > e.id) && !self.contains(e.id) {
+                        unsorted = true;
+                        if e.host {
+                            self.host_id = Some(e.id);
+                        }
+                        self.by_id.insert(e.id, self.list.len());
+                        self.fingerprints.push(crate::identity::format_fingerprint(&m.signature_key).unwrap_or_default());
+                        self.list.push(m);
+                    } else {
+                        self.insert(m, e.host);
+                    }
                 }
                 // An entry with no key (or one the check dropped) keeps the one already believed.
                 if let Some(k) = e.box_key.clone().or_else(|| old.as_ref().and_then(|o| o.box_keys.get(&e.id).cloned())) {
@@ -281,6 +344,13 @@ impl MemberBook {
                 }
             }
         }
+        if unsorted {
+            let mut both: Vec<(MemberInfo, String)> = std::mem::take(&mut self.list).into_iter().zip(std::mem::take(&mut self.fingerprints)).collect();
+            both.sort_by_key(|(m, _)| m.leaf);
+            (self.list, self.fingerprints) = both.into_iter().unzip();
+            self.reindex();
+        }
+        changed |= self.remove_all(&gone);
         match old {
             Some(old) => old.list != self.list || old.host_id != self.host_id || old.box_keys != self.box_keys,
             None => changed,
@@ -368,13 +438,36 @@ impl MemberBook {
 /// device, with the name it came under. Ids are never reused, so a later key
 /// for a known id is the host lying about who someone is: the pinned key
 /// stays.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct KeyPins(HashMap<u32, (Vec<u8>, String)>);
+#[derive(Clone, Debug, Default)]
+pub struct KeyPins {
+    pins: HashMap<u32, (Vec<u8>, String)>,
+    /// The pinned keys under each name, by its look-alike form.
+    by_name: HashMap<String, Vec<Vec<u8>>>,
+}
+
+impl PartialEq for KeyPins {
+    fn eq(&self, other: &Self) -> bool {
+        self.pins == other.pins
+    }
+}
+
+impl Eq for KeyPins {}
+
+fn index_name(by_name: &mut HashMap<String, Vec<Vec<u8>>>, key: &[u8], name: &str) {
+    if !name.trim().is_empty() {
+        by_name.entry(crate::names::look_alike_key(name.trim())).or_default().push(key.to_vec());
+    }
+}
 
 impl KeyPins {
     /// The device key pinned for member `id`.
     pub fn key(&self, id: u32) -> Option<&[u8]> {
-        self.0.get(&id).map(|(k, _)| k.as_slice())
+        self.pins.get(&id).map(|(k, _)| k.as_slice())
+    }
+
+    fn pin(&mut self, id: u32, key: Vec<u8>, name: String) {
+        index_name(&mut self.by_name, &key, &name);
+        self.pins.insert(id, (key, name));
     }
 
     /// Pin new ids and put the pinned key back on any entry that tries to
@@ -384,18 +477,22 @@ impl KeyPins {
     pub fn check(&mut self, update: &mut RosterUpdate, space_id: &[u8]) -> Vec<RosterEntry> {
         let mut refused = Vec::new();
         for e in update.entries.iter_mut().filter(|e| !e.gone) {
-            match self.0.get_mut(&e.id) {
+            let full = self.pins.len() >= MAX_KEY_PINS;
+            match self.pins.get_mut(&e.id) {
                 Some((k, _)) if *k != e.public_key => {
                     refused.push(e.clone());
                     e.public_key = k.clone();
                     e.box_key = None;
                 }
                 // Pins kept before names were: the name now.
-                Some((_, name)) if name.is_empty() => *name = e.pseudonym.clone(),
-                Some(_) => {}
-                None => {
-                    self.0.insert(e.id, (e.public_key.clone(), e.pseudonym.clone()));
+                Some((k, name)) if name.is_empty() => {
+                    *name = e.pseudonym.clone();
+                    index_name(&mut self.by_name, k, name);
                 }
+                Some(_) => {}
+                // Full: the pins kept stay, and this id goes unpinned.
+                None if full => {}
+                None => self.pin(e.id, e.public_key.clone(), e.pseudonym.clone()),
             }
             if e.box_key.as_ref().is_some_and(|b| !b.verify(space_id, e.id, &e.public_key)) {
                 e.box_key = None;
@@ -410,32 +507,27 @@ impl KeyPins {
     /// That may be Bob on a new device, or someone posing as him: the person
     /// is told to compare the safety number. Call before [`KeyPins::check`].
     pub fn look_alikes(&self, update: &RosterUpdate) -> Vec<RosterEntry> {
-        let new: Vec<&RosterEntry> = update.entries.iter().filter(|e| !e.gone && !self.0.contains_key(&e.id)).collect();
-        if new.is_empty() {
-            return Vec::new();
-        }
-        let mut known: HashMap<String, Vec<&[u8]>> = HashMap::new();
-        for (k, name) in self.0.values().filter(|(_, n)| !n.trim().is_empty()) {
-            known.entry(crate::names::look_alike_key(name.trim())).or_default().push(k);
-        }
-        new.into_iter()
-            .filter(|e| known.get(&crate::names::look_alike_key(e.pseudonym.trim())).is_some_and(|keys| keys.iter().any(|k| *k != e.public_key.as_slice())))
+        update
+            .entries
+            .iter()
+            .filter(|e| !e.gone && !self.pins.contains_key(&e.id))
+            .filter(|e| self.by_name.get(&crate::names::look_alike_key(e.pseudonym.trim())).is_some_and(|keys| keys.iter().any(|k| *k != e.public_key)))
             .cloned()
             .collect()
     }
 
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.pins.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.pins.is_empty()
     }
 
     /// Stored as a roster body.
     pub fn encode(&self) -> Vec<u8> {
         let mut entries: Vec<RosterEntry> = self
-            .0
+            .pins
             .iter()
             .map(|(&id, (k, name))| RosterEntry { id, public_key: k.clone(), pseudonym: name.clone(), bot: false, host: false, gone: false, box_key: None })
             .collect();
@@ -444,7 +536,11 @@ impl KeyPins {
     }
 
     pub fn decode(data: &[u8]) -> Result<Self> {
-        Ok(Self(RosterUpdate::decode_body(data)?.entries.into_iter().map(|e| (e.id, (e.public_key, e.pseudonym))).collect()))
+        let mut pins = Self::default();
+        for e in RosterUpdate::decode_body(data)?.entries {
+            pins.pin(e.id, e.public_key, e.pseudonym);
+        }
+        Ok(pins)
     }
 }
 
@@ -549,6 +645,7 @@ mod tests {
         assert!(device.get(7).unwrap().is_bot);
         assert_eq!(device.fingerprint(2), host.fingerprint(2));
         assert_eq!(device.id_of_key(&[3u8; 32]), Some(3));
+        assert_eq!(host.id_of_key(&[7u8; 32]), Some(7), "a pushed member is found by key");
         assert!(!device.apply(&full), "the same roster again changes nothing");
 
         // Alice leaves, Carol joins.
@@ -561,6 +658,8 @@ mod tests {
         assert_eq!(device.list(), host.list());
         assert!(!device.contains(2));
         assert_eq!(device.fingerprint(2), "");
+        assert_eq!(device.id_of_key(&[2u8; 32]), None, "a removed member is still found by key");
+        assert_eq!(device.id_of_key(&[8u8; 32]), Some(8));
         // A change is seen without copying the book; the same delta again is none.
         assert!(!device.apply(&delta), "an unchanged delta counted as a change");
         let mut renamed = host.entry(host.get(3).unwrap(), false);
@@ -581,5 +680,44 @@ mod tests {
         let mut lie = vec![1];
         lie.extend_from_slice(&u32::MAX.to_be_bytes());
         assert!(RosterUpdate::decode_body(&lie).is_err());
+        let long = RosterEntry { id: 1, public_key: vec![1; 32], pseudonym: "x".repeat(MAX_ENTRY_NAME + 1), bot: false, host: false, gone: false, box_key: None };
+        assert!(RosterUpdate::decode_body(&RosterUpdate { full: true, partial: false, entries: vec![long] }.encode_body()).is_err());
+    }
+
+    #[test]
+    fn invented_ids_cannot_fill_the_pins_past_reading() {
+        let entry = |id: u32| RosterEntry { id, public_key: vec![(id % 251) as u8; 32], pseudonym: format!("m{id}"), bot: false, host: false, gone: false, box_key: None };
+        let mut pins = KeyPins::default();
+        let mut flood = RosterUpdate { full: false, partial: false, entries: (0..MAX_KEY_PINS as u32 + 10).map(entry).collect() };
+        pins.check(&mut flood, b"space");
+        assert_eq!(pins.len(), MAX_KEY_PINS, "pins grew past their cap");
+        // What was pinned stays pinned, and the file still reads back.
+        let mut again = KeyPins::decode(&pins.encode()).unwrap();
+        assert_eq!(again, pins);
+        let mut swap = RosterUpdate { full: false, partial: false, entries: vec![RosterEntry { public_key: vec![200; 32], ..entry(5) }] };
+        assert_eq!(again.check(&mut swap, b"space").len(), 1);
+    }
+
+    #[test]
+    fn many_removals_and_additions_out_of_order_apply_in_one_pass() {
+        let mut book = MemberBook::default();
+        book.insert(member(0, "host"), true);
+        let adds: Vec<RosterEntry> = (1..2000u32).rev().map(|id| book.entry(&member(id, "m"), false)).collect();
+        assert!(book.apply(&RosterUpdate { full: false, partial: false, entries: adds }));
+        assert_eq!(book.list().iter().map(|m| m.leaf).collect::<Vec<_>>(), (0..2000).collect::<Vec<_>>());
+        assert_eq!(book.get(1500).unwrap().leaf, 1500);
+        let gone: Vec<RosterEntry> = (1..1000u32).map(|id| book.entry(&member(id, "m"), true)).collect();
+        assert!(book.keeps_host(&RosterUpdate { full: false, partial: false, entries: gone.clone() }));
+        assert!(book.apply(&RosterUpdate { full: false, partial: false, entries: gone }));
+        assert_eq!(book.len(), 1001);
+        assert_eq!(book.get(1500).unwrap().leaf, 1500);
+        assert_eq!(book.host_id(), Some(0));
+        assert_eq!(book.id_of_key(&[(1500 % 256) as u8; 32]), Some(1244), "lowest id with the key, as the scan found");
+        assert_eq!(book.id_of_key(&[5u8; 32]), Some(1029));
+        let mut rekeyed = member(1500, "m");
+        rekeyed.signature_key = vec![0xEE; 31];
+        book.insert(rekeyed, false);
+        assert_eq!(book.id_of_key(&[0xEE; 31]), Some(1500), "a changed key is found");
+        assert!(!book.keeps_host(&RosterUpdate { full: false, partial: false, entries: vec![book.entry(&member(0, "host"), true)] }));
     }
 }

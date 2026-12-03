@@ -313,6 +313,12 @@ impl Keyring {
         Ok(out)
     }
 
+    /// This device's voice stopped: it no longer hands out its voice key,
+    /// answers announcements, or asks for others' keys.
+    pub fn voice_stopped(&mut self) {
+        self.voice_on = false;
+    }
+
     /// The connection to the host was made again: others may have restarted
     /// and lost this device's sealing key.
     pub fn reconnected(&mut self) -> Vec<VoiceKeyMsg> {

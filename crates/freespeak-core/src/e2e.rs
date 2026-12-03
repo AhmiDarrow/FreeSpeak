@@ -895,6 +895,8 @@ pub fn reader_ids(readers: &[ReaderInfo]) -> BTreeSet<u32> {
 pub struct ProfileClock {
     times: HashMap<(u32, u8), u64>,
     path: Option<PathBuf>,
+    /// Changed since last written, by [`Self::note_later`].
+    dirty: bool,
 }
 
 impl ProfileClock {
@@ -908,7 +910,7 @@ impl ProfileClock {
                 Some(((u32::try_from(id).ok()?, u8::try_from(typ).ok()?), ts))
             })
             .collect();
-        Self { times, path: Some(path) }
+        Self { times, path: Some(path), dirty: false }
     }
 
     /// Whether a name or avatar (`typ`) signed at `ts` is newer than the last one taken.
@@ -917,14 +919,48 @@ impl ProfileClock {
     }
 
     pub fn note(&mut self, id: u32, typ: u8, ts: u64) {
-        if !self.newer(id, typ, ts) {
+        self.note_later(id, typ, ts);
+        self.save();
+    }
+
+    /// [`Self::note`], written by the next [`Self::save`].
+    pub fn note_later(&mut self, id: u32, typ: u8, ts: u64) {
+        if self.newer(id, typ, ts) {
+            self.times.insert((id, typ), ts);
+            self.dirty = true;
+        }
+    }
+
+    /// Write what changed since the last write.
+    pub fn save(&mut self) {
+        if !std::mem::take(&mut self.dirty) {
             return;
         }
-        self.times.insert((id, typ), ts);
         if let Some(p) = &self.path {
             let text: String = self.times.iter().map(|((id, typ), ts)| format!("{id} {typ} {ts}\n")).collect();
             let _ = crate::storage::atomic_write(p, text.as_bytes());
         }
+    }
+
+    /// Times kept, counting name and picture apart.
+    pub fn len(&self) -> usize {
+        self.times.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.times.is_empty()
+    }
+
+    /// Whether anything is kept for member `id`.
+    pub fn knows(&self, id: u32) -> bool {
+        self.times.contains_key(&(id, crate::protocol::APP_AVATAR)) || self.times.contains_key(&(id, crate::protocol::APP_DISPLAY_NAME))
+    }
+
+    /// Keep only the members `keep` takes.
+    pub fn retain(&mut self, keep: impl Fn(u32) -> bool) {
+        let before = self.times.len();
+        self.times.retain(|(id, _), _| keep(*id));
+        self.dirty |= self.times.len() != before;
     }
 }
 

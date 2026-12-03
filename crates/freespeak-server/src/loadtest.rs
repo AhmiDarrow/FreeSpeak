@@ -148,6 +148,7 @@ struct Stats {
 const MAX_SAMPLES: usize = 2_000_000;
 
 pub fn run(args: &[String]) -> Result<()> {
+    crate::check_args(args, &["--members", "--senders", "--rate", "--seconds", "--room", "--host", "--invite"], &[])?;
     let members: usize = num(args, "--members", 200)?;
     let senders: usize = num::<usize>(args, "--senders", 10)?.clamp(1, members.max(1));
     let rate: f64 = num(args, "--rate", 50.0)?;

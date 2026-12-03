@@ -1,13 +1,14 @@
 //! Plugins run on a thread of their own, never the one that draws: the app sends what
 //! happens ([`Cmd`]) and takes back what the plugins ask for ([`Note`]) when it next looks.
 //! Web requests go through the host bots' fetcher ([`crate::botweb`]), with the same
-//! checks; each plugin's store is saved when it changes.
+//! checks; each plugin's store is saved within [`FLUSH`] of a change, and when the plugins
+//! reload or stop.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use super::installed::{self, Installed};
+use super::installed;
 use super::{Out, Plugin, PluginEvent, PluginLimits, WebReply};
 use crate::botweb::{self, Job};
 use crate::widget::Element;
@@ -37,14 +38,22 @@ enum Msg {
     Web(botweb::Reply),
 }
 
+/// How long a changed store may wait before it is written (one write, not one per change).
+const FLUSH: Duration = Duration::from_secs(2);
+
 pub struct Runner {
     tx: Sender<Msg>,
     rx: Receiver<Note>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Drop for Runner {
     fn drop(&mut self) {
         let _ = self.tx.send(Msg::Cmd(None, Cmd::Stop));
+        // Wait for its last store write (a plugin's run is cut short by its own time limit).
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
     }
 }
 
@@ -56,6 +65,8 @@ struct Running {
     id: String,
     plugin: Plugin,
     saved: String,
+    /// Its store may differ from `saved`.
+    dirty: bool,
 }
 
 struct State {
@@ -68,26 +79,30 @@ struct State {
     next_request: u32,
     event_hub: Option<[u8; 16]>,
     clock: fn() -> u64,
+    flushed: Instant,
 }
 
 impl State {
     fn load(&mut self) {
+        self.flush();
         self.running.clear();
         self.waiting.clear();
         let now = (self.clock)();
-        for p in installed::list(&self.dir).0 {
-            if !p.enabled || p.paused.is_some() {
-                let _ = self.notes.send(Note::View { plugin: p.manifest.id.clone(), view: None });
+        // Each plugin that is on runs its top level once, here; one that is off not at all.
+        for s in installed::saved(&self.dir) {
+            if !s.enabled || s.paused.is_some() {
+                let _ = self.notes.send(Note::View { plugin: s.name, view: None });
                 continue;
             }
-            let Installed { manifest, source, grant, settings, .. } = p;
-            let Ok(mut plugin) = Plugin::load(&source, &grant, PluginLimits::default()) else { continue };
-            plugin.set_settings(&settings);
-            let saved = installed::read_store(&self.dir, &manifest.id);
+            let Ok(mut plugin) = Plugin::load(&s.source, &s.grant, PluginLimits::default()) else { continue };
+            if plugin.manifest.id != s.name {
+                continue;
+            }
+            plugin.set_settings(&s.settings);
+            let saved = installed::read_store(&self.dir, &s.name);
             plugin.restore_store(&saved);
-            let id = manifest.id.clone();
             let i = self.running.len();
-            self.running.push(Running { id, plugin, saved });
+            self.running.push(Running { id: s.name, plugin, saved, dirty: false });
             let outs = self.running[i].plugin.start(now);
             self.after(i, outs, true);
         }
@@ -122,11 +137,8 @@ impl State {
                 }
             }
         }
-        let store = self.running[i].plugin.store_text();
-        if store != self.running[i].saved {
-            let _ = installed::write_store(&self.dir, &id, &store);
-            self.running[i].saved = store;
-        }
+        let r = &mut self.running[i];
+        r.dirty = r.dirty || r.plugin.store_text() != r.saved;
         if redraw {
             let view = match self.running[i].plugin.view((self.clock)()) {
                 Ok(view) => view,
@@ -140,9 +152,19 @@ impl State {
     }
 
     fn mark_paused(&self, id: &str, why: &str) {
-        if let Some(mut p) = installed::list(&self.dir).0.into_iter().find(|p| p.manifest.id == id) {
-            p.paused = Some(why.to_string());
-            let _ = p.save(&self.dir);
+        let _ = installed::set_paused(&self.dir, id, why);
+    }
+
+    /// Write each store that changed since it was last written.
+    fn flush(&mut self) {
+        self.flushed = Instant::now();
+        for r in self.running.iter_mut().filter(|r| r.dirty) {
+            let store = r.plugin.store_text();
+            if store != r.saved {
+                let _ = installed::write_store(&self.dir, &r.id, &store);
+                r.saved = store;
+            }
+            r.dirty = false;
         }
     }
 
@@ -184,16 +206,19 @@ impl Runner {
         let (tx, cmd_rx) = channel::<Msg>();
         let (notes, rx) = channel::<Note>();
         let web_tx = tx.clone();
-        std::thread::Builder::new().name("plugins".into()).spawn(move || {
+        let thread = std::thread::Builder::new().name("plugins".into()).spawn(move || {
             let web = botweb::Worker::start(move |r| {
                 let _ = web_tx.send(Msg::Web(r));
             });
-            let mut st = State { dir, running: Vec::new(), notes, web, waiting: Default::default(), next_request: 0, event_hub: None, clock };
+            let mut st = State { dir, running: Vec::new(), notes, web, waiting: Default::default(), next_request: 0, event_hub: None, clock, flushed: Instant::now() };
             st.load();
             loop {
                 let wait = st.running.iter().filter_map(|r| r.plugin.next_due()).min().map_or(Duration::from_secs(1), |d| Duration::from_secs(d.saturating_sub(clock()).clamp(0, 1)));
                 match cmd_rx.recv_timeout(wait.max(Duration::from_millis(100))) {
-                    Ok(Msg::Cmd(_, Cmd::Stop)) | Err(RecvTimeoutError::Disconnected) => break,
+                    Ok(Msg::Cmd(_, Cmd::Stop)) | Err(RecvTimeoutError::Disconnected) => {
+                        st.flush();
+                        break;
+                    }
                     Ok(Msg::Cmd(_, Cmd::Reload)) => st.load(),
                     Ok(Msg::Cmd(hub, Cmd::Event(ev))) => { st.event_hub = hub; st.event(&ev); },
                     Ok(Msg::Cmd(hub, Cmd::Button { plugin, id, room, fields })) => {
@@ -215,9 +240,12 @@ impl Runner {
                 }
                 st.event_hub = None;
                 st.tick();
+                if st.flushed.elapsed() >= FLUSH {
+                    st.flush();
+                }
             }
         })?;
-        Ok(Self { tx, rx })
+        Ok(Self { tx, rx, thread: Some(thread) })
     }
 
     pub fn send(&self, cmd: Cmd) {

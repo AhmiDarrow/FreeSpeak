@@ -136,6 +136,8 @@ impl Room {
 pub struct LocalSearch {
     /// None without a vault key: then nothing is written.
     store: Option<(ChatStore, [u8; 16])>,
+    /// Where `store` keeps its files, for [`Self::preload`].
+    root: PathBuf,
     index: SearchIndex<OrderKey>,
     rooms: HashMap<u32, Room>,
     /// The plaintext log of protocol 2, read when first searched.
@@ -146,6 +148,18 @@ pub struct LocalSearch {
     awaiting: HashSet<u32>,
 }
 
+/// All of a room's records kept on this device, opened and applied in order: every message
+/// stays searchable (a cap would drop the oldest). [`LocalSearch::preload`] does this off the lock.
+fn load(store: &mut ChatStore, key: &[u8; 16], id: u32) -> Option<Room> {
+    let mut r = Room::default();
+    for rec in store.all(id as u64).ok()? {
+        if let Ok(plain) = crate::vault::open(key, &purpose(id), &rec.payload) {
+            r.apply(id, &plain);
+        }
+    }
+    Some(r)
+}
+
 /// One room's records are bound to it.
 fn purpose(room: u32) -> Vec<u8> {
     [crate::vault::PURPOSE_LOCAL_SEARCH, &room.to_be_bytes()].concat()
@@ -154,22 +168,31 @@ fn purpose(room: u32) -> Vec<u8> {
 impl LocalSearch {
     pub fn open(dir: &DataDir) -> Self {
         let vault = std::fs::read(dir.identity()).ok().and_then(|b| crate::vault::key_from_identity_file(&b).ok());
-        Self { store: vault.map(|k| (ChatStore::open(dir.local_search()), k)), legacy_path: Some(dir.messages()), ..Default::default() }
+        Self { store: vault.map(|k| (ChatStore::open(dir.local_search()), k)), root: dir.local_search(), legacy_path: Some(dir.messages()), ..Default::default() }
     }
 
     fn room(&mut self, id: u32) -> &mut Room {
         let store = &mut self.store;
-        self.rooms.entry(id).or_insert_with(|| {
-            let mut r = Room::default();
-            if let Some((s, key)) = store {
-                for rec in s.all(id as u64).unwrap_or_default() {
-                    if let Ok(plain) = crate::vault::open(key, &purpose(id), &rec.payload) {
-                        r.apply(id, &plain);
-                    }
-                }
-            }
-            r
-        })
+        self.rooms.entry(id).or_insert_with(|| store.as_mut().and_then(|(s, key)| load(s, key, id)).unwrap_or_default())
+    }
+
+    /// Reads `room` from disk without holding `found`, so a long history does not keep the
+    /// network thread and the window waiting on the lock; then keeps it unless another
+    /// caller got there first. Anything written to a room is written after it is loaded,
+    /// under the lock, so a copy read here is never missing a record.
+    pub fn preload(found: &std::sync::Mutex<LocalSearch>, room: u32) {
+        let job = found.lock().ok().and_then(|f| match &f.store {
+            Some((_, key)) if !f.rooms.contains_key(&room) => Some((f.root.clone(), *key)),
+            _ => None,
+        });
+        let Some((root, key)) = job else { return };
+        // A second reader over the same files: opening one only reads.
+        // A read that failed (a segment caught mid-roll-over, say) keeps nothing: the room
+        // is then loaded under the lock on first use, as before, rather than cached empty.
+        let Some(r) = load(&mut ChatStore::open(root), &key, room) else { return };
+        if let Ok(mut f) = found.lock() {
+            f.rooms.entry(room).or_insert(r);
+        }
     }
 
     fn record(&mut self, room: u32, rec: Vec<u8>) {
@@ -398,6 +421,14 @@ mod tests {
         assert_eq!(page, ["meeting at nine", "raid snacks"]);
         assert!(s.around(1, [2; 16]).is_empty());
         assert!(s.around(2, [3; 16]).is_empty());
+        // Loaded outside the lock, the room is the same; a room loaded already is kept.
+        let found = std::sync::Mutex::new(LocalSearch::open(&dir));
+        LocalSearch::preload(&found, 1);
+        assert!(found.lock().unwrap().rooms.contains_key(&1));
+        found.lock().unwrap().put(&msg(5, 5, 5000, "raid again"), 5);
+        LocalSearch::preload(&found, 1);
+        let texts: Vec<_> = found.lock().unwrap().search(1, "raid").into_iter().map(|h| h.msg.text).collect();
+        assert_eq!(texts, ["raid again", "raid snacks"]);
         let _ = std::fs::remove_dir_all(root);
     }
 }

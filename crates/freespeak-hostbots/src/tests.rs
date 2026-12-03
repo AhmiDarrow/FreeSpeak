@@ -926,3 +926,111 @@ fn red_team_feed_settings_cannot_break_out_of_the_script() {
     assert!(Engine::validate(&recipe("feed", &[("url", "https://x.com/")])).is_err(), "somewhere to post");
     assert!(Engine::validate(&recipe("server_status", &[("host", "x.com\"); bot.kick(1) --"), ("port", "1")])).is_err());
 }
+
+/// Red team: reactions and other events spend a member's share, but a
+/// message over it still goes through the filter, and only moderation comes out.
+#[test]
+fn red_team_a_flood_cannot_slip_banned_words_past_the_filter() {
+    let mut e = engine_with(recipe("word_filter", &[("words", "casino"), ("timeout", "60"), ("report_room", "1")]));
+    let reacted = Event::Reaction { room: 3, msg: [1; 16], member: alice(), emoji: "x".into(), added: true };
+    for _ in 0..=MEMBER_EVENTS_PER_MINUTE {
+        e.handle(&reacted, 1000);
+    }
+    let out = e.handle(&said("cheap casino here"), 1000);
+    assert!(out.iter().any(|o| matches!(o.action, Action::Delete { .. })), "{out:?}");
+    assert!(out.iter().any(|o| o.action == Action::Mute { member: 7, muted: true }), "{out:?}");
+    assert!(sends(&out).is_empty(), "only moderation over the share: {out:?}");
+    // Nor does the bot's own action limit hold moderation back.
+    let mut e = engine_with(recipe("word_filter", &[("words", "casino")]));
+    e.bots.get_mut(&50).unwrap().config.limits.actions_per_minute = 1;
+    let mut bob = alice();
+    bob.fingerprint = "fp-bob".into();
+    for m in [alice(), bob] {
+        let out = e.handle(&Event::Message { room: 3, msg: [1; 16], member: m, text: Some("casino".into()) }, 1000);
+        assert!(matches!(out[0].action, Action::Delete { .. }), "{out:?}");
+    }
+}
+
+/// Red team: each member's events have their own script time. One member
+/// using theirs up (or the timers using theirs) does not silence the scripts
+/// for anyone else, and running out is reported.
+#[test]
+fn red_team_one_members_flood_does_not_use_up_everyones_script_time() {
+    let mut e = engine_with(script("function on_message(ev) bot.send(1, 'heard') end"));
+    e.script_time = (1000, -1);
+    e.member_events.insert("fp-alice".into(), (1000 / 60, 1, 0));
+    assert!(sends(&e.handle(&said("hi"), 1000)).is_empty(), "alice's time is spent");
+    let mut bob = alice();
+    bob.fingerprint = "fp-bob".into();
+    let out = e.handle(&Event::Message { room: 3, msg: [1; 16], member: bob, text: Some("hi".into()) }, 1000);
+    assert_eq!(sends(&out), vec!["heard"], "bob is still heard");
+    e.member_events.insert("fp-bob".into(), (1000 / 60, 1, 1));
+    let bob2 = MemberRef { fingerprint: "fp-bob".into(), ..alice() };
+    e.handle(&Event::Message { room: 3, msg: [1; 16], member: bob2, text: Some("hi".into()) }, 1000);
+    assert!(e.take_dropped().iter().any(|(_, w)| w.contains("script time")));
+}
+
+/// Red team: over their share, a member's messages run only the moderation
+/// rules, and change nothing saved (no farming points by flooding).
+#[test]
+fn red_team_a_flood_runs_only_moderation_and_saves_nothing() {
+    let text = "name=Mod\nrule=Xp\nwhen=message\ndo=add member xp 1\nrule=Filter\nwhen=message\nif=matches *CASINO*\ndo=delete\n";
+    let mut c = BotConfig::parse(50, text, None).unwrap();
+    c.id = 50;
+    let mut e = engine_with(c);
+    for _ in 0..30 {
+        let out = e.handle(&said("cheap casino"), 1000);
+        assert!(matches!(out[0].action, Action::Delete { .. }), "{out:?}");
+    }
+    assert_eq!(e.bots[&50].store.lock().unwrap().number(Scope::Member, "fp-alice", "xp"), MEMBER_EVENTS_PER_MINUTE as f64);
+}
+
+/// Red team: the extra room to wait is for the ends of timeouts only, and a
+/// timeout whose end cannot wait does not mute at all (no mute for ever).
+#[test]
+fn red_team_a_timeout_never_mutes_without_its_end() {
+    let mut e = engine_with(recipe("dice", &[]));
+    let del = Action::Delete { room: 3, msg: [1; 16] };
+    let fill = |e: &mut Engine, n: usize| e.bots.get_mut(&50).unwrap().later = vec![(9999, del.clone(), String::new()); n];
+    let later = |e: &Engine| e.bots[&50].later.len();
+    let timeout = || vec![(Action::Mute { member: 7, muted: true }, "t".to_string(), 0), (Action::Mute { member: 7, muted: false }, "t".to_string(), 60)];
+    fill(&mut e, MAX_LATER);
+    let mut out = Vec::new();
+    e.admit(50, vec![(del.clone(), "t".into(), 30)], 1000, &mut out);
+    assert_eq!(later(&e), MAX_LATER, "a waiting delete does not use the unmutes' room");
+    e.admit(50, timeout(), 1000, &mut out);
+    assert_eq!((out.len(), later(&e)), (1, MAX_LATER + 1), "mute now, unmute waits");
+    fill(&mut e, 2 * MAX_LATER);
+    out.clear();
+    e.admit(50, timeout(), 1000, &mut out);
+    assert!(out.is_empty(), "no room for the unmute, so no mute: {out:?}");
+}
+
+/// Red team: a message built to be too hard to match uses up the steps on
+/// one rule; the moderation rules after it count it as a match, and it is said.
+#[test]
+fn red_team_a_message_too_hard_to_match_does_not_slip_past_moderation() {
+    let text = format!(
+        "name=Mod\nrule=Slow\nwhen=message\nif=matches *{}b\ndo=reply slow\nrule=Filter\nwhen=message\nif=matches *casino*\ndo=delete\n",
+        "a".repeat(1000)
+    );
+    let mut c = BotConfig::parse(50, &text, None).unwrap();
+    c.id = 50;
+    let mut e = engine_with(c);
+    let out = e.handle(&said(&"a".repeat(32_000)), 1000);
+    assert!(sends(&out).is_empty(), "{out:?}");
+    assert!(matches!(out[0].action, Action::Delete { .. }), "{out:?}");
+    assert!(e.take_dropped().iter().any(|(_, w)| w.contains("too hard to match")));
+}
+
+/// One timer failing does not lose the others due with it.
+#[test]
+fn a_failing_timer_does_not_lose_the_others() {
+    let mut e = engine_with(script(
+        "function on_load() timer.after('a', 1) timer.after('b', 1) end\n\
+         function on_timer(name) if name == 'a' then error('boom') end bot.send(1, name) end",
+    ));
+    e.tick(1000);
+    assert_eq!(sends(&e.tick(1001)), vec!["b"], "b runs, and what it did goes out now");
+    assert!(sends(&e.tick(1002)).is_empty(), "and not again later");
+}

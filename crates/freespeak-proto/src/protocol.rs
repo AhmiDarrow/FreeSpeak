@@ -233,7 +233,15 @@ pub enum Control {
     /// Protocol 2: sign in again with the device key.
     Auth2 { device_public_key: Vec<u8>, signature: Vec<u8>, protocol: u8 },
     /// Protocol 2: signed in. The roster and space state follow.
-    AuthOk2 { space_id: Vec<u8>, your_id: u32 },
+    AuthOk2 {
+        space_id: Vec<u8>,
+        your_id: u32,
+        /// The host tags its UDP datagrams to a device whose binds ask
+        /// ([`UDP_BIND_MAC`]). Said over the sealed session, so the device
+        /// can refuse untagged UDP from the start. A trailing flags byte;
+        /// older hosts send none (false), older devices ignore it.
+        udp_tags: bool,
+    },
 }
 
 fn put_bytes(buf: &mut Vec<u8>, data: &[u8]) {
@@ -426,10 +434,13 @@ impl Control {
                     buf.push(*protocol);
                 }
             }
-            Control::AuthOk2 { space_id, your_id } => {
+            Control::AuthOk2 { space_id, your_id, udp_tags } => {
                 buf.push(AUTH_OK2);
                 put_bytes(&mut buf, space_id);
                 buf.extend_from_slice(&your_id.to_be_bytes());
+                if *udp_tags {
+                    buf.push(AUTH_OK_UDP_TAGS);
+                }
             }
         }
         buf
@@ -507,7 +518,8 @@ impl Control {
             AUTH_OK2 => {
                 let space_id = take_bytes(data, &mut pos)?.to_vec();
                 let your_id = take_u32(data, &mut pos)?;
-                Ok(Control::AuthOk2 { space_id, your_id })
+                let udp_tags = data.get(pos).is_some_and(|f| f & AUTH_OK_UDP_TAGS != 0);
+                Ok(Control::AuthOk2 { space_id, your_id, udp_tags })
             }
             JOIN_REQUEST => {
                 let invite_raw = take_bytes(data, &mut pos)?.to_vec();
@@ -1344,6 +1356,68 @@ pub fn udp_bind_ok(bind_key: &[u8; 32], leaf: u32, seq: u64, tag: &[u8], last: O
         && ct_eq(tag, &udp_bind_token(bind_key, leaf, seq))
 }
 
+/// Set in a UDP bind's epoch field (otherwise unused in a bind; older hosts
+/// ignore it): this device checks a tag on every datagram from the host.
+/// A host that understands it then appends [`udp_mac`] to everything it sends
+/// that device by UDP; the device takes no untagged datagram once it has seen
+/// a tagged one, and before that only a bind acknowledgement (which names one
+/// of its own binds). Without the tag a member on the same network could send
+/// from the host's address and play frames as any speaker in the room.
+pub const UDP_BIND_MAC: u64 = 1;
+/// Bit in [`Control::AuthOk2`]'s trailing flags byte: see its `udp_tags`.
+const AUTH_OK_UDP_TAGS: u8 = 1;
+/// Bytes of tag after a datagram from the host.
+pub const UDP_MAC_LEN: usize = 16;
+
+/// The key that tags datagrams from the host to one device: from that
+/// session's bind key, under its own label (HKDF-SHA256).
+pub fn udp_mac_key(bind_key: &[u8; 32]) -> [u8; 32] {
+    let okm = crate::sframe::with_aead(|c| c.hkdf_expand(openmls_traits::types::HashType::Sha2_256, bind_key, b"freespeak-udp-mac-v1", 32));
+    let mut out = [0u8; 32];
+    // Cannot fail for a 32-byte key; were it to, the zero key matches no real tag.
+    if let Ok(okm) = okm {
+        out.copy_from_slice(okm.as_slice());
+    }
+    out
+}
+
+fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    debug_assert!(key.len() <= 64);
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for (i, k) in key.iter().enumerate() {
+        ipad[i] ^= k;
+        opad[i] ^= k;
+    }
+    let mut h = Sha256::new();
+    h.update(ipad);
+    for p in parts {
+        h.update(p);
+    }
+    let inner = h.finalize();
+    let mut h = Sha256::new();
+    h.update(opad);
+    h.update(inner);
+    h.finalize().into()
+}
+
+/// The tag the host appends to `datagram` for the device holding `mac_key`:
+/// HMAC-SHA256 over a direction label and the whole datagram, cut to 16 bytes.
+pub fn udp_mac(mac_key: &[u8; 32], datagram: &[u8]) -> [u8; UDP_MAC_LEN] {
+    let d = hmac_sha256(mac_key, &[b"freespeak-udp-host-to-device-v1", datagram]);
+    let mut out = [0u8; UDP_MAC_LEN];
+    out.copy_from_slice(&d[..UDP_MAC_LEN]);
+    out
+}
+
+/// The datagram without its tag, if it ends in the right one.
+pub fn udp_mac_open<'a>(mac_key: &[u8; 32], tagged: &'a [u8]) -> Option<&'a [u8]> {
+    let split = tagged.len().checked_sub(UDP_MAC_LEN)?;
+    let (body, tag) = tagged.split_at(split);
+    ct_eq(tag, &udp_mac(mac_key, body)).then_some(body)
+}
+
 /// Compare two byte strings without stopping at the first difference.
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
@@ -1931,8 +2005,10 @@ pub fn decode_app_payload(data: &[u8]) -> Result<AppPayload> {
                     private.push(u32::from_be_bytes(data[pos..pos + 4].try_into().unwrap()));
                     pos += 4;
                 }
+                // Sorted once: up to 4096 rooms against 4096 ids stays cheap.
+                private.sort_unstable();
                 for r in &mut rooms {
-                    r.private = private.contains(&r.id);
+                    r.private = private.binary_search(&r.id).is_ok();
                 }
             }
             if pos + 4 <= data.len() {
@@ -1944,8 +2020,10 @@ pub fn decode_app_payload(data: &[u8]) -> Result<AppPayload> {
                     history.push(u32::from_be_bytes(data[pos..pos + 4].try_into().unwrap()));
                     pos += 4;
                 }
+                // Sorted once: up to 4096 rooms against 4096 ids stays cheap.
+                history.sort_unstable();
                 for r in &mut rooms {
-                    r.history = history.contains(&r.id);
+                    r.history = history.binary_search(&r.id).is_ok();
                 }
             }
             if pos + 4 <= data.len() {
@@ -2318,6 +2396,43 @@ pub fn decode_app_payload(data: &[u8]) -> Result<AppPayload> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sign_in_answer_says_whether_the_host_tags_udp() {
+        for tags in [true, false] {
+            let raw = Control::AuthOk2 { space_id: vec![1, 2], your_id: 9, udp_tags: tags }.encode();
+            let Ok(Control::AuthOk2 { your_id: 9, udp_tags, .. }) = Control::decode(&raw) else { panic!() };
+            assert_eq!(udp_tags, tags);
+        }
+        // An older host sends no flags byte; the trailing byte is all a newer one adds.
+        let new = Control::AuthOk2 { space_id: vec![1, 2], your_id: 9, udp_tags: true }.encode();
+        let old = Control::AuthOk2 { space_id: vec![1, 2], your_id: 9, udp_tags: false }.encode();
+        assert_eq!(&new[..new.len() - 1], &old[..]);
+    }
+
+    #[test]
+    fn udp_tags_are_hmac_and_open_only_with_the_session_key() {
+        // RFC 4231 test case 2.
+        let d = hmac_sha256(b"Jefe", &[b"what do ya ", b"want for nothing?"]);
+        let want = "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843";
+        assert_eq!(d.iter().map(|b| format!("{b:02x}")).collect::<String>(), want);
+
+        let bind = [7u8; 32];
+        let key = udp_mac_key(&bind);
+        assert_ne!(key, bind, "the bind key itself must not tag");
+        assert_ne!(key, [0u8; 32]);
+        let dgram = b"FSK1 some voice datagram".to_vec();
+        let mut tagged = dgram.clone();
+        tagged.extend_from_slice(&udp_mac(&key, &dgram));
+        assert_eq!(udp_mac_open(&key, &tagged), Some(&dgram[..]));
+        // Another session's key, a changed byte, no tag, or a short datagram: refused.
+        assert_eq!(udp_mac_open(&udp_mac_key(&[8u8; 32]), &tagged), None);
+        let mut bad = tagged.clone();
+        bad[2] ^= 1;
+        assert_eq!(udp_mac_open(&key, &bad), None);
+        assert_eq!(udp_mac_open(&key, &dgram), None);
+        assert_eq!(udp_mac_open(&key, &tagged[..10]), None);
+    }
 
     #[test]
     fn a_voice_bind_cannot_be_copied_or_made_without_the_session_key() {

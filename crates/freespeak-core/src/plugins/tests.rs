@@ -253,9 +253,14 @@ fn plugins_run_on_their_own_thread() {
     wait(&|n| matches!(n, Note::Out { out: Out::Notify { .. }, .. }));
     r.send(Cmd::Button { plugin: "dice-and-watchwords".into(), id: "2d6".into(), room: Some(5), fields: Default::default() });
     wait(&|n| matches!(n, Note::Out { out: Out::Send { room: 5, .. }, .. }));
-    // Its store was saved, and a plugin turned off is not run.
+    // Its store is saved on a timer, not on every change.
     wait(&|n| matches!(n, Note::View { view: Some(v), .. } if format!("{v:?}").contains("Rolls so far: 2")));
-    assert!(installed::read_store(&dir, "dice-and-watchwords").contains("rolls\t2"));
+    let saved = (0..40).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        installed::read_store(&dir, "dice-and-watchwords").contains("rolls\t2")
+    });
+    assert!(saved, "the store is written within a few seconds");
+    // A plugin turned off is not run.
     p.enabled = false;
     p.save(&dir).unwrap();
     r.send(Cmd::Reload);
@@ -263,6 +268,28 @@ fn plugins_run_on_their_own_thread() {
     r.send(Cmd::Event(PluginEvent::Command { command: "roll".into(), args: vec![], room: 2 }));
     assert!(r.recv_timeout(Duration::from_millis(300)).is_none());
     drop(r);
+    // Stopping writes what changed since the last write.
+    p.enabled = true;
+    p.save(&dir).unwrap();
+    let r = Runner::start(dir.clone()).unwrap();
+    r.send(Cmd::Event(PluginEvent::Command { command: "roll".into(), args: vec!["d6".into()], room: 2 }));
+    let mut seen = false;
+    for _ in 0..50 {
+        if let Some(Note::View { view: Some(v), .. }) = r.recv_timeout(Duration::from_millis(100)) {
+            if format!("{v:?}").contains("Rolls so far: 3") {
+                seen = true;
+                break;
+            }
+        }
+    }
+    assert!(seen, "the third roll is drawn");
+    drop(r);
+    assert!(installed::read_store(&dir, "dice-and-watchwords").contains("rolls\t3"));
+    // A pause rewrites only its state; the rest of it stays.
+    installed::set_paused(&dir, "dice-and-watchwords", "too\nmany").unwrap();
+    let (list, _) = installed::list(&dir);
+    assert_eq!(list[0].paused.as_deref(), Some("too\nmany"));
+    assert_eq!((list[0].enabled, &list[0].settings, &list[0].grant), (true, &p.settings, &p.grant));
     let _ = std::fs::remove_dir_all(dir);
 }
 

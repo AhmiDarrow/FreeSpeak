@@ -119,6 +119,66 @@ pub const DEFAULT_MAX_HOST_CONNS: usize = crate::host_settings::DEFAULT_MAX_CONN
 /// Payload cap before join or auth. Authenticated members keep [`MAX_PAYLOAD`].
 pub const PREAUTH_MAX_PAYLOAD: usize = 256 * 1024;
 /// How long a bound voice address may go unheard; devices bind at least once a second.
+/// Voice seats by leaf, with each room's leaves kept beside them so a voice
+/// packet visits its own room, not every connection. Reads go through
+/// `Deref`; every change goes through these methods, which keep both in step.
+#[derive(Default)]
+struct VoiceSeats {
+    seats: HashMap<u32, u32>,
+    by_room: HashMap<u32, Vec<u32>>,
+}
+
+impl std::ops::Deref for VoiceSeats {
+    type Target = HashMap<u32, u32>;
+    fn deref(&self) -> &Self::Target {
+        &self.seats
+    }
+}
+
+impl VoiceSeats {
+    /// The leaves seated in `room`.
+    fn members(&self, room: u32) -> &[u32] {
+        self.by_room.get(&room).map_or(&[][..], Vec::as_slice)
+    }
+
+    fn unseat(&mut self, leaf: u32, room: u32) {
+        if let Some(v) = self.by_room.get_mut(&room) {
+            v.retain(|l| *l != leaf);
+            if v.is_empty() {
+                self.by_room.remove(&room);
+            }
+        }
+    }
+
+    fn insert(&mut self, leaf: u32, room: u32) -> Option<u32> {
+        let old = self.seats.insert(leaf, room);
+        if old != Some(room) {
+            if let Some(o) = old {
+                self.unseat(leaf, o);
+            }
+            self.by_room.entry(room).or_default().push(leaf);
+        }
+        old
+    }
+
+    fn remove(&mut self, leaf: &u32) -> Option<u32> {
+        let old = self.seats.remove(leaf);
+        if let Some(o) = old {
+            self.unseat(*leaf, o);
+        }
+        old
+    }
+
+    /// Rare (rooms or rights changed): rebuilt whole.
+    fn retain(&mut self, f: impl FnMut(&u32, &mut u32) -> bool) {
+        self.seats.retain(f);
+        self.by_room.clear();
+        for (leaf, room) in &self.seats {
+            self.by_room.entry(*room).or_default().push(*leaf);
+        }
+    }
+}
+
 const UDP_SILENT: Duration = Duration::from_secs(15);
 /// A socket that never finishes join or auth is closed after this long.
 pub const UNAUTH_DEADLINE: Duration = Duration::from_secs(15);
@@ -682,6 +742,8 @@ enum Event {
     },
     /// A host bot's web request has its answer.
     BotWeb(crate::botweb::Reply),
+    /// A received file was put together off the core loop.
+    TransferFinished(XferFinished),
     HostBotEnable {
         id: u32,
         on: bool,
@@ -711,20 +773,25 @@ fn plain_body(payload: &[u8]) -> &[u8] {
 }
 
 /// What a stored message is about, from its sealed header or a bot's
-/// plaintext: (kind, its own id, the id it changes).
-fn stored_kind(author: u32, payload: &[u8]) -> Option<(u8, crate::bots::MessageId, crate::bots::MessageId)> {
+/// plaintext: (kind, its own id, the id it changes, the author of the message
+/// it is or changes, when known). A message is (author, id): ids alone are
+/// not unique once the host forgot who wrote one.
+fn stored_kind(author: u32, payload: &[u8]) -> Option<(u8, crate::bots::MessageId, crate::bots::MessageId, Option<u32>)> {
     use crate::sealed::{KIND_DELETE, KIND_EDIT, KIND_POST, KIND_REACTION};
     if payload.get(4) == Some(&protocol::APP_SEALED) {
         let e = crate::sealed::Envelope::decode(payload).ok()?;
-        return Some((e.kind, e.msg_id, e.target));
+        let whose = if e.kind == KIND_POST || e.kind == crate::sealed::KIND_FILE { author } else { e.target_author };
+        return Some((e.kind, e.msg_id, e.target, Some(whose)));
     }
     match protocol::decode_app_payload(plain_body(payload)).ok()? {
-        protocol::AppPayload::Text { text, room_id, ts } => Some((KIND_POST, crate::bots::legacy_message_id(author, ts, room_id, &text), [0; 16])),
-        protocol::AppPayload::Sticker { ts, room_id, source } => Some((KIND_POST, crate::bots::legacy_message_id(author, ts, room_id, &source), [0; 16])),
-        protocol::AppPayload::Bot(crate::bots::BotPayload::Rich(m)) => Some((KIND_POST, m.id, [0; 16])),
-        protocol::AppPayload::Bot(crate::bots::BotPayload::Edit(e)) => Some((KIND_EDIT, [0; 16], e.id)),
-        protocol::AppPayload::Bot(crate::bots::BotPayload::Delete(d)) => Some((KIND_DELETE, [0; 16], d.id)),
-        protocol::AppPayload::Bot(crate::bots::BotPayload::Reaction(r)) => Some((KIND_REACTION, [0; 16], r.message_id)),
+        protocol::AppPayload::Text { text, room_id, ts } => Some((KIND_POST, crate::bots::legacy_message_id(author, ts, room_id, &text), [0; 16], Some(author))),
+        protocol::AppPayload::Sticker { ts, room_id, source } => Some((KIND_POST, crate::bots::legacy_message_id(author, ts, room_id, &source), [0; 16], Some(author))),
+        protocol::AppPayload::Bot(crate::bots::BotPayload::Rich(m)) => Some((KIND_POST, m.id, [0; 16], Some(author))),
+        // Only the author edits a message.
+        protocol::AppPayload::Bot(crate::bots::BotPayload::Edit(e)) => Some((KIND_EDIT, [0; 16], e.id, Some(author))),
+        // A bot's delete does not name whose message it removes.
+        protocol::AppPayload::Bot(crate::bots::BotPayload::Delete(d)) => Some((KIND_DELETE, [0; 16], d.id, None)),
+        protocol::AppPayload::Bot(crate::bots::BotPayload::Reaction(r)) => Some((KIND_REACTION, [0; 16], r.message_id, None)),
         _ => None,
     }
 }
@@ -734,18 +801,31 @@ fn stored_kind(author: u32, payload: &[u8]) -> Option<(u8, crate::bots::MessageI
 /// their record, not their text, so this stays small.
 #[derive(Default)]
 struct RoomChanges {
-    deleted: std::collections::HashSet<crate::bots::MessageId>,
-    edits: HashMap<crate::bots::MessageId, u64>,
+    deleted: std::collections::HashSet<(u32, crate::bots::MessageId)>,
+    /// A bot's deletes whose author could not be found (after a restart, or once the
+    /// author left): hidden by id alone, as bots are the host's own. Members' deletes are
+    /// sealed and always name the author, so this never lets one member erase another's post.
+    deleted_by_bot: std::collections::HashSet<crate::bots::MessageId>,
+    edits: HashMap<(u32, crate::bots::MessageId), u64>,
 }
 
 impl RoomChanges {
-    fn note(&mut self, seq: u64, author: u32, payload: &[u8]) {
+    /// `owner` names the author of a message a bot's delete removes (it does
+    /// not say); unknown, the message goes by its id.
+    fn note(&mut self, seq: u64, author: u32, payload: &[u8], owner: impl Fn(&crate::bots::MessageId) -> Option<u32>) {
         match stored_kind(author, payload) {
-            Some((crate::sealed::KIND_DELETE, _, target)) => {
-                self.deleted.insert(target);
+            Some((crate::sealed::KIND_DELETE, _, target, whose)) => {
+                match whose.or_else(|| owner(&target)) {
+                    Some(who) => {
+                        self.deleted.insert((who, target));
+                    }
+                    None => {
+                        self.deleted_by_bot.insert(target);
+                    }
+                }
             }
-            Some((crate::sealed::KIND_EDIT, _, target)) => {
-                self.edits.insert(target, seq);
+            Some((crate::sealed::KIND_EDIT, _, target, whose)) => {
+                self.edits.insert((whose.unwrap_or(author), target), seq);
             }
             _ => {}
         }
@@ -1017,6 +1097,8 @@ const MAX_QUEUED_BYTES: usize = 2 * crate::frame::MAX_PAYLOAD;
 /// What one member may pass on to everyone else each second, file pieces
 /// aside, and in one burst: enough for the largest whole-message file.
 const APP_RELAY_BYTES_PER_SEC: u64 = 256 * 1024;
+/// The largest file piece the host relays: four times what apps send, plus room for framing.
+const MAX_RELAYED_CHUNK: usize = 4 * transfer::DEFAULT_CHUNK_SIZE as usize + 4096;
 const APP_RELAY_BURST: u64 = 2 * PREAUTH_MAX_PAYLOAD as u64;
 
 /// How much of each kind of event, host or client, waits for the program
@@ -1126,6 +1208,8 @@ struct HostCore {
     udp_cookies: HashMap<u32, (SocketAddr, [u8; 8])>,
     /// Each session's last accepted UDP bind sequence number.
     udp_bind_seq: HashMap<u32, u64>,
+    /// The tag key of each member whose binds ask for tagged datagrams.
+    udp_mac: HashMap<u32, [u8; 32]>,
     leaf_to_conn: HashMap<u32, u64>,
     impair: Impair,
     rng: u64,
@@ -1147,7 +1231,7 @@ struct HostCore {
     room_ids: RoomIdReservations,
     game: GameIndex,
     /// Voice-room membership for connected (and recently connected) leaves.
-    leaf_room: HashMap<u32, u32>,
+    leaf_room: VoiceSeats,
     /// Text-room membership (one text room per member).
     leaf_text: HashMap<u32, u32>,
     bot_rate: crate::bots::SlotLimiter,
@@ -1180,6 +1264,8 @@ struct HostCore {
     bot_web: Option<crate::botweb::Worker>,
     /// How the web worker hands answers back to the core.
     core_tx: Option<Sender<Event>>,
+    /// Puts received files together, one after another, started on the first.
+    xfer_finish: Option<Sender<XferFinish>>,
     /// Web requests each bot has waiting.
     bot_web_waiting: HashMap<u32, u32>,
     /// Web requests from all bots this minute: (minute, count).
@@ -1198,6 +1284,8 @@ struct HostCore {
     roster_rate: crate::bots::SlotLimiter,
     /// Display name and avatar changes, per member.
     profile_rate: crate::bots::SlotLimiter,
+    /// When each (viewer, sharer) pair last had a stand-alone picture asked for.
+    keyframe_asks: HashMap<(u32, u32), Instant>,
     /// Bots' messages to members who were not connected: (when, bot,
     /// payload), delivered when they sign in. Kept in memory, a day at most.
     held_whispers: HashMap<u32, Vec<(Instant, u32, Vec<u8>)>>,
@@ -2070,15 +2158,39 @@ pub struct Impair {
 
 struct DelayedVoice {
     at: Instant,
-    udp: Option<SocketAddr>,
+    udp: Option<UdpDest>,
     tcp: Option<u64>,
     frame: WireFrame,
     bytes: Option<std::sync::Arc<[u8]>>,
 }
 
+/// A received file to put together on the finishing thread, and how to
+/// report it: through `on_space_transfer` (a member's file) or, for the
+/// host's own accept of a held file, as a plain event.
+struct XferFinish {
+    job: transfer::FinishJob,
+    sender_leaf: u32,
+    pseudo: String,
+    fp: String,
+    publish: bool,
+}
+
+struct XferFinished {
+    done: transfer::Finished,
+    sender_leaf: u32,
+    pseudo: String,
+    fp: String,
+    publish: bool,
+}
+
+/// A voice address, and the key that tags what goes there when the device
+/// asked for tags ([`protocol::UDP_BIND_MAC`]).
+type UdpDest = (SocketAddr, Option<[u8; 32]>);
+
 /// One UDP datagram, already encoded, possibly fanned out to many peers.
+/// The send thread appends each peer's tag, so the core loop does no hashing.
 struct UdpSend {
-    dests: Vec<SocketAddr>,
+    dests: Vec<UdpDest>,
     bytes: std::sync::Arc<[u8]>,
 }
 
@@ -2203,6 +2315,9 @@ impl HostCore {
             // Answered by the host, or passed to a room's readers by it.
             Ok(P::KeysGet { .. }) | Ok(P::KeyAsk { .. }) | Ok(P::ChainGet { .. }) | Ok(P::ReadersGet { .. }) => Route::Drop,
             Ok(P::KeyNeeded { .. }) | Ok(P::Chain { .. }) | Ok(P::Readers { .. }) | Ok(P::ReadersChanged { .. }) => Route::Drop,
+            // Applied by the host, which tells everyone the outcome; the request itself (an unban's fingerprint) stays here.
+            Ok(P::RoomJoin { .. }) | Ok(P::RoomOp(_)) | Ok(P::ModOp(_)) => Route::Drop,
+            Ok(P::GameIndex { text, .. }) if space::parse_game_get(&text).is_some() || space::parse_theme_get(&text).is_some() => Route::Drop,
             _ => Route::All,
         }
     }
@@ -2448,11 +2563,13 @@ impl HostCore {
             // longer counts, and its binds are keyed afresh.
             self.udp_peers.remove(&id);
             self.udp_bind_seq.remove(&id);
+            self.udp_mac.remove(&id);
             self.udp_cookies.remove(&id);
         }
         self.close_older_sessions(id, conn_id);
         self.log_connection(id, "connected");
-        self.send_control(conn_id, &Control::AuthOk2 { space_id: self.space_id.clone(), your_id: id })?;
+        // Over the sealed session: the device then takes no untagged UDP from us.
+        self.send_control(conn_id, &Control::AuthOk2 { space_id: self.space_id.clone(), your_id: id, udp_tags: true })?;
         // Who is here, to this device only; then the space's state. In a
         // large space, only the host and the device itself: it asks for the
         // others as it meets them.
@@ -2495,20 +2612,62 @@ impl HostCore {
         // authenticates it and refuses repeats; who sent it is who signed in.
         let bytes = frame.payload;
         let typ = bytes.get(4).copied();
-        // Size before anything else: only a file's own pieces, and the staff's
-        // Home and bot edits (never passed on), may be large.
+        let fp = self.fingerprint_of(sender);
+        // The staff's Home and bot edits are never passed on, and may be large.
+        let staff_edit = match typ {
+            Some(protocol::APP_HOME_EDIT) => self.host_settings.roles.has(&fp, None, roles::PERM_EDIT_HOME),
+            Some(protocol::APP_BOT_PUT) => self.host_settings.roles.has(&fp, None, roles::PERM_MANAGE_BOTS),
+            _ => false,
+        };
+        // Size before anything else: only a file's own pieces, and the staff's edits, may be large.
         if bytes.len() > PREAUTH_MAX_PAYLOAD
-            && !matches!(
-                typ,
-                Some(protocol::APP_FILE | protocol::APP_TRANSFER_CHUNK | protocol::APP_TRANSFER_MANIFEST | protocol::APP_HOME_EDIT | protocol::APP_BOT_PUT)
-            )
+            && !staff_edit
+            && !matches!(typ, Some(protocol::APP_FILE | protocol::APP_TRANSFER_CHUNK | protocol::APP_TRANSFER_MANIFEST))
         {
             return Ok(());
         }
-        let fp = self.fingerprint_of(sender);
         if (self.host_settings.roles.is_bot(&fp) || self.member_is_bot(sender)) && !self.bot_rate.allow(sender) {
             self.audit_bot(&fp, crate::bot_audit::AuditAction::RateLimited, "application frame");
             return Ok(());
+        }
+        // Rates and byte budgets before any signature is checked or anything
+        // decoded: they need only the type and length. File pieces and room
+        // keys have byte budgets of their own; everything else a member sends
+        // is limited by count, and by bytes unless it is a staff edit. A piece
+        // over the budget is dropped, and its receivers ask for it again.
+        let is_chunk = typ == Some(protocol::APP_TRANSFER_CHUNK);
+        let is_key = typ == Some(protocol::APP_ROOM_KEY);
+        // Every app sends pieces of DEFAULT_CHUNK_SIZE; a far larger one is copied once per
+        // receiver and can fill their queues, so it is not relayed.
+        if is_chunk && bytes.len() > MAX_RELAYED_CHUNK {
+            return Ok(());
+        }
+        if is_chunk {
+            let budget = self
+                .chunk_relay
+                .entry(sender)
+                .or_insert_with(|| crate::screen::ByteBudget::new(transfer::RELAY_BYTES_PER_SEC, transfer::RELAY_BURST));
+            if !budget.allow(bytes.len()) {
+                return Ok(());
+            }
+        } else if is_key {
+            let budget = self.key_relay.entry(sender).or_insert_with(|| crate::screen::ByteBudget::new(KEY_RELAY_BYTES_PER_SEC, 2 * KEY_RELAY_BYTES_PER_SEC));
+            if !budget.allow(bytes.len()) {
+                return Ok(());
+            }
+        } else {
+            if !self.member_rate.allow(sender) {
+                return Ok(());
+            }
+            if !staff_edit {
+                let budget = self
+                    .app_relay
+                    .entry(sender)
+                    .or_insert_with(|| crate::screen::ByteBudget::new(APP_RELAY_BYTES_PER_SEC, APP_RELAY_BURST));
+                if !budget.allow(bytes.len()) {
+                    return Ok(());
+                }
+            }
         }
         // What is sealed for everyone else comes in the clear only from a bot
         // that signed it, or as a game pack or theme its publisher signed.
@@ -2524,27 +2683,6 @@ impl HostCore {
         if !self.app_allowed(sender, body) {
             return Ok(());
         }
-        // File pieces and room keys have byte budgets of their own; everything
-        // else a member sends is limited by count. A piece over the budget is
-        // dropped, and its receivers ask for it again.
-        let is_chunk = typ == Some(protocol::APP_TRANSFER_CHUNK);
-        let is_key = typ == Some(protocol::APP_ROOM_KEY);
-        if is_chunk {
-            let budget = self
-                .chunk_relay
-                .entry(sender)
-                .or_insert_with(|| crate::screen::ByteBudget::new(transfer::RELAY_BYTES_PER_SEC, transfer::RELAY_BURST));
-            if !budget.allow(bytes.len()) {
-                return Ok(());
-            }
-        } else if is_key {
-            let budget = self.key_relay.entry(sender).or_insert_with(|| crate::screen::ByteBudget::new(KEY_RELAY_BYTES_PER_SEC, 2 * KEY_RELAY_BYTES_PER_SEC));
-            if !budget.allow(bytes.len()) {
-                return Ok(());
-            }
-        } else if !self.member_rate.allow(sender) {
-            return Ok(());
-        }
         // Messages people read have a lower rate of their own.
         let is_message = unread_kind(body).is_some() || matches!(typ, Some(protocol::APP_FILE | protocol::APP_LINK_PREVIEW));
         if is_message && !self.message_rate.allow(sender) {
@@ -2554,18 +2692,18 @@ impl HostCore {
         if matches!(typ, Some(protocol::APP_AVATAR | protocol::APP_DISPLAY_NAME | protocol::APP_BOX_KEY)) && !self.profile_rate.allow(sender) {
             return Ok(());
         }
-        let route = self.route_of(sender, body);
-        // Everything passed on to others costs from a byte budget too, so no
-        // one fills every member's queue (and is the reason they are cut off).
-        if !is_chunk && !is_key && !matches!(route, Route::Drop) {
-            let budget = self
-                .app_relay
-                .entry(sender)
-                .or_insert_with(|| crate::screen::ByteBudget::new(APP_RELAY_BYTES_PER_SEC, APP_RELAY_BURST));
-            if !budget.allow(bytes.len()) {
-                return Ok(());
+        // Each forced picture is many frames' worth for the sharer and every viewer:
+        // a viewer asks for one at most once a second per share.
+        if body.get(4) == Some(&protocol::APP_SCREEN) {
+            if let Ok(protocol::AppPayload::Screen(crate::screen::ScreenOp::KeyframeRequest { sharer, .. })) = protocol::decode_app_payload(body) {
+                let now = Instant::now();
+                if self.keyframe_asks.get(&(sender, sharer)).is_some_and(|t| now.duration_since(*t) < Duration::from_secs(1)) {
+                    return Ok(());
+                }
+                self.keyframe_asks.insert((sender, sharer), now);
             }
         }
+        let route = self.route_of(sender, body);
         if let Route::Room(room) = route {
             if !self.slow_mode_allows(sender, room, body) {
                 return Ok(());
@@ -2640,13 +2778,17 @@ impl HostCore {
         if self.host_settings.room(room).is_none_or(|r| r.kind != RoomKind::Text || !r.history) {
             return;
         }
-        if !matches!(stored_kind(author, payload), Some((KIND_POST | KIND_EDIT | KIND_DELETE | KIND_REACTION, _, _))) {
+        if !matches!(stored_kind(author, payload), Some((KIND_POST | KIND_EDIT | KIND_DELETE | KIND_REACTION, _, _, _))) {
             return;
         }
         match self.chat_store.append(room.into(), author, payload) {
             Ok(seq) => {
                 if let Some(c) = self.room_changes.get_mut(&room) {
-                    c.note(seq, author, payload);
+                    let (rich, roster) = (&self.rich_authors, &self.roster);
+                    c.note(seq, author, payload, |id| {
+                        let fp = rich.get(id)?;
+                        roster.list().iter().map(|m| m.leaf).find(|&m| roster.fingerprint(m) == *fp)
+                    });
                 }
             }
             Err(e) => self.note_problem(&format!("a message was not stored: {e}")),
@@ -2674,13 +2816,14 @@ impl HostCore {
     /// the edits since `base` touched none of what this one touches;
     /// otherwise it is refused and the editor reloads.
     fn edit_home(&mut self, editor: u32, base: u64, ops_text: &str) -> Result<u64> {
+        // Permission before parsing: nobody without it makes the host read their edit.
+        if editor != self.self_id && !self.host_settings.roles.has(&self.fingerprint_of(editor), None, roles::PERM_EDIT_HOME) {
+            return Err(Error::protocol("you may not edit Home"));
+        }
         let ops = crate::home::parse_ops(ops_text)?;
         if editor != self.self_id {
             let fp = self.fingerprint_of(editor);
             let roles_now = &self.host_settings.roles;
-            if !roles_now.has(&fp, None, roles::PERM_EDIT_HOME) {
-                return Err(Error::protocol("you may not edit Home"));
-            }
             if ops.iter().any(|o| o.is_script()) && !roles_now.has(&fp, None, roles::PERM_ADD_WIDGETS) {
                 return Err(Error::protocol("you may not add custom widgets"));
             }
@@ -2854,7 +2997,16 @@ impl HostCore {
             // shortcut: only deletes and edits within the newest BUILD_BYTES are seen at first; enough unless a room's history is huge.
             let mut c = RoomChanges::default();
             match self.chat_store.newest(room.into(), crate::search::BUILD_BYTES) {
-                Ok(all) => all.iter().for_each(|m| c.note(m.seq, m.author, &m.payload)),
+                Ok(all) => {
+                    // A bot's delete names no author: the first stored post with its id is the one it removes.
+                    let mut posts: HashMap<crate::bots::MessageId, u32> = HashMap::new();
+                    for m in &all {
+                        if let Some((KIND_POST, id, _, _)) = stored_kind(m.author, &m.payload) {
+                            posts.entry(id).or_insert(m.author);
+                        }
+                        c.note(m.seq, m.author, &m.payload, |id| posts.get(id).copied());
+                    }
+                }
                 Err(e) => self.note_problem(&format!("a node's edits could not be read: {e}")),
             }
             self.room_changes.insert(room, c);
@@ -2870,17 +3022,22 @@ impl HostCore {
                 continue;
             }
             match stored_kind(m.author, &m.payload) {
-                Some((KIND_POST, id, _)) => {
-                    if changes.deleted.contains(&id) {
+                Some((KIND_POST, id, _, _)) => {
+                    if changes.deleted.contains(&(m.author, id)) || changes.deleted_by_bot.contains(&id) {
                         continue;
                     }
-                    if let Some(&s) = changes.edits.get(&id).filter(|s| !in_page.contains(s)) {
+                    if let Some(&s) = changes.edits.get(&(m.author, id)).filter(|s| !in_page.contains(s)) {
                         wanted.push((out.len(), s));
                     }
                 }
-                Some((KIND_EDIT, _, target)) if changes.deleted.contains(&target) || changes.edits.get(&target) != Some(&m.seq) => continue,
-                Some((KIND_REACTION, _, target)) if changes.deleted.contains(&target) => continue,
-                Some((KIND_DELETE, _, _)) => continue,
+                Some((KIND_EDIT, _, target, whose)) => {
+                    let key = (whose.unwrap_or(m.author), target);
+                    if changes.deleted.contains(&key) || changes.edits.get(&key) != Some(&m.seq) {
+                        continue;
+                    }
+                }
+                Some((KIND_REACTION, _, target, Some(whose))) if changes.deleted.contains(&(whose, target)) => continue,
+                Some((KIND_DELETE, _, _, _)) => continue,
                 _ => {}
             }
             out.push(m);
@@ -3204,7 +3361,7 @@ impl HostCore {
                     payload,
                 ) {
                     Ok(Some(ev)) => self.on_space_transfer(ev, sender_leaf, &pseudo, &fp),
-                    Ok(None) => {}
+                    Ok(None) => self.finish_transfers(sender_leaf, &pseudo, &fp, true),
                     Err(e) => {
                         let _ = self.space_tx.try_send(SpaceEvent::Transfer {
                             event: transfer::TransferEvent::Failed {
@@ -3917,11 +4074,19 @@ impl HostCore {
         {
             return;
         }
-        let dests: Vec<u64> = self
-            .conns
+        // Only the leaves the share can be for, not every connection.
+        let to;
+        let candidates: &[u32] = match info.target {
+            crate::screen::Target::Member(m) => {
+                to = [m];
+                &to
+            }
+            crate::screen::Target::Room => room.map_or(&[][..], |r| self.leaf_room.members(r)),
+        };
+        let dests: Vec<u64> = candidates
             .iter()
-            .filter(|(_, c)| c.leaf.is_some_and(|l| self.screen_viewer(sharer, &info, l)))
-            .map(|(id, _)| *id)
+            .filter(|l| self.screen_viewer(sharer, &info, **l))
+            .filter_map(|l| self.leaf_to_conn.get(l).copied().filter(|id| self.conns.get(id).is_some_and(|c| c.leaf == Some(*l))))
             .collect();
         for id in dests {
             if let Some(c) = self.conns.get(&id) {
@@ -3939,7 +4104,7 @@ impl HostCore {
                         break;
                     }
                     Ok(Some(crate::screen::ScreenPiece::Audio(sound))) => {
-                        if let Some(v) = &self.voice {
+                        if let Some(v) = self.voice.as_ref().filter(|v| v.cmd.len() < crate::client::VOICE_IN_BACKLOG) {
                             let _ = v.send(VoiceCmd::ShareAudio {
                                 sharer: sound.sender,
                                 stream_id: sound.stream_id,
@@ -4688,7 +4853,7 @@ impl HostCore {
 
     /// Tell everyone who moved (or, when rooms changed, the whole state).
     fn publish_rooms(&mut self) -> Result<()> {
-        self.readers_dirty = true;
+        // Seats do not change who reads a room (`readers_of`); room changes mark readers themselves.
         // The host member's rings follow each room's history setting, as every device's do.
         for r in &self.host_settings.rooms {
             self.keys.set_history(r.id, r.history);
@@ -4813,6 +4978,7 @@ impl HostCore {
         self.room_ids.reserve_through(id)?;
         settings.save(&self.dir.host_settings())?;
         self.host_settings = settings;
+        self.readers_dirty = true;
         if let Some(id) = deleted {
             if overrides_changed {
                 let _ = self.publish_roles();
@@ -5148,11 +5314,18 @@ impl HostCore {
             if leaf == own {
                 return Err(Error::protocol("the owner cannot be a moderation target"));
             }
+            if !self.roster.contains(leaf) {
+                return Err(Error::protocol("no such member"));
+            }
             let target = self.fingerprint_of(leaf);
             if sender_leaf != own
                 && !roles::can_moderate_target(&self.host_settings.roles, &actor, &target)
             {
                 return Err(Error::protocol("you cannot moderate that member"));
+            }
+            // Removing a host bot deletes its rules and script: only for whoever may remove it as a bot.
+            if sender_leaf != own && matches!(op, ModOp::Kick { .. } | ModOp::Ban { .. }) && self.hostbots.is_host_bot(leaf) {
+                self.remote_bot_check(sender_leaf, leaf)?;
             }
         }
         if sender_leaf != own {
@@ -5247,6 +5420,9 @@ impl HostCore {
         let recommendation_changed = self.host_settings.clear_ineligible_recommendations();
         let _ = self.host_settings.save(&self.dir.host_settings());
         self.publish_roles()?;
+        if self.drop_unpermitted_seats() {
+            self.publish_rooms()?;
+        }
         if recommendation_changed {
             self.send_payload(space::policy_payload(&self.host_settings, &self.advertise))?;
         }
@@ -5261,6 +5437,16 @@ impl HostCore {
             return Err(Error::protocol("no such member"));
         };
         let removed_key = Some(member.signature_key.clone());
+        // Someone removed who comes back with an invite starts over: no role
+        // above Member and no room passes. Bans and mutes stay; a guest stays a guest.
+        let fp = self.fingerprint_of(leaf);
+        if !matches!(self.host_settings.roles.role_id_of(&fp), roles::ROLE_MEMBER | roles::ROLE_GUEST) {
+            let _ = self.host_settings.roles.set_assignment(fp.clone(), roles::ROLE_MEMBER);
+        }
+        let passes: Vec<u32> = self.host_settings.roles.room_guests().iter().filter(|(_, f)| *f == fp).map(|(r, _)| *r).collect();
+        for room in passes {
+            self.host_settings.roles.set_room_guest(room, fp.clone(), false);
+        }
         let gone = self.roster.entry(&member, true);
         let leaving = self.member_ref(leaf);
         // A host bot removed (or stopped with the kill switch) is gone for
@@ -5306,8 +5492,18 @@ impl HostCore {
         self.voice_relay.remove(&leaf);
         self.member_rate.forget(leaf);
         self.message_rate.forget(leaf);
+        self.keyframe_asks.retain(|(viewer, sharer), _| *viewer != leaf && *sharer != leaf);
         self.app_relay.remove(&leaf);
+        self.key_relay.remove(&leaf);
         self.bot_rate.forget(leaf);
+        for rate in [&mut self.history_rate, &mut self.roster_rate, &mut self.profile_rate, &mut self.key_rate, &mut self.keys_get_rate, &mut self.home_rate, &mut self.home_get_rate] {
+            rate.forget(leaf);
+        }
+        self.held_whispers.remove(&leaf);
+        self.udp_seen.remove(&leaf);
+        self.udp_cookies.remove(&leaf);
+        self.udp_bind_seq.remove(&leaf);
+        self.udp_mac.remove(&leaf);
         self.slow_last.retain(|(m, _), _| *m != leaf);
         self.slow_preview.retain(|(m, _)| *m != leaf);
         // Drop any UDP association for the removed leaf.
@@ -5432,15 +5628,62 @@ impl HostCore {
     fn control_xfer(&mut self, id: TransferId, kind: ControlKind) -> Result<()> {
         let local_only = space::stays_local(&self.xfer, id, kind);
         let (payload, ev) = space::local_control(&mut self.xfer, id, kind)?;
+        let leaf = self.self_id;
+        let (pseudo, fp) = self.lookup_member(leaf);
+        // Queued before anything can fail below, so an accepted file is never left half-done.
+        self.finish_transfers(leaf, &pseudo, &fp, false);
         if !local_only {
             self.send_payload(payload)?;
         }
         if let Some(ev) = ev {
-            let leaf = self.self_id;
-            let (pseudo, fp) = self.lookup_member(leaf);
             space::emit(&self.space_tx, ev, leaf, &pseudo, &fp);
         }
         Ok(())
+    }
+
+    /// Put together, on the finishing thread, the files whose last piece just
+    /// came; each is reported as [`Event::TransferFinished`], in order.
+    fn finish_transfers(&mut self, sender_leaf: u32, pseudo: &str, fp: &str, publish: bool) {
+        let jobs = self.xfer.take_finishing();
+        if jobs.is_empty() {
+            return;
+        }
+        if self.xfer_finish.is_none() {
+            if let Some(core) = self.core_tx.clone() {
+                let (tx, rx) = crossbeam_channel::unbounded::<XferFinish>();
+                let started = thread::Builder::new().name("host-xfer-finish".into()).spawn(move || {
+                    for t in rx {
+                        let done = t.job.run();
+                        let f = XferFinished { done, sender_leaf: t.sender_leaf, pseudo: t.pseudo, fp: t.fp, publish: t.publish };
+                        let _ = core.send(Event::TransferFinished(f));
+                    }
+                });
+                if started.is_ok() {
+                    self.xfer_finish = Some(tx);
+                }
+            }
+        }
+        for job in jobs {
+            let mut task = XferFinish { job, sender_leaf, pseudo: pseudo.to_string(), fp: fp.to_string(), publish };
+            if let Some(tx) = &self.xfer_finish {
+                match tx.send(task) {
+                    Ok(()) => continue,
+                    Err(e) => task = e.0,
+                }
+            }
+            // No core loop or no thread: here, as before.
+            let done = task.job.run();
+            self.transfer_finished(XferFinished { done, sender_leaf: task.sender_leaf, pseudo: task.pseudo, fp: task.fp, publish: task.publish });
+        }
+    }
+
+    fn transfer_finished(&mut self, f: XferFinished) {
+        let ev = self.xfer.finished(f.done);
+        if f.publish {
+            self.on_space_transfer(ev, f.sender_leaf, &f.pseudo, &f.fp);
+        } else {
+            space::emit(&self.space_tx, ev, f.sender_leaf, &f.pseudo, &f.fp);
+        }
     }
 
     fn pump_transfers(&mut self) {
@@ -5573,9 +5816,44 @@ impl HostCore {
             self.keys.set_history(room.id, room.history);
         }
         self.host_settings = settings;
+        self.drop_unpermitted_seats();
         self.hostbots.set_open_rooms(open_rooms(&self.host_settings));
         self.readers_dirty = true;
         self.broadcast_space()
+    }
+
+    /// Members who may no longer view and join the room they sit in leave
+    /// it (voice and screens follow seats). True when anyone left; the
+    /// caller publishes rooms.
+    fn drop_unpermitted_seats(&mut self) -> bool {
+        let (roles, roster, own) = (&self.host_settings.roles, &self.roster, self.self_id);
+        let may = |leaf: &u32, room: &mut u32| {
+            let fp = roster.fingerprint(*leaf);
+            *leaf == own || (roles.has(&fp, Some(*room), PERM_VIEW) && roles.has(&fp, Some(*room), PERM_JOIN))
+        };
+        let before = self.leaf_room.len() + self.leaf_text.len();
+        let mut unseated = Vec::new();
+        self.leaf_room.retain(|leaf, room| {
+            let keep = may(leaf, room);
+            if !keep {
+                unseated.push((*leaf, *room));
+            }
+            keep
+        });
+        self.leaf_text.retain(may);
+        // As for any other leave: host bots hear it, and a share from that seat ends.
+        for (leaf, room) in unseated {
+            if !self.hostbots.is_empty() {
+                let member = self.member_ref(leaf);
+                self.hostbot_event(crate::hostbots::Event::Voice { room, member, joined: false });
+            }
+            if let Some((info, _)) = self.screens.remove(&leaf) {
+                self.screen_asm.forget(leaf, Some(info.stream_id));
+                let stop = crate::screen::ScreenOp::Stop { stream_id: info.stream_id };
+                let _ = self.space_tx.try_send(SpaceEvent::Screen { leaf, op: stop });
+            }
+        }
+        before != self.leaf_room.len() + self.leaf_text.len()
     }
 
     fn publish_game(&mut self, path: &std::path::Path, key: Option<String>) -> Result<Manifest> {
@@ -5701,6 +5979,7 @@ impl HostCore {
             leaf: self.self_id,
             // The host owns the UDP socket and never binds to itself.
             bind_key: [0u8; 32],
+            udp_tagged: false,
             epoch,
             keys,
             host_addr: self.advertise.clone(),
@@ -5761,6 +6040,13 @@ impl HostCore {
                 let last = self.udp_bind_seq.get(&sender).copied();
                 if protocol::udp_bind_ok(&bind_key, sender, seq, tag, last, crate::frame::unix_millis()) {
                     self.udp_bind_seq.insert(sender, seq);
+                    // Every bind says again whether the device wants tags, so
+                    // an older client on a new session is never sent them.
+                    if frame.epoch & protocol::UDP_BIND_MAC != 0 {
+                        self.udp_mac.insert(sender, protocol::udp_mac_key(&bind_key));
+                    } else {
+                        self.udp_mac.remove(&sender);
+                    }
                     // The tag proves the session, not the address: a member
                     // could bind from a forged one and aim the room's voice
                     // at someone else. Voice goes to an address only once it
@@ -5787,7 +6073,7 @@ impl HostCore {
                     let ack = WireFrame::new(CHANNEL_VOICE, self.self_id, 0, 0, ack);
                     if let Ok(bytes) = ack.encode() {
                         let _ = self.udp_tx.send(UdpSend {
-                            dests: vec![addr],
+                            dests: vec![(addr, self.udp_mac.get(&sender).copied())],
                             bytes: std::sync::Arc::<[u8]>::from(bytes),
                         });
                     }
@@ -5806,9 +6092,9 @@ impl HostCore {
         // A bot is heard only with the voice scope. Looked up only when the
         // space has bots at all, since this runs for every voice packet.
         if !self.host_settings.roles.bots().is_empty() {
-            let fp = self.fingerprint_of(leaf);
-            if self.host_settings.roles.is_bot(&fp)
-                && !self.host_settings.roles.bot_has_scope(&fp, crate::bots::SCOPE_VOICE)
+            let fp = self.roster.fingerprint_ref(leaf);
+            if self.host_settings.roles.is_bot(fp)
+                && !self.host_settings.roles.bot_has_scope(fp, crate::bots::SCOPE_VOICE)
             {
                 return Ok(());
             }
@@ -5835,7 +6121,8 @@ impl HostCore {
         let relayed = self.fanout_voice(&frame, Some(leaf));
         let own = self.self_id;
         if relayed && self.voice_room_of(leaf) == self.voice_room_of(own) {
-            if let Some(v) = &self.voice {
+            // Late voice is worth nothing: a worker that fell behind drops it.
+            if let Some(v) = self.voice.as_ref().filter(|v| v.cmd.len() < crate::client::VOICE_IN_BACKLOG) {
                 let _ = v.send(VoiceCmd::Incoming(frame));
             }
         }
@@ -5853,50 +6140,30 @@ impl HostCore {
         let Some(src_room) = self.leaf_room.get(&src_leaf).copied() else {
             return false;
         };
-        let src_room = Some(src_room);
-        let src_fp = self.fingerprint_of(src_leaf);
-        if self.host_settings.roles.is_muted(&src_fp) {
+        let src_fp = self.roster.fingerprint_ref(src_leaf);
+        let roles = &self.host_settings.roles;
+        if roles.is_muted(src_fp) || !roles.has(src_fp, Some(src_room), PERM_SPEAK) {
             return false;
         }
-        if !self.host_settings.roles.has(&src_fp, src_room, PERM_SPEAK) {
-            return false;
-        }
-        let same_room = |leaf: u32| -> bool {
-            if let Some(src) = src_room {
-                self.leaf_room.get(&leaf).copied() == Some(src)
-            } else {
-                false
-            }
-        };
-        // An address silent this long gets voice no more (the session still does).
+        // Only the sender's room is visited. A connection's leaf is the one
+        // `leaf_to_conn` maps to it (older sessions are cleared at sign-in).
         let now = Instant::now();
-        let seen = &self.udp_seen;
-        self.udp_peers.retain(|leaf, _| seen.get(leaf).is_some_and(|t| now.duration_since(*t) < UDP_SILENT));
-        let mut udp_dests: Vec<SocketAddr> = Vec::with_capacity(self.udp_peers.len());
-        for (leaf, addr) in &self.udp_peers {
-            if Some(*leaf) == except_leaf {
-                continue;
-            }
-            if !same_room(*leaf) {
-                continue;
-            }
-            if self.leaf_to_conn.contains_key(leaf) {
-                udp_dests.push(*addr);
-            }
-        }
+        let mut udp_dests: Vec<UdpDest> = Vec::new();
         let mut tcp_dests: Vec<u64> = Vec::new();
-        for (id, c) in &self.conns {
-            if let Some(leaf) = c.leaf {
-                if Some(leaf) == except_leaf {
-                    continue;
-                }
-                if !same_room(leaf) {
-                    continue;
-                }
-                if self.udp_peers.contains_key(&leaf) {
-                    continue;
-                }
-                tcp_dests.push(*id);
+        for &leaf in self.leaf_room.members(src_room) {
+            if Some(leaf) == except_leaf {
+                continue;
+            }
+            let Some(&conn) = self.leaf_to_conn.get(&leaf) else {
+                continue;
+            };
+            // An address silent this long gets voice no more (the session
+            // still does); the entry itself is pruned by `udp_tick`.
+            let udp = self.udp_peers.get(&leaf).filter(|_| self.udp_seen.get(&leaf).is_some_and(|t| now.duration_since(*t) < UDP_SILENT));
+            match udp {
+                Some(addr) => udp_dests.push((*addr, self.udp_mac.get(&leaf).copied())),
+                None if self.conns.get(&conn).is_some_and(|c| c.leaf == Some(leaf)) => tcp_dests.push(conn),
+                None => {}
             }
         }
         let encoded = if udp_dests.is_empty() {
@@ -5930,7 +6197,7 @@ impl HostCore {
 
     fn queue_or_send(
         &mut self,
-        udp: Option<SocketAddr>,
+        udp: Option<UdpDest>,
         tcp: Option<u64>,
         frame: &WireFrame,
         bytes: Option<std::sync::Arc<[u8]>>,
@@ -5954,16 +6221,16 @@ impl HostCore {
 
     fn send_voice_now(
         &self,
-        udp: Option<SocketAddr>,
+        udp: Option<UdpDest>,
         tcp: Option<u64>,
         frame: &WireFrame,
         bytes: Option<std::sync::Arc<[u8]>>,
     ) {
-        if let Some(addr) = udp {
+        if let Some(dest) = udp {
             let bytes = bytes.or_else(|| frame.encode().ok().map(std::sync::Arc::<[u8]>::from));
             if let Some(bytes) = bytes {
                 let _ = self.udp_tx.send(UdpSend {
-                    dests: vec![addr],
+                    dests: vec![dest],
                     bytes,
                 });
             }
@@ -6055,6 +6322,14 @@ impl HostCore {
         wait
     }
 
+    /// An address silent this long is forgotten; `fanout_voice` already
+    /// skips it between prunes.
+    fn prune_udp_peers(&mut self) {
+        let now = Instant::now();
+        let seen = &self.udp_seen;
+        self.udp_peers.retain(|leaf, _| seen.get(leaf).is_some_and(|t| now.duration_since(*t) < UDP_SILENT));
+    }
+
     fn sweep_unauth(&mut self) {
         let now = Instant::now();
         let stale: Vec<u64> = self
@@ -6073,34 +6348,70 @@ impl HostCore {
     }
 }
 
+/// How often the core sweeps whole tables (half-open sessions, silent voice addresses).
+const CORE_SWEEP: Duration = Duration::from_millis(250);
+/// UDP voice frames waiting for the core; past this they are dropped, as UDP would.
+const UDP_IN_QUEUE: usize = 512;
+
 /// Web requests one host bot may have waiting at once: two slow bots
 /// cannot hold every worker.
 const BOT_WEB_WAITING: u32 = 2;
 /// Web requests all host bots together may make a minute.
 const BOT_WEB_PER_MINUTE: u32 = 120;
 
+/// How often transfers are pumped while the core loop is busy.
+const XFER_PUMP_EVERY: Duration = Duration::from_millis(20);
+
 fn run_core(
     mut core: HostCore,
     ev_tx: Sender<Event>,
     ev_rx: Receiver<Event>,
+    mut udp_rx: Receiver<Event>,
     shutdown: Arc<AtomicBool>,
 ) {
     core.core_tx = Some(ev_tx.clone());
+    let mut next_sweep = Instant::now();
+    // Transfers are pumped on a clock too: while people talk the loop never
+    // idles, and the host's own file sends would stall.
+    let mut next_pump = Instant::now();
     while !shutdown.load(Ordering::SeqCst) {
-        core.sweep_unauth();
+        // Whole-table sweeps on a clock, not on every voice packet.
+        if Instant::now() >= next_sweep {
+            next_sweep = Instant::now() + CORE_SWEEP;
+            core.sweep_unauth();
+            core.prune_udp_peers();
+        }
         core.voice_key_tick();
         core.hostbot_tick();
         core.chat_tick();
-        let ev = match ev_rx.recv_timeout(core.next_core_wait()) {
-            Ok(ev) => ev,
-            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+        let wait = core.next_core_wait();
+        // UDP voice has its own queue: a flood of it cannot crowd out
+        // sign-ins and other events, and `select!` picks fairly when both wait.
+        let ev = crossbeam_channel::select! {
+            recv(ev_rx) -> ev => match ev {
+                Ok(ev) => ev,
+                Err(_) => break,
+            },
+            recv(udp_rx) -> ev => match ev {
+                Ok(ev) => ev,
+                Err(_) => {
+                    // No UDP sockets (or they closed): stop watching that queue.
+                    udp_rx = crossbeam_channel::never();
+                    continue;
+                }
+            },
+            default(wait) => {
                 core.flush_delayed();
+                next_pump = Instant::now() + XFER_PUMP_EVERY;
                 core.pump_transfers();
                 continue;
             }
-            Err(_) => break,
         };
         core.flush_delayed();
+        if Instant::now() >= next_pump {
+            next_pump = Instant::now() + XFER_PUMP_EVERY;
+            core.pump_transfers();
+        }
         match ev {
             Event::Advertise(routes) => {
                 core.advertise = routes;
@@ -6171,6 +6482,8 @@ fn run_core(
                         continue;
                     }
                 }
+                // Read before the frame moves into its handler: nothing else is used after.
+                let (channel, typ) = (frame.channel, frame.payload.get(1).copied().unwrap_or(0));
                 let result = match frame.channel {
                     CHANNEL_CONTROL => match Control::decode(&frame.payload) {
                         Ok(old @ (Control::JoinRequest { .. } | Control::Auth { .. })) => core.refuse_old_protocol(conn_id, &old),
@@ -6209,19 +6522,18 @@ fn run_core(
                                 h(&frame);
                             }
                         }
-                        core.handle_application(conn_id, frame.clone())
+                        core.handle_application(conn_id, frame)
                     }
                     // No space-wide group in protocol 2.
                     CHANNEL_MLS => Ok(()),
-                    CHANNEL_VOICE => core.handle_voice(None, Some(conn_id), frame.clone()),
-                    CHANNEL_SCREEN => core.handle_screen(conn_id, frame.clone()),
+                    CHANNEL_VOICE => core.handle_voice(None, Some(conn_id), frame),
+                    CHANNEL_SCREEN => core.handle_screen(conn_id, frame),
                     _ => Ok(()),
                 };
                 if let Err(e) = result {
                     // Reject the request; keep the host up.
                     let reason = format!("{e}");
-                    if frame.channel == CHANNEL_CONTROL {
-                        let typ = frame.payload.get(1).copied().unwrap_or(0);
+                    if channel == CHANNEL_CONTROL {
                         let ctrl = if typ == protocol::JOIN_REQUEST || typ == protocol::JOIN_REQUEST2 {
                             Control::JoinReject { reason }
                         } else {
@@ -6276,7 +6588,12 @@ fn run_core(
                     });
                 let _ = reply.send(core.start_voice(cfg, tcp_out));
             }
-            Event::StopVoice => core.voice = None,
+            Event::StopVoice => {
+                core.voice = None;
+                if let Some(r) = core.voice_keys.as_mut() {
+                    r.voice_stopped();
+                }
+            }
             Event::Voice(cmd) => {
                 if let Some(v) = &core.voice {
                     let _ = v.send(cmd);
@@ -6512,6 +6829,7 @@ fn run_core(
                 };
                 let _ = reply.send(res);
             }
+            Event::TransferFinished(f) => core.transfer_finished(f),
             Event::BotWeb(reply) => {
                 if let Some(n) = core.bot_web_waiting.get_mut(&reply.bot) {
                     *n = n.saturating_sub(1);
@@ -6730,6 +7048,7 @@ pub fn start(config: HostConfig) -> Result<HostHandle> {
     // Bounded: a peer sending faster than the host works waits in its own
     // socket instead of filling the host's memory.
     let (ev_tx, ev_rx) = crossbeam_channel::bounded(4096);
+    let (udp_ev_tx, udp_ev_rx) = crossbeam_channel::bounded(UDP_IN_QUEUE);
     let (chat_tx, chat_rx) = crossbeam_channel::bounded(crate::host::CHAT_QUEUE);
     let (file_tx, file_rx) = crossbeam_channel::bounded(crate::host::FILE_QUEUE);
     let (profile_tx, profile_rx) = crossbeam_channel::bounded(crate::host::PROFILE_QUEUE);
@@ -6755,6 +7074,8 @@ pub fn start(config: HostConfig) -> Result<HostHandle> {
     let game = crate::game::load(&dir.game_files()).unwrap_or_default();
     let mut xfer = TransferManager::new(dir.transfers(), host_settings.max_attachment_bytes)?;
     (xfer.keep_bytes, xfer.keep_days) = (host_settings.received_files_max_bytes, host_settings.received_files_days);
+    // Reading, hashing and writing a whole file must not hold up the voice relay.
+    xfer.defer_finish = true;
     let (space_tx, space_rx) = crossbeam_channel::bounded(SPACE_QUEUE);
     // Bounded and lossy: a UI that falls behind drops frames instead of holding them.
     let (screen_tx, screen_rx) = crossbeam_channel::bounded(crate::screen::UI_QUEUE);
@@ -6824,6 +7145,7 @@ pub fn start(config: HostConfig) -> Result<HostHandle> {
         udp_seen: HashMap::new(),
         udp_cookies: HashMap::new(),
         udp_bind_seq: HashMap::new(),
+        udp_mac: HashMap::new(),
         leaf_to_conn: HashMap::new(),
         impair: config.impair,
         rng,
@@ -6841,7 +7163,7 @@ pub fn start(config: HostConfig) -> Result<HostHandle> {
         host_settings,
         room_ids,
         game,
-        leaf_room: HashMap::new(),
+        leaf_room: VoiceSeats::default(),
         leaf_text: HashMap::new(),
         bot_rate: crate::bots::SlotLimiter::new(16.0, 8.0),
         member_rate: crate::bots::SlotLimiter::new(60.0, 20.0),
@@ -6858,6 +7180,7 @@ pub fn start(config: HostConfig) -> Result<HostHandle> {
         hostbots_flushed: Instant::now(),
         bot_web: None,
         core_tx: None,
+        xfer_finish: None,
         bot_web_waiting: HashMap::new(),
         bot_web_minute: (0, 0),
         sent_rooms: None,
@@ -6868,6 +7191,7 @@ pub fn start(config: HostConfig) -> Result<HostHandle> {
         roster_rate: crate::bots::SlotLimiter::new(20.0, 10.0),
         // A few name or picture changes a minute: each is written to disk.
         profile_rate: crate::bots::SlotLimiter::new(6.0, 0.1),
+        keyframe_asks: HashMap::new(),
         held_whispers: HashMap::new(),
         room_changes: HashMap::new(),
         keys,
@@ -6911,7 +7235,7 @@ pub fn start(config: HostConfig) -> Result<HostHandle> {
     let ev_tx_core = ev_tx.clone();
     let _ = thread::Builder::new()
         .name("host-core".into())
-        .spawn(move || run_core(core, ev_tx_core, ev_rx, sd1));
+        .spawn(move || run_core(core, ev_tx_core, ev_rx, udp_ev_rx, sd1));
 
     // Members the relay brings, and those arriving over IPv6, come in here
     // and are taken like any other.
@@ -7005,8 +7329,9 @@ pub fn start(config: HostConfig) -> Result<HostHandle> {
     if udp_socks.is_empty() {
         // TCP-only host; voice clients will use the TCP fallback.
         drop(udp_rx);
+        drop(udp_ev_tx);
     } else {
-        let ev_tx3 = ev_tx.clone();
+        let ev_tx3 = udp_ev_tx;
         let sd3 = shutdown.clone();
         let g3 = gone.clone();
         let _ = thread::Builder::new()
@@ -7483,13 +7808,22 @@ fn udp_loop(
             move || {
             let _gone = gone;
             while let Ok(msg) = out_rx.recv() {
-                for addr in msg.dests {
+                let mut tagged = Vec::new();
+                for (addr, mac) in msg.dests {
                     let sock = senders
                         .iter()
                         .find(|s| s.local_addr().is_ok_and(|l| l.is_ipv6() == addr.is_ipv6()));
-                    if let Some(sock) = sock {
-                        let _ = sock.send_to(&msg.bytes, addr);
-                    }
+                    let Some(sock) = sock else { continue };
+                    let bytes = match mac {
+                        Some(key) => {
+                            tagged.clear();
+                            tagged.extend_from_slice(&msg.bytes);
+                            tagged.extend_from_slice(&protocol::udp_mac(&key, &msg.bytes));
+                            &tagged[..]
+                        }
+                        None => &msg.bytes[..],
+                    };
+                    let _ = sock.send_to(bytes, addr);
                 }
             }
             }
@@ -7709,6 +8043,22 @@ fn load_admitted(path: &std::path::Path) -> Result<Vec<Admitted>> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_delete_of_a_reused_id_does_not_remove_the_first_authors_post() {
+        use crate::sealed::{Envelope, KIND_DELETE, KIND_POST};
+        let env = |kind, msg_id, target, target_author| {
+            Envelope { ts_ms: 1, room: 1, kind, msg_id, target, target_author, sender_seq: 1, key_id: [1; 16], mentions: Vec::new(), everyone: false, file_hint: None, sealed: vec![0; 16], signature: vec![0; 64] }.encode()
+        };
+        let id = [7; 16];
+        let mut c = RoomChanges::default();
+        // Victim 1 posts; 2 reposts the id (after a restart the host no longer knows it), then deletes "their" post.
+        c.note(1, 1, &env(KIND_POST, id, [0; 16], 0), |_| None);
+        c.note(2, 2, &env(KIND_POST, id, [0; 16], 0), |_| None);
+        c.note(3, 2, &env(KIND_DELETE, [9; 16], id, 2), |_| None);
+        assert!(c.deleted.contains(&(2, id)));
+        assert!(!c.deleted.contains(&(1, id)), "the victim's post was deleted from history");
+    }
+
     fn key_msg(room: u32, kind: u8, n: u8, copies: usize) -> crate::room_keys::RoomKeyMsg {
         let header = crate::room_keys::RoomKeyHeader { room, key_id: [n; 16], kind, parent: [0; 16], created: n as u64, reason: 1, recipients_count: 0, recipients_hash: [0; 32], link: Vec::new() };
         crate::room_keys::RoomKeyMsg { header, signature: vec![0; 64], copies: (0..copies as u32).map(|m| (m + 1, vec![7; 90])).collect() }
@@ -7832,6 +8182,29 @@ mod tests {
         atomic_write(&path, &body).unwrap();
         assert!(load_admitted(&path).is_err());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn voice_seats_keep_each_rooms_leaves_in_step() {
+        let mut s = VoiceSeats::default();
+        let room = |s: &VoiceSeats, r: u32| {
+            let mut v = s.members(r).to_vec();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(s.insert(1, 10), None);
+        s.insert(2, 10);
+        s.insert(3, 20);
+        assert_eq!(s.insert(1, 10), Some(10), "a seat taken again is not doubled");
+        assert_eq!(room(&s, 10), vec![1, 2]);
+        assert_eq!(s.insert(2, 20), Some(10), "a move leaves the old room");
+        assert_eq!((room(&s, 10), room(&s, 20)), (vec![1], vec![2, 3]));
+        assert_eq!(s.remove(&1), Some(10));
+        assert_eq!(s.remove(&1), None);
+        assert!(s.members(10).is_empty());
+        s.retain(|leaf, _| *leaf != 3);
+        assert_eq!(room(&s, 20), vec![2]);
+        assert_eq!(s.get(&2), Some(&20), "reads go through to the seats");
     }
 
     #[test]

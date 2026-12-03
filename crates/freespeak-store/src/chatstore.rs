@@ -119,9 +119,7 @@ impl RoomLog {
     /// Up to `limit` messages before `before` (0: the newest), oldest first,
     /// and whether there are earlier ones.
     fn before(&mut self, before: u64, limit: usize) -> Result<(Vec<Stored>, bool)> {
-        if let Some(w) = self.writer.as_mut() {
-            w.sync()?;
-        }
+        // Reads need no fsync: appends are unbuffered writes, which reads see at once.
         let before = if before == 0 { u64::MAX } else { before };
         let mut out: Vec<Stored> = Vec::new();
         let mut bytes = 0usize;
@@ -200,9 +198,6 @@ impl ChatStore {
     /// oldest first.
     pub fn get(&mut self, room: u64, seqs: &[u64]) -> Result<Vec<Stored>> {
         let r = self.room(room)?;
-        if let Some(w) = r.writer.as_mut() {
-            w.sync()?;
-        }
         let mut firsts: Vec<u64> = seqs
             .iter()
             .filter_map(|s| {
@@ -224,9 +219,6 @@ impl ChatStore {
     /// segments, oldest first.
     pub fn newest(&mut self, room: u64, max_bytes: u64) -> Result<Vec<Stored>> {
         let r = self.room(room)?;
-        if let Some(w) = r.writer.as_mut() {
-            w.sync()?;
-        }
         let mut take = Vec::new();
         let mut bytes = 0u64;
         for &first in r.segments.iter().rev() {
@@ -249,9 +241,6 @@ impl ChatStore {
     /// posts, votes and reactions).
     pub fn all(&mut self, room: u64) -> Result<Vec<Stored>> {
         let r = self.room(room)?;
-        if let Some(w) = r.writer.as_mut() {
-            w.sync()?;
-        }
         let mut out = Vec::new();
         for &first in &r.segments {
             out.extend(log::read_file(&segment_path(&r.dir, first))?.into_iter().filter_map(decode));

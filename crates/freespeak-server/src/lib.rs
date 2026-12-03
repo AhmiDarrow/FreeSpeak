@@ -33,6 +33,23 @@ pub fn arg_value(args: &[String], flag: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
 }
 
+/// Refuse what a command does not know: a mistyped flag must not quietly
+/// fall back to a default (such as listening on every address), and a flag
+/// is never taken as another flag's value. The command word, if any, is skipped.
+pub fn check_args(args: &[String], values: &[&str], switches: &[&str]) -> Result<()> {
+    let mut it = args.iter().skip(usize::from(args.first().is_some_and(|a| !a.starts_with('-'))));
+    while let Some(a) = it.next() {
+        if values.contains(&a.as_str()) {
+            if !it.next().is_some_and(|v| !v.starts_with("--")) {
+                return Err(format!("{a} needs a value (see --help)").into());
+            }
+        } else if !switches.contains(&a.as_str()) {
+            return Err(format!("unknown option {a:?} (see --help)").into());
+        }
+    }
+    Ok(())
+}
+
 pub const HOST_USAGE: &str = "\
   freespeak-server [host] [--data DIR] [--bind ADDR] [--advertise ADDR] [--invite-out FILE]
                    [--node chat|speak|combined] [--relay HOST:PORT] [--no-router] [--print-invite]
@@ -100,6 +117,7 @@ pub fn relay_access(args: &[String]) -> Result<std::sync::Arc<freespeak_core::re
 
 /// Run a relay until the process ends.
 pub fn run_relay(args: &[String]) -> Result<()> {
+    check_args(args, &["--bind", "--allow", "--allow-file", "--public"], &["--open"])?;
     let bind = arg_value(args, "--bind").unwrap_or_else(|| format!("0.0.0.0:{}", freespeak_core::relay::DEFAULT_PORT));
     let access = relay_access(args)?;
     println!("FreeSpeak relay on {bind}");
@@ -118,6 +136,11 @@ pub fn run_relay(args: &[String]) -> Result<()> {
 
 /// Host a space, with a console on standard input.
 pub fn run_host(args: &[String], console: Console) -> Result<()> {
+    check_args(
+        args,
+        &["--data", "--bind", "--advertise", "--invite-out", "--node", "--relay"],
+        &["--no-router", "--print-invite", "--erase-old-history"],
+    )?;
     let data = PathBuf::from(arg_value(args, "--data").unwrap_or_else(|| DEFAULT_DATA.into()));
     let bind = arg_value(args, "--bind").unwrap_or_else(|| format!("0.0.0.0:{}", freespeak_core::net::DEFAULT_PORT));
     let advertise = arg_value(args, "--advertise");
@@ -420,6 +443,18 @@ pub fn load_bot_file(path: &Path) -> Result<BotConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_flags_and_flags_as_values_are_refused() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let host = |v: &[&str]| run_host(&a(v), Console::QuitOnEnd).unwrap_err().to_string();
+        assert!(host(&["host", "--bnid", "127.0.0.1:1"]).contains("unknown option \"--bnid\""));
+        assert!(host(&["--bind", "--no-router"]).contains("--bind needs a value"));
+        assert!(host(&["--data"]).contains("--data needs a value"));
+        let relay = run_relay(&a(&["relay", "--open", "--publik", "1.2.3.4:5"])).unwrap_err().to_string();
+        assert!(relay.contains("unknown option"), "{relay}");
+        assert!(check_args(&a(&["host", "--bind", "127.0.0.1:1", "--no-router"]), &["--bind"], &["--no-router"]).is_ok());
+    }
 
     /// A relay carries nobody until told whom, or told `--open`.
     #[test]

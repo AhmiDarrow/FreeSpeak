@@ -224,6 +224,21 @@ impl JitterBuffer {
     }
 
     pub fn push(&mut self, pkt: Packet, now_ms: u64) {
+        // A sender that restarted (rejoined voice, changed device) numbers
+        // from its clock again: far past the play head, or, if that clock
+        // stepped back, behind it. Waiting out the gap one Missing per tick
+        // muted it for minutes; start over at the new stream instead.
+        if let Some(next) = self.next_seq {
+            let window = self.max_ms / FRAME_MS;
+            let head = self.packets.keys().next_back().map_or(next, |&s| s.max(next));
+            let fresh = now_ms.saturating_sub(pkt.send_ts_ms) <= self.max_ms;
+            if pkt.seq > head.saturating_add(window) || (fresh && pkt.seq.saturating_add(window) < next) {
+                self.packets.clear();
+                self.next_seq = None;
+                self.start_deadline_ms = None;
+                self.max_transit_ms = 0;
+            }
+        }
         let started = self.next_seq.is_some();
         // Before playout, a stamp older than max_ms is stale. After playout
         // has started, a slow encoder's media clock lags the wall clock: every
@@ -643,6 +658,33 @@ mod tests {
             k.push(pkt(i as u64 + 1, ts), ts + wobble);
         }
         assert!(k.target_ms() > 3 * FRAME_MS, "target {} did not follow the jitter", k.target_ms());
+    }
+
+    #[test]
+    fn a_restarted_sender_far_ahead_plays_within_a_few_ticks() {
+        let mut j = JitterBuffer::default_voice();
+        let mut now = 30_000u64;
+        for seq in 1..=10 {
+            j.push(pkt(seq, now), now);
+            assert!(matches!(j.pop(now + 20), Pop::Packet(_)));
+            now += FRAME_MS;
+        }
+        // It stops, and comes back numbering from its clock again.
+        now += 5_000;
+        let mut played = None;
+        for i in 0..5u64 {
+            j.push(pkt(60_010 + i, now), now);
+            if let Pop::Packet(p) = j.pop(now) {
+                played = Some(p.seq);
+                break;
+            }
+            assert!(!matches!(j.pop(now), Pop::Missing { .. }));
+            now += FRAME_MS;
+        }
+        assert!(played.is_some_and(|s| s >= 60_010), "restarted sender not played: {played:?}");
+        // A fresh stream that numbers behind the play head also takes over.
+        j.push(pkt(5, now), now);
+        assert!(matches!(j.pop(now + 2 * FRAME_MS), Pop::Packet(p) if p.seq == 5));
     }
 
     #[test]

@@ -72,6 +72,19 @@ pub fn fit(sw: u32, sh: u32, max_height: u32) -> (u32, u32) {
     ((w as u32 & !1).max(64), (h as u32 & !1).max(64))
 }
 
+/// Forced stand-alone pictures, at most one a second however many viewers ask:
+/// each is many times a normal frame. A request made sooner waits its turn.
+#[cfg(any(test, windows, all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android")))))]
+fn keyframe_due(asked: &AtomicBool, last: &mut Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    const EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+    if !asked.load(Ordering::Relaxed) || last.is_some_and(|t| now.duration_since(t) < EVERY) {
+        return false;
+    }
+    asked.store(false, Ordering::Relaxed);
+    *last = Some(now);
+    true
+}
+
 /// Scale a blue-green-red-alpha picture, blending neighbouring pixels.
 pub fn scale_bgra(src: &[u8], sw: usize, sh: usize, dst: &mut Vec<u8>, dw: usize, dh: usize) {
     dst.resize(dw * dh * 4, 255);
@@ -296,6 +309,7 @@ fn run(
         }
     };
     let mut was_paused = false;
+    let mut last_key = None;
     let open = |cap: &Source, w: u32, h: u32, rate: u32| open_encoder(&opts, cap, w, h, fps, rate);
     while !stop.load(Ordering::Relaxed) {
         let (sw, sh) = (cap.width(), cap.height());
@@ -321,7 +335,7 @@ fn run(
         if !sink(started) {
             return;
         }
-        // The picture as it goes to the encoder. Kept so a stand-alone picture
+        // The scaled picture as it goes to the encoder. Kept so a stand-alone picture
         // can be made for a late viewer while the screen is not changing.
         let mut picture: Vec<u8> = Vec::new();
         let mut next = Instant::now();
@@ -356,21 +370,20 @@ fn run(
                 break true;
             }
             let began = Instant::now();
-            if fresh {
-                if (w, h) == (sw, sh) {
-                    picture.clear();
-                    picture.extend_from_slice(cap.last());
-                } else {
-                    scale_bgra(cap.last(), sw as usize, sh as usize, &mut picture, w as usize, h as usize);
-                }
+            let scaled = (w, h) != (sw, sh);
+            if fresh && scaled {
+                scale_bgra(cap.last(), sw as usize, sh as usize, &mut picture, w as usize, h as usize);
             }
-            if let Some(preview) = preview.as_mut().filter(|_| !picture.is_empty() && began >= next_preview) {
-                preview(w, h, &picture);
+            // At full size the capture's own last picture is encoded, without a copy: every
+            // source keeps it until the next new one (`frame` returning false leaves it be).
+            let shown: &[u8] = if scaled { &picture } else { cap.last() };
+            if let Some(preview) = preview.as_mut().filter(|_| !shown.is_empty() && began >= next_preview) {
+                preview(w, h, shown);
                 next_preview = began + Duration::from_millis(125);
             }
-            let want_key = keyframe.swap(false, Ordering::Relaxed);
+            let want_key = keyframe_due(keyframe, &mut last_key, Instant::now());
             // A still screen sends one picture a second, so viewers see the share is alive.
-            if picture.is_empty() || (!fresh && !want_key && last_sent.elapsed() < Duration::from_secs(1)) {
+            if shown.is_empty() || (!fresh && !want_key && last_sent.elapsed() < Duration::from_secs(1)) {
                 continue;
             }
             let wanted = kbps.load(Ordering::Relaxed);
@@ -390,7 +403,7 @@ fn run(
                     }
                 };
             }
-            let encoded = match enc.encode(&picture) {
+            let encoded = match enc.encode(shown) {
                 Ok(v) => v,
                 Err(e) => {
                     sink(ShareEvent::Ended);
@@ -419,7 +432,8 @@ fn run(
 pub struct Picture {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    /// Shared, so the screen takes it without a copy.
+    pub rgba: std::sync::Arc<[u8]>,
 }
 
 /// Decodes one stream on its own thread and keeps the newest picture ready.
@@ -522,5 +536,26 @@ fn decode_loop(width: u32, height: u32, hardware: bool, on_gpu: GpuFlag, work: R
         if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = send {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn forced_keyframes_come_at_most_once_a_second() {
+        let asked = AtomicBool::new(false);
+        let mut last = None;
+        let t0 = Instant::now();
+        assert!(!keyframe_due(&asked, &mut last, t0));
+        asked.store(true, Ordering::Relaxed);
+        assert!(keyframe_due(&asked, &mut last, t0));
+        // A flood of asks inside the second: none forced, but the last one waits its turn.
+        asked.store(true, Ordering::Relaxed);
+        assert!(!keyframe_due(&asked, &mut last, t0 + Duration::from_millis(500)));
+        assert!(keyframe_due(&asked, &mut last, t0 + Duration::from_millis(1000)));
+        assert!(!keyframe_due(&asked, &mut last, t0 + Duration::from_millis(2500)));
     }
 }

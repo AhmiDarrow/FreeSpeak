@@ -217,22 +217,33 @@ fn member(host: &host::HostHandle, invite: &freespeak_core::Invite, name: &str) 
 
 /// Send one UDP bind for `leaf` (with `cookie` echoed when given) and read the host's answer.
 fn bind_once(udp: &std::net::UdpSocket, to: std::net::SocketAddr, bind_key: &[u8; 32], leaf: u32, cookie: &[u8]) -> Option<Vec<u8>> {
+    bind_once_as(udp, to, bind_key, leaf, cookie, false)
+}
+
+/// As [`bind_once`]; `tags`: as a device that asks for tagged datagrams, whose answer must carry one.
+fn bind_once_as(udp: &std::net::UdpSocket, to: std::net::SocketAddr, bind_key: &[u8; 32], leaf: u32, cookie: &[u8], tags: bool) -> Option<Vec<u8>> {
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = freespeak_core::frame::unix_millis().max(SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1);
     SEQ.store(seq, std::sync::atomic::Ordering::SeqCst);
     let mut payload = protocol::udp_bind_token(bind_key, leaf, seq).to_vec();
     payload.extend_from_slice(cookie);
-    udp.send_to(&WireFrame::new(CHANNEL_VOICE, leaf, 0, seq, payload).encode().unwrap(), to).unwrap();
+    let flags = if tags { protocol::UDP_BIND_MAC } else { 0 };
+    udp.send_to(&WireFrame::new(CHANNEL_VOICE, leaf, flags, seq, payload).encode().unwrap(), to).unwrap();
     let mut buf = [0u8; 2048];
     let (n, _) = udp.recv_from(&mut buf).ok()?;
-    Some(WireFrame::decode(&buf[..n]).ok()?.payload)
+    let raw = if tags { protocol::udp_mac_open(&protocol::udp_mac_key(bind_key), &buf[..n])? } else { &buf[..n] };
+    Some(WireFrame::decode(raw).ok()?.payload)
 }
 
 /// Bind as a well-behaved device does: answer the host's cookie, until it says bound.
 fn bind(udp: &std::net::UdpSocket, to: std::net::SocketAddr, bind_key: &[u8; 32], leaf: u32) {
+    bind_as(udp, to, bind_key, leaf, false);
+}
+
+fn bind_as(udp: &std::net::UdpSocket, to: std::net::SocketAddr, bind_key: &[u8; 32], leaf: u32, tags: bool) {
     let mut cookie = Vec::new();
     for _ in 0..4 {
-        let ack = bind_once(udp, to, bind_key, leaf, &cookie).expect("no bind answer");
+        let ack = bind_once_as(udp, to, bind_key, leaf, &cookie, tags).expect("no bind answer");
         if ack.len() == 8 {
             return;
         }
@@ -319,6 +330,47 @@ fn a_bind_whose_cookie_is_not_answered_gets_no_voice() {
         }
     }
     assert!(heard, "a bound address got no voice");
+    host.shutdown();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A device that asks for tags gets every datagram from the host tagged with
+/// its own session's key; a device that does not (an older client) gets
+/// them as before, untagged, from the same relay.
+#[test]
+fn voice_is_tagged_only_for_devices_that_ask() {
+    let root = tmp("udpmac");
+    let host = start(&root);
+    let invite = host.issue_invite(3600, 4).unwrap();
+    let (mut a, mut akeys, aleaf) = member(&host, &invite, "alice");
+    let (_b, bkeys, bleaf) = member(&host, &invite, "bob");
+    let (_c, ckeys, cleaf) = member(&host, &invite, "carol");
+    seat_voice_members(&host, [aleaf, bleaf]);
+    seat_voice_members(&host, [cleaf, cleaf]);
+    let (bob, carol) = (udp_near(&host), udp_near(&host));
+    bind_as(&bob, host.local_addr, &bkeys.bind, bleaf, true);
+    bind_as(&carol, host.local_addr, &ckeys.bind, cleaf, false);
+    akeys.to_host.write(&mut a, &WireFrame::new(CHANNEL_VOICE, aleaf, 0, 9, vec![2; 40])).unwrap();
+    let mut buf = [0u8; 2048];
+    let mut bob_got = false;
+    for _ in 0..4 {
+        let Ok((n, _)) = bob.recv_from(&mut buf) else { continue };
+        assert!(WireFrame::decode(&buf[..n]).is_err(), "bob got an untagged datagram");
+        assert!(protocol::udp_mac_open(&protocol::udp_mac_key(&ckeys.bind), &buf[..n]).is_none(), "tagged with another session's key");
+        let inner = protocol::udp_mac_open(&protocol::udp_mac_key(&bkeys.bind), &buf[..n]).expect("bad tag");
+        bob_got |= WireFrame::decode(inner).is_ok_and(|f| f.sequence == 9);
+        if bob_got {
+            break;
+        }
+    }
+    assert!(bob_got, "bob got no voice");
+    let mut carol_got = false;
+    for _ in 0..4 {
+        if let Ok((n, _)) = carol.recv_from(&mut buf) {
+            carol_got |= WireFrame::decode(&buf[..n]).is_ok_and(|f| f.sequence == 9);
+        }
+    }
+    assert!(carol_got, "an older client got no untagged voice");
     host.shutdown();
     let _ = std::fs::remove_dir_all(root);
 }

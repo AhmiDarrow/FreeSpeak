@@ -9,7 +9,7 @@ use freespeak_core::roles::{
     ModOp, RoleState, MEMBER_PERMS, MOD_PERMS, PERM_ASSIGN_ROLES, PERM_BAN, PERM_MANAGE_ROLES, PERM_SEND, PERM_VIEW, ROLE_ADMIN,
     ROLE_GUEST, ROLE_MEMBER, ROLE_MODERATOR,
 };
-use freespeak_core::rooms::{RoomKind, RoomOp, GENERAL_TEXT_ROOM_ID};
+use freespeak_core::rooms::{RoomKind, RoomOp, GENERAL_TEXT_ROOM_ID, GENERAL_VOICE_ROOM_ID};
 use freespeak_core::space::SpaceEvent;
 use freespeak_core::NodeKind;
 
@@ -684,4 +684,55 @@ fn freespeak_bot_parse(text: &str) -> Option<String> {
     let rest = c.as_str().trim_start();
     let name = rest.split_whitespace().next()?.to_ascii_lowercase();
     Some(name)
+}
+
+fn host_roles(root: &std::path::Path) -> RoleState {
+    freespeak_core::HostSettings::load(&root.join("host").join("host-settings.txt")).unwrap().roles
+}
+
+/// A kicked moderator who rejoins with an invite is a plain member: the kick
+/// clears their role and room passes. Moderating someone not in the hub
+/// changes nothing.
+#[test]
+fn a_kick_takes_away_role_and_room_passes_and_unknown_targets_are_refused() {
+    let (host, alice, bob, root) = start_pair("kickrole");
+    let alice_leaf = alice.snapshot().unwrap().leaf;
+    let fp = alice.snapshot().unwrap().your_fingerprint;
+    host.apply_mod_op(ModOp::SetRole { leaf: alice_leaf, role_id: ROLE_MODERATOR }).unwrap();
+    host.apply_mod_op(ModOp::SetRoomGuest { room_id: GENERAL_TEXT_ROOM_ID, leaf: alice_leaf, on: true }).unwrap();
+    assert_eq!(host_roles(&root).role_id_of(&fp), ROLE_MODERATOR);
+    host.apply_mod_op(ModOp::Kick { leaf: alice_leaf }).unwrap();
+    let roles = host_roles(&root);
+    assert_eq!(roles.role_id_of(&fp), ROLE_MEMBER, "the kicked moderator kept the role");
+    assert!(roles.room_guests().iter().all(|(_, f)| *f != fp), "the kicked member kept a room pass");
+
+    assert!(host.apply_mod_op(ModOp::Ban { leaf: 999_999 }).is_err());
+    assert!(host.apply_mod_op(ModOp::SetRole { leaf: 999_999, role_id: ROLE_ADMIN }).is_err());
+    let roles = host_roles(&root);
+    assert!(roles.banned().is_empty() && roles.assignments().iter().all(|a| !a.fingerprint.is_empty()));
+
+    alice.shutdown();
+    bob.shutdown();
+    host.shutdown();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Someone who may no longer view or join the voice room they sit in leaves it.
+#[test]
+fn losing_view_of_a_voice_room_takes_the_seat() {
+    let (host, alice, bob, root) = start_pair("seat");
+    let alice_leaf = alice.snapshot().unwrap().leaf;
+    alice.join_room(GENERAL_VOICE_ROOM_ID).unwrap();
+    wait_for(Duration::from_secs(10), || {
+        host.room_snapshot().unwrap().occupancy.contains(&(alice_leaf, GENERAL_VOICE_ROOM_ID)).then_some(())
+    });
+    host.apply_mod_op(ModOp::SetOverride { room_id: GENERAL_VOICE_ROOM_ID, role_id: ROLE_MEMBER, permissions: 0, mask: PERM_VIEW })
+        .unwrap();
+    let rooms = host.room_snapshot().unwrap();
+    assert!(!rooms.occupancy.iter().any(|(l, _)| *l == alice_leaf), "alice kept a seat she may not view: {:?}", rooms.occupancy);
+
+    alice.shutdown();
+    bob.shutdown();
+    host.shutdown();
+    let _ = std::fs::remove_dir_all(root);
 }

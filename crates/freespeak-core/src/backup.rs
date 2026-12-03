@@ -353,6 +353,9 @@ fn stage_entries(data_dir: &Path, entries: &[(PathBuf, &[u8])]) -> Result<Summar
             bytes += data.len() as u64;
         }
         write_private(&candidate.join(READY_MARKER), b"1")?;
+        // The folder's entries too, before it is renamed into place.
+        #[cfg(unix)]
+        fs::File::open(&candidate)?.sync_all()?;
         publish_restore(&stage, &candidate)?;
         Ok(Summary { files: entries.len(), bytes })
     })();
@@ -432,7 +435,12 @@ fn write_private(path: &Path, data: &[u8]) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         o.mode(0o600);
     }
-    Ok(o.open(path)?.write_all(data)?)
+    let mut f = o.open(path)?;
+    f.write_all(data)?;
+    // On disk before the restore is published: after a power cut the ready marker must
+    // never stand beside empty files.
+    f.sync_all()?;
+    Ok(())
 }
 
 /// True when a restore is waiting for the next start.

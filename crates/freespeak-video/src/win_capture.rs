@@ -187,7 +187,13 @@ impl Capture {
         }
         let first = self.bgra.is_empty();
         let shape = self.read_pointer(&duplication, &info);
-        let copied = self.copy_out(resource);
+        // The picture is new when the desktop changed, or when the pointer moved and is drawn.
+        let pointer_moved = info.LastMouseUpdateTime != 0 && self.draw_pointer;
+        // Just started again (`recover` drops `staging`): read it, the size may have changed.
+        let changed = info.LastPresentTime != 0 || pointer_moved || first || self.staging.is_none();
+        // Nothing new: no read back from the card, and `last` keeps the picture returned
+        // before, pointer and all (a share sends it again for a keyframe or a still screen).
+        let copied = if changed { self.copy_out(resource) } else { Ok(()) };
         // SAFETY: a frame was acquired above and must be released whatever happened to it.
         let released = unsafe { duplication.ReleaseFrame() };
         // The screen can be taken away between getting a frame and giving it
@@ -198,9 +204,7 @@ impl Capture {
         copied?;
         released.map_err(|e| err("releasing a screen frame", e))?;
         shape?;
-        // The picture is new when the desktop changed, or when the pointer moved and is drawn.
-        let pointer_moved = info.LastMouseUpdateTime != 0 && self.draw_pointer;
-        if info.LastPresentTime == 0 && !pointer_moved && !first {
+        if !changed {
             return Ok(None);
         }
         if let (true, Some(p), Some((x, y))) = (self.draw_pointer, &self.pointer, self.pointer_at) {

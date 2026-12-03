@@ -166,13 +166,6 @@ pub fn publish(root: &Path, key: &str, src: &Path, version: Option<&str>) -> Res
         .and_then(|n| n.to_str())
         .ok_or_else(|| Error::protocol("invalid game file name"))?;
     let dest = file_path(root, filename)?;
-    let sha = sha256_file(src)?;
-    let size = fs::metadata(src)
-        .map_err(|e| Error::storage(format!("game: {e}")))?
-        .len();
-    let version = version
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| sha.iter().take(6).map(|b| format!("{b:02x}")).collect());
     let mut index = load(root)?;
     // A file belongs to one key. Writing another key's file would change
     // what that key serves under its published hash. Case is ignored, as
@@ -180,11 +173,31 @@ pub fn publish(root: &Path, key: &str, src: &Path, version: Option<&str>) -> Res
     if index.entries.iter().any(|e| e.key != key && e.filename.eq_ignore_ascii_case(filename)) {
         return Err(Error::protocol("another game file already uses that file name"));
     }
-    fs::create_dir_all(root).map_err(|e| Error::storage(format!("game: {e}")))?;
-    if src != dest {
-        let bytes = fs::read(src).map_err(|e| Error::storage(format!("game: {e}")))?;
-        atomic_write(&dest, &bytes).map_err(|e| Error::storage(format!("game: {e}")))?;
+    // Before anything is written: a full index must not leave a file behind.
+    let previous = index.entries.iter().find(|e| e.key == key).map(|e| e.filename.clone());
+    if previous.is_none() && index.entries.len() >= MAX_INDEX_ENTRIES {
+        return Err(Error::protocol("the game index is full"));
     }
+    let storage = |e: std::io::Error| Error::storage(format!("game: {e}"));
+    fs::create_dir_all(root).map_err(storage)?;
+    if src != dest {
+        // Streamed beside the destination, synced, then renamed into place: a large pack is
+        // never held in memory, and a crash leaves the old version whole.
+        let part = dest.with_file_name(format!(".{filename}.part"));
+        let copied = fs::copy(src, &part)
+            .and_then(|_| fs::OpenOptions::new().write(true).open(&part)?.sync_all())
+            .and_then(|()| fs::rename(&part, &dest));
+        if let Err(e) = copied {
+            let _ = fs::remove_file(&part);
+            return Err(storage(e));
+        }
+    }
+    // What is served is what was copied: hash the published file itself.
+    let sha = sha256_file(&dest)?;
+    let size = fs::metadata(&dest).map_err(storage)?.len();
+    let version = version
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| sha.iter().take(6).map(|b| format!("{b:02x}")).collect());
     let entry = GameEntry {
         key: key.to_string(),
         version,
@@ -193,10 +206,14 @@ pub fn publish(root: &Path, key: &str, src: &Path, version: Option<&str>) -> Res
         sha256: sha,
     };
     index.upsert(entry.clone());
-    if index.entries.len() > MAX_INDEX_ENTRIES {
-        return Err(Error::protocol("the game index is full"));
-    }
     save(root, &index)?;
+    // A key published under a new file name drops its old file, so republishing cannot
+    // fill the disk.
+    if let Some(old) = previous.filter(|old| !old.eq_ignore_ascii_case(filename)) {
+        if let Ok(path) = file_path(root, &old) {
+            let _ = fs::remove_file(path);
+        }
+    }
     Ok(entry)
 }
 
@@ -246,6 +263,24 @@ fn split_fields(line: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn republishing_under_a_new_name_removes_the_old_file() {
+        let root = std::env::temp_dir().join(format!("fs-game-rename-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let src = root.join("src");
+        fs::create_dir_all(&src).unwrap();
+        let a1 = src.join("a1.pak");
+        fs::write(&a1, b"one").unwrap();
+        publish(&root, "maps/x", &a1, None).unwrap();
+        let a2 = src.join("a2.pak");
+        fs::write(&a2, b"two").unwrap();
+        let e = publish(&root, "maps/x", &a2, None).unwrap();
+        assert!(!root.join("a1.pak").exists(), "the key's old file is gone");
+        assert_eq!(fs::read(root.join("a2.pak")).unwrap(), b"two");
+        assert_eq!(e.sha256, sha256_file(&root.join("a2.pak")).unwrap());
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn publish_versions_and_roundtrip() {

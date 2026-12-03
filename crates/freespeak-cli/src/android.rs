@@ -18,7 +18,22 @@ pub const APP_ID: &str = "app.freespeak.FreeSpeak";
 fn android_main(app: AndroidApp) {
     // RemedyUI draws the window on this activity.
     freespeak_ui::android_attach(app.clone());
-    let _ = APP.set(app.clone());
+    // Android recreates the activity in the same process and calls this again: the update
+    // installer must reach the live activity, never the first (destroyed) one.
+    *APP.lock().unwrap_or_else(|e| e.into_inner()) = Some(app.clone());
+    // The environment is set once per process: later calls run while other threads live.
+    static SETUP: std::sync::Once = std::sync::Once::new();
+    SETUP.call_once(|| setup_process(&app));
+    run_activity(&app);
+    // This activity is done; drop it unless a newer one already took its place.
+    let mut slot = APP.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.as_ref().is_some_and(|a| a.activity_as_ptr() == app.activity_as_ptr()) {
+        *slot = None;
+    }
+}
+
+/// Process-wide setup, before any other thread exists: environment variables, hooks, assets.
+fn setup_process(app: &AndroidApp) {
     freespeak_core::update::set_android_https(update_https);
     // In-app updates land in the app's own files/updates folder (the FileProvider's only
     // path), which the package installer reads through a content URI. Never the external
@@ -31,23 +46,17 @@ fn android_main(app: AndroidApp) {
         let _ = std::fs::create_dir_all(&tmp);
         std::env::set_var("TMPDIR", tmp);
     }
-    freespeak_ui::background::set_update_installer(|apk| match APP.get() {
-        Some(app) => install_apk(app, &apk.to_path_buf()),
+    freespeak_ui::background::set_update_installer(|apk| match current_app() {
+        Some(app) => install_apk(&app, &apk.to_path_buf()),
         None => Err("the activity is not running".into()),
     });
     android_logger_stub();
     if let Some(p) = app.internal_data_path() {
         // SAFETY: single-threaded at startup, before other threads exist.
         std::env::set_var("FREESPEAK_DATA", &p);
-        unpack_theme_assets(&app, &p);
+        unpack_theme_assets(app, &p);
     }
-    // The activity is exported so the launcher can start it, which means any
-    // app on the device can start it with extras of its choosing. Extras that
-    // run commands, change the environment or join without a tap are read
-    // only in a build made for the release tests. In a build people use the
-    // only extra honoured is an invite, and it only fills the invite box.
-    let test_build = freespeak_core::update::CI_HOOKS;
-    let test_extra = |name: &str| if test_build { intent_extra(&app, name) } else { None };
+    let test_extra = |name: &str| test_extra(app, name);
     // `am start` does not pass the shell environment into the app.
     if let Some(audio) = test_extra("freespeak_audio") {
         std::env::set_var("FREESPEAK_AUDIO", audio);
@@ -67,6 +76,24 @@ fn android_main(app: AndroidApp) {
         std::env::set_var("FREESPEAK_UPDATE_ALLOW_PUB_OVERRIDE", "1");
         std::env::set_var("FREESPEAK_UPDATE_PUB_HEX", hex);
     }
+    if let Some(secs) = test_extra("freespeak_voice_secs") {
+        std::env::set_var("FREESPEAK_SMOKE_VOICE_SECS", secs);
+    }
+}
+
+/// The activity is exported so the launcher can start it, which means any
+/// app on the device can start it with extras of its choosing. Extras that
+/// run commands, change the environment or join without a tap are read
+/// only in a build made for the release tests. In a build people use the
+/// only extra honoured is an invite, and it only fills the invite box.
+fn test_extra(app: &AndroidApp, name: &str) -> Option<String> {
+    if freespeak_core::update::CI_HOOKS { intent_extra(app, name) } else { None }
+}
+
+/// One activity's run: the test builds' commands, else the window.
+fn run_activity(app: &AndroidApp) {
+    let app = app.clone();
+    let test_extra = |name: &str| test_extra(&app, name);
     let cmd = test_extra("freespeak_cmd").unwrap_or_default();
     let data = std::env::var("FREESPEAK_DATA").unwrap_or_else(|_| {
         app.internal_data_path()
@@ -74,9 +101,6 @@ fn android_main(app: AndroidApp) {
             .unwrap_or_else(|| format!("/data/data/{APP_ID}/files"))
     });
     let out = PathBuf::from(&data).join("last-cmd.txt");
-    if let Some(secs) = test_extra("freespeak_voice_secs") {
-        std::env::set_var("FREESPEAK_SMOKE_VOICE_SECS", secs);
-    }
     if cmd.contains("--version") || cmd == "version" {
         let msg = format!("FreeSpeak {}", freespeak_core::update::app_version());
         report(&app, &out, &msg);
@@ -160,8 +184,13 @@ fn android_main(app: AndroidApp) {
     {
         args.push("--auto-join".into());
     }
-    // Any app may start this activity with extras: take only what is an invite.
-    if let Some(invite) = intent_extra(&app, "freespeak_invite").filter(|v| crate::is_invite_text(v)) {
+    // Any app may start this activity with extras or a link: take only what is an invite.
+    // shortcut: a link that arrives while the activity runs (singleTask's onNewIntent) is not
+    // read; RemedyActivity would have to call setIntent or hand it over.
+    let invite = intent_extra(&app, "freespeak_invite")
+        .filter(|v| crate::is_invite_text(v))
+        .or_else(|| intent_data(&app).filter(|v| crate::is_invite_text(v)));
+    if let Some(invite) = invite {
         let has_invite = args
             .iter()
             .any(|a| a == "--invite" || a.starts_with("--invite="));
@@ -325,8 +354,34 @@ fn intent_extra(app: &AndroidApp, name: &str) -> Option<String> {
     .filter(|s| !s.is_empty())
 }
 
-/// The activity, for the update installer the window calls later.
-static APP: std::sync::OnceLock<AndroidApp> = std::sync::OnceLock::new();
+/// The link the activity was opened with (a VIEW intent's data), as text.
+fn intent_data(app: &AndroidApp) -> Option<String> {
+    with_jni(app, |env, activity| {
+        let intent = env
+            .call_method(&activity, jni_str!("getIntent"), jni_sig!("()Landroid/content/Intent;"), &[])?
+            .l()?;
+        if intent.is_null() {
+            return Ok(String::new());
+        }
+        let uri = env
+            .call_method(&intent, jni_str!("getDataString"), jni_sig!("()Ljava/lang/String;"), &[])?
+            .l()?;
+        if uri.is_null() {
+            return Ok(String::new());
+        }
+        let s = env.cast_local::<JString>(uri)?;
+        s.try_to_string(env)
+    })
+    .filter(|s| !s.is_empty())
+}
+
+/// The live activity, for the update installer the window calls later; replaced each time
+/// Android recreates the activity.
+static APP: std::sync::Mutex<Option<AndroidApp>> = std::sync::Mutex::new(None);
+
+fn current_app() -> Option<AndroidApp> {
+    APP.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
 
 fn update_https(
     method: &str,
@@ -337,9 +392,9 @@ fn update_https(
     timeout: u32,
 ) -> freespeak_core::error::Result<Vec<u8>> {
     use freespeak_core::error::Error;
-    let app = APP.get().ok_or_else(|| Error::storage("the Android activity is not running"))?;
+    let app = current_app().ok_or_else(|| Error::storage("the Android activity is not running"))?;
     let mut failure = None;
-    let result = with_jni(app, |env, activity| {
+    let result = with_jni(&app, |env, activity| {
         let call = |env: &mut Env| -> jni::errors::Result<Vec<u8>> {
             let helper = jni::refs::LoaderContext::FromObject(&activity).load_class(
                 env,

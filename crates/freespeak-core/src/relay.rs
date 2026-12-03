@@ -1133,10 +1133,17 @@ fn relay_reason(reply: &str) -> &'static str {
 /// Read one line byte by byte, so nothing after it is taken from the stream:
 /// what follows belongs to the protocol that runs through the relay.
 fn read_reply(s: &mut TcpStream) -> Result<String> {
-    s.set_read_timeout(Some(ACCEPT_WAIT + Duration::from_secs(5)))?;
+    // One deadline for the whole line: a relay trickling a byte at a time must not hold
+    // the thread for MAX_LINE timeouts.
+    let deadline = Instant::now() + ACCEPT_WAIT + Duration::from_secs(5);
     let mut line = Vec::new();
     let mut byte = [0u8; 1];
     while line.len() < MAX_LINE {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Error::Timeout);
+        }
+        s.set_read_timeout(Some(left))?;
         if s.read(&mut byte)? == 0 {
             return Err(Error::Closed);
         }

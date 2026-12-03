@@ -11,7 +11,7 @@ pub const SILENCE_PEAK: i16 = 8;
 /// A quiet noise bed or a soft tail must still be encoded; skipping those
 /// mid-session produced holes that wrecked a 2-minute mix.
 pub fn frame_is_silent(pcm: &[i16]) -> bool {
-    pcm.iter().all(|&s| s.abs() < SILENCE_PEAK)
+    pcm.iter().all(|&s| s.unsigned_abs() < SILENCE_PEAK as u16)
 }
 
 /// Mean-square energy of a frame (not RMS). Used to rank active speakers.

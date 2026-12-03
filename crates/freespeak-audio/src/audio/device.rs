@@ -36,16 +36,30 @@ pub(super) fn open_cpal(
 
 pub(super) fn pick_device(host: &cpal::Host, name: Option<&str>, input: bool) -> Result<cpal::Device> {
     if let Some(want) = name {
-        let want_l = want.to_ascii_lowercase();
+        let want_l = super::undecorated(want).to_ascii_lowercase();
+        // The device of exactly that name first; then one whose name contains it, so a
+        // saved "Speakers" never picks "Speakers (USB Audio)" listed before it.
+        let mut partial = None;
         for d in host
             .devices()
             .map_err(|e| Error::protocol(format!("audio devices: {e}")))?
         {
+            let can = if input { d.default_input_config().is_ok() } else { d.default_output_config().is_ok() };
+            if !can {
+                continue;
+            }
             if let Ok(desc) = d.description() {
-                if desc.name().to_ascii_lowercase().contains(&want_l) {
+                let name = desc.name().to_ascii_lowercase();
+                if name == want_l {
                     return Ok(d);
                 }
+                if partial.is_none() && name.contains(&want_l) {
+                    partial = Some(d);
+                }
             }
+        }
+        if let Some(d) = partial {
+            return Ok(d);
         }
         return Err(Error::protocol(format!("no audio device matching {want:?}")));
     }

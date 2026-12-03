@@ -147,12 +147,33 @@ fn refused(why: &str) -> std::io::Error {
 }
 
 /// `read_line` with a ceiling, so a client cannot make the host buffer without end.
-fn read_line_bounded(reader: &mut BufReader<TcpStream>, line: &mut String) -> std::io::Result<usize> {
-    let n = reader.by_ref().take(MAX_LINE).read_line(line)?;
-    if n as u64 >= MAX_LINE && !line.ends_with('\n') {
+/// One read towards a line: adds what has arrived (up to a newline) to
+/// `line`, and says whether the line is whole (or the stream ended: then
+/// `line` may be empty). One read at a time, so a caller can keep a deadline
+/// even against a client that trickles bytes; a partial line stays in
+/// `line` for the next call. [`MAX_LINE`] caps the whole line.
+fn read_line_bounded(reader: &mut BufReader<TcpStream>, line: &mut Vec<u8>) -> std::io::Result<bool> {
+    let got = reader.fill_buf()?;
+    if got.is_empty() {
+        return Ok(true);
+    }
+    let (n, whole) = match got.iter().position(|b| *b == b'\n') {
+        Some(i) => (i + 1, true),
+        None => (got.len(), false),
+    };
+    if (line.len() + n) as u64 > MAX_LINE {
         return Err(refused("line is too long"));
     }
-    Ok(n)
+    line.extend_from_slice(&got[..n]);
+    reader.consume(n);
+    Ok(whole)
+}
+
+/// How long a client has to send its token or its handshake.
+const HELLO_WAIT: Duration = if cfg!(test) { Duration::from_secs(2) } else { Duration::from_secs(10) };
+
+fn timed_out(e: &std::io::Error) -> bool {
+    matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock)
 }
 
 /// True for the names a local client uses for this machine.
@@ -175,22 +196,21 @@ fn ndjson_loop(
     let mut reader = BufReader::new(stream.try_clone()?);
     // The first line must be {"op":"auth","token":"..."}. Until it is, the
     // client is told nothing and nothing it sends is acted on.
-    let mut line = String::new();
+    let mut line = Vec::new();
     let started = std::time::Instant::now();
     loop {
-        line.clear();
+        if started.elapsed() > HELLO_WAIT {
+            return Err(refused("no token was presented"));
+        }
         match read_line_bounded(&mut reader, &mut line) {
-            Ok(0) => return Ok(()),
-            Ok(_) => break,
-            Err(e) if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock => {
-                if started.elapsed() > Duration::from_secs(10) {
-                    return Err(refused("no token was presented"));
-                }
-            }
+            Ok(true) if line.is_empty() => return Ok(()),
+            Ok(true) => break,
+            Ok(false) => {}
+            Err(e) if timed_out(&e) => {}
             Err(e) => return Err(e),
         }
     }
-    let given = Json::parse(line.trim())
+    let given = Json::parse(String::from_utf8_lossy(&line).trim())
         .filter(|j| j.get("op").and_then(|v| v.as_str()) == Some("auth"))
         .and_then(|j| j.get("token").and_then(|v| v.as_str()).map(str::to_owned));
     if !given.is_some_and(|g| token_matches(token, &g)) {
@@ -205,19 +225,22 @@ fn ndjson_loop(
         ("protocol", Json::s("freespeak-bot-api/1")),
     ]);
     writeln!(stream, "{}", hello.encode())?;
+    line.clear();
     loop {
         flush(&out_rx, |msg| writeln!(stream, "{msg}"))?;
-        line.clear();
         match read_line_bounded(&mut reader, &mut line) {
-            Ok(0) => break,
-            Ok(_) => {
-                if let Some(req) = parse_req(line.trim()) {
+            Ok(true) if line.is_empty() => break,
+            Ok(false) => {}
+            Ok(true) => {
+                if let Some(req) = parse_req(String::from_utf8_lossy(&line).trim()) {
                     if req_tx.send(req).is_err() {
                         break;
                     }
                 }
+                line.clear();
             }
-            Err(e) if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock => {}
+            // A line split across the read timeout is kept and finished next time.
+            Err(e) if timed_out(&e) => {}
             Err(e) => return Err(e),
         }
     }
@@ -234,17 +257,27 @@ fn ws_handshake_and_loop(
     let mut headers = String::new();
     let mut lines = 0usize;
     let mut authorized = false;
+    let started = std::time::Instant::now();
+    let mut line = Vec::new();
     loop {
-        let mut line = String::new();
-        let n = read_line_bounded(&mut reader, &mut line)?;
-        if n == 0 || line == "\r\n" || line == "\n" {
+        if started.elapsed() > HELLO_WAIT {
+            return Err(refused("the handshake took too long"));
+        }
+        match read_line_bounded(&mut reader, &mut line) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) if timed_out(&e) => continue,
+            Err(e) => return Err(e),
+        }
+        if line.is_empty() || line == b"\r\n" || line == b"\n" {
             break;
         }
         lines += 1;
         if lines > MAX_HEADER_LINES || headers.len() as u64 + line.len() as u64 > MAX_LINE {
             return Err(refused("too many request headers"));
         }
-        headers.push_str(&line);
+        headers.push_str(&String::from_utf8_lossy(&line));
+        line.clear();
     }
     let mut key = None;
     let mut host_ok = None;
@@ -372,7 +405,12 @@ fn read_ws_text(reader: &mut BufReader<TcpStream>) -> std::io::Result<Option<Str
         Err(e) => return Err(e),
     }
     read_rest(reader, &mut hdr[1..])?;
+    let fin = hdr[0] & 0x80 != 0;
     let opcode = hdr[0] & 0x0F;
+    // Clients send whole messages; fragments (and unknown opcodes) are refused.
+    if !fin || !matches!(opcode, 0x1 | 0x2 | 0x8 | 0x9 | 0xA) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "fragmented or unknown frame"));
+    }
     let masked = hdr[1] & 0x80 != 0;
     let mut len = (hdr[1] & 0x7F) as u64;
     if len == 126 {
@@ -388,7 +426,7 @@ fn read_ws_text(reader: &mut BufReader<TcpStream>) -> std::io::Result<Option<Str
     if masked {
         read_rest(reader, &mut mask)?;
     }
-    if len > 1_000_000 {
+    if len > 1_000_000 || (opcode >= 0x8 && len > 125) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "frame too large"));
     }
     let mut data = vec![0u8; len as usize];
@@ -402,7 +440,13 @@ fn read_ws_text(reader: &mut BufReader<TcpStream>) -> std::io::Result<Option<Str
         return Err(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "close"));
     }
     if opcode == 0x9 {
-        // ping; ignore
+        // The reader is a clone of the same socket, and only this thread writes to it.
+        let mut pong = vec![0x8A, data.len() as u8];
+        pong.extend_from_slice(&data);
+        reader.get_mut().write_all(&pong)?;
+        return Ok(None);
+    }
+    if opcode == 0xA {
         return Ok(None);
     }
     Ok(Some(String::from_utf8_lossy(&data).into_owned()))
@@ -466,7 +510,8 @@ pub fn start_server(
     }
     let token: Arc<str> = Arc::from(token);
     let (listener, local) = bind(addr)?;
-    let (req_tx, req_rx) = unbounded();
+    // Bounded: a client that floods commands waits instead of growing memory.
+    let (req_tx, req_rx) = bounded(MAX_QUEUED);
     let (ev_tx, ev_rx) = unbounded();
     let req_tx_acc = req_tx.clone();
     thread::spawn(move || {
@@ -507,6 +552,76 @@ mod tests {
         };
         assert_eq!(text, "hello");
         writer.join().unwrap();
+    }
+
+    /// Writes `bytes` from a peer socket and returns what `read_ws_text` makes of it.
+    fn ws_read(bytes: &[u8]) -> (std::io::Result<Option<String>>, Vec<u8>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        peer.write_all(bytes).unwrap();
+        let mut reader = BufReader::new(stream);
+        let got = read_ws_text(&mut reader);
+        peer.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        let mut back = [0u8; 16];
+        let n = peer.read(&mut back).unwrap_or(0);
+        (got, back[..n].to_vec())
+    }
+
+    #[test]
+    fn fragments_are_refused_and_pings_answered() {
+        // FIN=0 text frame, and a continuation frame: both refused.
+        assert!(ws_read(&[0x01, 2, b'h', b'i']).0.is_err());
+        assert!(ws_read(&[0x80, 2, b'h', b'i']).0.is_err());
+        let (got, back) = ws_read(&[0x89, 2, b'p', b'q']);
+        assert!(matches!(got, Ok(None)));
+        assert_eq!(back, vec![0x8A, 2, b'p', b'q'], "a ping is answered with a pong");
+    }
+
+    #[test]
+    fn a_line_split_across_the_read_timeout_is_kept() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let stop = Arc::new(AtomicBool::new(false));
+        let (addr, req_tx, _ev_tx, req_rx) = start_server("127.0.0.1:0", token, stop.clone()).unwrap();
+        let mut c = TcpStream::connect(addr).unwrap();
+        // The token itself arrives in two parts, as does the command.
+        c.write_all(b"{\"op\":\"auth\",").unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        c.write_all(format!("\"token\":\"{token}\"}}\n{{\"op\":\"send\",").as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        c.write_all(b"\"text\":\"hi\"}\n").unwrap();
+        let req = req_rx.recv_timeout(Duration::from_secs(5)).expect("the split command arrives");
+        assert!(matches!(req, ApiReq::Send { ref text, .. } if text == "hi"));
+        // Handshake headers split across the read timeout are still read (and answered).
+        let mut w = TcpStream::connect(addr).unwrap();
+        w.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        w.write_all(b"GET / HTTP/1.1\r\nHo").unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        w.write_all(b"st: localhost\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        let _ = BufReader::new(w).read_line(&mut answer);
+        assert!(answer.starts_with("HTTP/1.1 401"), "{answer:?}");
+        // Commands wait in a bounded queue.
+        assert_eq!(req_tx.capacity(), Some(MAX_QUEUED));
+        stop.store(true, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_client_that_trickles_its_hello_is_let_go() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let stop = Arc::new(AtomicBool::new(false));
+        let (addr, _req_tx, _ev_tx, _req_rx) = start_server("127.0.0.1:0", token, stop.clone()).unwrap();
+        for first in [&b"GET / HTTP/1.1\r\nX: "[..], &b"{\"op\":"[..]] {
+            let mut c = TcpStream::connect(addr).unwrap();
+            c.write_all(first).unwrap();
+            let start = std::time::Instant::now();
+            // One byte every 100 ms: never a read timeout, but past the deadline it is closed.
+            while c.write_all(b"a").is_ok() && start.elapsed() < Duration::from_secs(8) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            assert!(start.elapsed() < Duration::from_secs(8), "a trickling client was kept");
+        }
+        stop.store(true, Ordering::SeqCst);
     }
 
     #[test]

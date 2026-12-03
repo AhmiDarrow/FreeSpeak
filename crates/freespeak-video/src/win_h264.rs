@@ -130,14 +130,22 @@ fn friendly_name(a: &IMFActivate) -> String {
 }
 
 fn sample_from(bytes: &[u8], time: i64, duration: i64) -> Result<IMFSample> {
+    sample_with(bytes.len(), time, duration, |out| out.copy_from_slice(bytes))
+}
+
+/// A sample of `len` bytes that `fill` writes in place. A new buffer each time: the
+/// encoder may still hold the previous sample, so one buffer cannot be reused safely.
+fn sample_with(len: usize, time: i64, duration: i64, fill: impl FnOnce(&mut [u8])) -> Result<IMFSample> {
     // SAFETY: the buffer is locked, written within its length, and unlocked before use.
     unsafe {
-        let buffer = MFCreateMemoryBuffer(bytes.len() as u32).map_err(|e| err("video buffer", e))?;
+        let buffer = MFCreateMemoryBuffer(len as u32).map_err(|e| err("video buffer", e))?;
         let mut ptr = std::ptr::null_mut();
         buffer.Lock(&mut ptr, None, None).map_err(|e| err("video buffer", e))?;
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+        // Zeroed first, so the slice never covers uninitialised memory.
+        std::ptr::write_bytes(ptr, 0, len);
+        fill(std::slice::from_raw_parts_mut(ptr, len));
         buffer.Unlock().map_err(|e| err("video buffer", e))?;
-        buffer.SetCurrentLength(bytes.len() as u32).map_err(|e| err("video buffer", e))?;
+        buffer.SetCurrentLength(len as u32).map_err(|e| err("video buffer", e))?;
         let sample = MFCreateSample().map_err(|e| err("video sample", e))?;
         sample.AddBuffer(&buffer).map_err(|e| err("video sample", e))?;
         sample.SetSampleTime(time).map_err(|e| err("video sample", e))?;
@@ -201,8 +209,8 @@ fn pull(mft: &IMFTransform) -> Result<Out> {
 }
 
 /// Blue-green-red-alpha rows to NV12 (BT.709, video range).
-fn bgra_to_nv12(bgra: &[u8], width: usize, height: usize, out: &mut Vec<u8>) {
-    out.resize(width * height * 3 / 2, 0);
+/// `out` is `width * height * 3 / 2` bytes.
+fn bgra_to_nv12(bgra: &[u8], width: usize, height: usize, out: &mut [u8]) {
     let (luma, chroma) = out.split_at_mut(width * height);
     for y in 0..height {
         let row = &bgra[y * width * 4..(y + 1) * width * 4];
@@ -246,7 +254,6 @@ pub struct Encoder {
     time: i64,
     name: String,
     hardware: bool,
-    nv12: Vec<u8>,
     waiting: VecDeque<IMFSample>,
     wants_input: u32,
 }
@@ -329,7 +336,6 @@ impl Encoder {
                 time: 0,
                 name: friendly_name(activate),
                 hardware,
-                nv12: Vec::new(),
                 waiting: VecDeque::new(),
                 wants_input: 0,
             })
@@ -369,11 +375,9 @@ impl Encoder {
         if bgra.len() != self.width * self.height * 4 {
             return Err(VideoError("the picture is not the size the encoder was opened for".into()));
         }
-        let mut nv12 = std::mem::take(&mut self.nv12);
-        bgra_to_nv12(bgra, self.width, self.height, &mut nv12);
-        let sample = sample_from(&nv12, self.time, self.frame_ticks);
-        self.nv12 = nv12;
-        let sample = sample?;
+        // Converted straight into the encoder's buffer: no copy in between.
+        let (w, h) = (self.width, self.height);
+        let sample = sample_with(w * h * 3 / 2, self.time, self.frame_ticks, |out| bgra_to_nv12(bgra, w, h, out))?;
         self.time += self.frame_ticks;
         let mut done = Vec::new();
         if self.events.is_some() {
@@ -676,7 +680,9 @@ impl Decoder {
         if chroma.len() < h.div_ceil(2) * stride {
             return Err(VideoError("the decoded picture is smaller than the stream said".into()));
         }
-        let mut rgba = vec![255u8; w * h * 4];
+        // Made shared here, on the decoding thread, so handing it to the screen copies nothing.
+        let mut shared: std::sync::Arc<[u8]> = std::iter::repeat_n(255u8, w * h * 4).collect();
+        let rgba = std::sync::Arc::get_mut(&mut shared).expect("just made");
         for y in 0..h {
             let lrow = &luma[y * stride..y * stride + w];
             let crow = &chroma[(y / 2) * stride..(y / 2) * stride + stride.min(w + 1)];
@@ -690,7 +696,7 @@ impl Decoder {
                 out[x * 4 + 2] = ((c + 541 * u + 128) >> 8).clamp(0, 255) as u8;
             }
         }
-        Ok(Picture { width: w as u32, height: h as u32, rgba })
+        Ok(Picture { width: w as u32, height: h as u32, rgba: shared })
     }
 }
 

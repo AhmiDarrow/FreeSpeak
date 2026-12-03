@@ -72,7 +72,10 @@ impl AudioBackendKind {
 
 #[derive(Clone, Debug)]
 pub struct DeviceInfo {
+    /// The raw device name: what to save and hand to [`open`].
     pub name: String,
+    /// The name for display, with the system defaults marked.
+    pub label: String,
     pub input: bool,
     pub output: bool,
 }
@@ -102,6 +105,18 @@ impl AudioSession {
 /// Without the `devices` feature there are no streams to hold.
 #[cfg(not(feature = "devices"))]
 struct CpalHold;
+
+const DEFAULT_IN: &str = " [default input]";
+const DEFAULT_OUT: &str = " [default output]";
+
+/// A saved device name without the default marks older versions saved with it.
+pub fn undecorated(saved: &str) -> &str {
+    let mut s = saved;
+    for mark in [DEFAULT_OUT, DEFAULT_IN] {
+        s = s.strip_suffix(mark).unwrap_or(s);
+    }
+    s
+}
 
 pub fn list_devices() -> Result<Vec<DeviceInfo>> {
     // CI and tests set FREESPEAK_AUDIO=null/synthetic; do not open the host.
@@ -136,15 +151,16 @@ fn list_cpal() -> Result<Vec<DeviceInfo>> {
                 .unwrap_or_else(|_| "<unknown>".into());
             let input = d.default_input_config().is_ok();
             let output = d.default_output_config().is_ok();
-            let mut label = name;
-            if def_in.as_ref() == Some(&label) {
-                label.push_str(" [default input]");
+            let mut label = name.clone();
+            if def_in.as_ref() == Some(&name) {
+                label.push_str(DEFAULT_IN);
             }
-            if def_out.as_ref() == Some(&label) {
-                label.push_str(" [default output]");
+            if def_out.as_ref() == Some(&name) {
+                label.push_str(DEFAULT_OUT);
             }
             out.push(DeviceInfo {
-                name: label,
+                name,
+                label,
                 input,
                 output,
             });
@@ -300,5 +316,13 @@ mod tests {
     #[test]
     fn list_devices_does_not_panic_without_hardware() {
         let _ = list_devices();
+    }
+
+    #[test]
+    fn saved_names_lose_old_default_marks() {
+        assert_eq!(undecorated("Mic (USB) [default input]"), "Mic (USB)");
+        assert_eq!(undecorated("Both [default input] [default output]"), "Both");
+        assert_eq!(undecorated("Speakers [default output]"), "Speakers");
+        assert_eq!(undecorated("Plain"), "Plain");
     }
 }

@@ -16,7 +16,7 @@
 //! [`Event::Frame`]: crate::host
 //! [`Event::Disconnected`]: crate::host
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -264,6 +264,12 @@ struct Worker {
     links: HashMap<u64, Link>,
     /// Links holding events for a full core queue.
     holding: Vec<u64>,
+    /// Links that had not opened the channel at the last look: the only
+    /// ones [`Worker::expire`] closes. Pruned there, so it may hold a few
+    /// opened or gone ids in between.
+    unopened: HashSet<u64>,
+    /// When [`Worker::expire`] may next run.
+    next_expire: Instant,
 }
 
 /// The poller token of the worker's waker. Connection ids start at 1.
@@ -273,7 +279,7 @@ impl Worker {
     fn new(shared: Arc<WorkerShared>, deliver: Arc<Deliver>, shutdown: Arc<AtomicBool>) -> std::io::Result<Self> {
         let mut poller = poll::Poller::new()?;
         poller.add(WAKER_TOKEN, poll::raw(&shared.waker.sock), true, false)?;
-        Ok(Self { shared, deliver, shutdown, poller, links: HashMap::new(), holding: Vec::new() })
+        Ok(Self { shared, deliver, shutdown, poller, links: HashMap::new(), holding: Vec::new(), unopened: HashSet::new(), next_expire: Instant::now() })
     }
 
     fn run(&mut self) {
@@ -300,7 +306,10 @@ impl Worker {
             self.take_new();
             self.take_dirty();
             self.retry_held();
-            self.expire();
+            if Instant::now() >= self.next_expire {
+                self.next_expire = Instant::now() + IDLE_WAIT;
+                self.expire();
+            }
         }
         // Closing: tell the core about every connection, as the reader
         // threads did.
@@ -315,15 +324,18 @@ impl Worker {
         }
     }
 
-    /// Until the next channel-opening deadline, at most [`IDLE_WAIT`].
+    /// Until the next channel-opening deadline (no sooner than expiry may
+    /// next run), at most [`IDLE_WAIT`].
     fn next_deadline(&self) -> Duration {
         let now = Instant::now();
-        self.links
-            .values()
+        self.unopened
+            .iter()
+            .filter_map(|id| self.links.get(id))
             .filter(|l| l.opener.is_none() && !l.dead)
             .map(|l| l.open_by.saturating_duration_since(now))
             .min()
             .unwrap_or(IDLE_WAIT)
+            .max(self.next_expire.saturating_duration_since(now))
             .clamp(Duration::from_millis(1), IDLE_WAIT)
     }
 
@@ -341,6 +353,9 @@ impl Worker {
             // may have been passed over before the link was here. Clear the
             // flag before draining, so a frame sent from now on signals again.
             link.q.armed.store(false, Ordering::Release);
+            if link.opener.is_none() {
+                self.unopened.insert(id);
+            }
             self.links.insert(id, link);
             self.pump(id);
         }
@@ -390,10 +405,13 @@ impl Worker {
     /// Close connections that did not open the channel in time.
     fn expire(&mut self) {
         let now = Instant::now();
+        let links = &self.links;
+        self.unopened.retain(|id| links.get(id).is_some_and(|l| l.opener.is_none()));
         let late: Vec<u64> = self
-            .links
-            .values()
-            .filter(|l| l.opener.is_none() && !l.dead && now >= l.open_by)
+            .unopened
+            .iter()
+            .filter_map(|id| links.get(id))
+            .filter(|l| !l.dead && now >= l.open_by)
             .map(|l| l.conn_id)
             .collect();
         for id in late {
@@ -540,6 +558,10 @@ impl Worker {
             }
         };
         link.rbuf.drain(..at);
+        // As for the write buffer: give back what one large frame took.
+        if link.rbuf.capacity() > 2 * WRITE_AHEAD {
+            link.rbuf.shrink_to(WRITE_AHEAD.max(link.rbuf.len()));
+        }
         ok
     }
 
@@ -615,6 +637,10 @@ impl Worker {
         if link.wpos > WRITE_AHEAD {
             link.wbuf.drain(..link.wpos);
             link.wpos = 0;
+        }
+        // One large frame must not pin its size on every link for the rest of the session.
+        if link.wbuf.capacity() > 2 * WRITE_AHEAD {
+            link.wbuf.shrink_to(WRITE_AHEAD.max(link.wbuf.len()));
         }
         let want = link.wpos < link.wbuf.len();
         if want != link.want_write {

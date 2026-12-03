@@ -382,7 +382,8 @@ fn is_executable(path: &Path) -> bool {
 
 fn which(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
+    // A relative entry (`.`, an empty one) would run a program from the current folder.
+    for dir in std::env::split_paths(&path).filter(|d| d.is_absolute()) {
         let candidate = dir.join(name);
         if is_executable(&candidate) {
             return Some(candidate);

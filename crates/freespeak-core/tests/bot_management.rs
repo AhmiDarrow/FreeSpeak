@@ -7,7 +7,7 @@ use freespeak_core::bots::SCOPE_CHAT;
 use freespeak_core::client;
 use freespeak_core::host::{self, HostConfig};
 use freespeak_core::hostbots::{BotConfig, BotKind};
-use freespeak_core::roles::{ModOp, MEMBER_PERMS, PERM_MANAGE_BOTS, ROLE_ADMIN, ROLE_MEMBER};
+use freespeak_core::roles::{ModOp, MEMBER_PERMS, PERM_MANAGE_BOTS, ROLE_ADMIN, ROLE_MEMBER, ROLE_MODERATOR};
 use freespeak_core::space::SpaceEvent;
 use freespeak_core::NodeKind;
 
@@ -110,6 +110,15 @@ fn bots_are_managed_within_ones_own_permissions() {
     ben.remove_bot(dice_id).unwrap();
     assert!(result(&ben).0);
     assert_eq!(host.host_bots().unwrap().len(), 1);
+
+    // Kicking a host bot deletes its script: a moderator, who may kick but
+    // not manage bots, cannot do it that way either.
+    host.apply_mod_op(ModOp::SetRole { leaf: member_id(&host, "ben"), role_id: ROLE_MODERATOR }).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    ben.apply_mod_op(ModOp::Kick { leaf: lua_id }).unwrap();
+    ben.apply_mod_op(ModOp::Ban { leaf: lua_id }).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(host.host_bots().unwrap().iter().any(|b| b.config.id == lua_id), "a kick removed a host bot");
 
     drop((ann, ben));
     host.shutdown();

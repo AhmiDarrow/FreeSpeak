@@ -103,10 +103,15 @@ fn link_key(root: &[u8; 32]) -> Result<[u8; 32]> {
 
 /// The lane named `want` within `MAX_STEPS` steps of `from`, `from` included.
 fn walk(from: [u8; 32], want: &KeyId) -> Result<Option<[u8; 32]>> {
+    Ok(walk_n(from, want)?.map(|(l, _)| l))
+}
+
+/// [`walk`], with how many steps it took.
+fn walk_n(from: [u8; 32], want: &KeyId) -> Result<Option<([u8; 32], u32)>> {
     let mut l = from;
-    for _ in 0..MAX_STEPS {
+    for n in 0..MAX_STEPS as u32 {
         if key_id(&l)? == *want {
-            return Ok(Some(l));
+            return Ok(Some((l, n)));
         }
         l = step(&l)?;
     }
@@ -341,6 +346,10 @@ struct Lane {
     /// Who this device knows from a signed list (or its own seals) was
     /// given this lane: they may have it again.
     holders: BTreeSet<u32>,
+    /// A lane it was stepped from (its generation's first, when known) and
+    /// how many steps on: two lanes from one start compare without hashing,
+    /// so a header played back costs nothing. Not kept on disk.
+    pos: Option<(KeyId, u32)>,
 }
 
 /// A key missing for a message.
@@ -396,6 +405,8 @@ pub struct RoomRing {
     /// Ids of the lanes ahead of each indexed start: (start, steps from it).
     ahead_ix: HashMap<KeyId, (KeyId, u16)>,
     indexed: HashSet<KeyId>,
+    /// [`Self::ahead`] answers for lanes with no common start, worked out once.
+    ahead_memo: std::cell::RefCell<HashMap<(KeyId, KeyId), bool>>,
     /// The parent each generation's link was taken for: one only.
     chained: HashMap<KeyId, KeyId>,
     answered: HashMap<u32, u64>,
@@ -435,6 +446,7 @@ impl RoomRing {
             wanted_n: 0,
             ahead_ix: HashMap::new(),
             indexed: HashSet::new(),
+            ahead_memo: Default::default(),
             chained: HashMap::new(),
             answered: HashMap::new(),
             rotate_at: None,
@@ -593,7 +605,7 @@ impl RoomRing {
         holders.insert(self.me());
         let header = self.header(KIND_GENERATION, kid, parent, now, reason, &holders, link)?;
         self.roots.insert(kid, root);
-        self.lanes.insert(kid, Lane { key: lane, created: now, recipients_hash: header.recipients_hash, holders: holders.clone() });
+        self.lanes.insert(kid, Lane { key: lane, created: now, recipients_hash: header.recipients_hash, holders: holders.clone(), pos: Some((kid, 0)) });
         self.current = Some(kid);
         self.gen_root = Some(kid);
         self.seen = self.readers.keys().copied().collect();
@@ -667,7 +679,7 @@ impl RoomRing {
                 self.holders.extend(&got);
                 let header = self.header(KIND_STEP, nid, cur, lane.created, REASON_JOINED, &set, Vec::new())?;
                 let held: BTreeSet<u32> = self.verified.iter().flatten().copied().chain(got.iter().copied()).chain([self.me()]).collect();
-                self.lanes.insert(nid, Lane { key: next, created: lane.created, recipients_hash: header.recipients_hash, holders: held });
+                self.lanes.insert(nid, Lane { key: next, created: lane.created, recipients_hash: header.recipients_hash, holders: held, pos: lane.pos.map(|(g, i)| (g, i + 1)) });
                 self.current = Some(nid);
                 self.entitled = self.readers.keys().copied().collect();
                 self.trust_own(&set, header.recipients_hash);
@@ -903,7 +915,7 @@ impl RoomRing {
         let mut lanes = HashMap::new();
         for _ in 0..n {
             let k: KeyId = r.arr()?;
-            let lane = Lane { key: r.arr()?, created: r.u64()?, recipients_hash: r.arr()?, holders: ids(&mut r)? };
+            let lane = Lane { key: r.arr()?, created: r.u64()?, recipients_hash: r.arr()?, holders: ids(&mut r)?, pos: None };
             lanes.insert(k, lane);
         }
         let n = r.u32()? as usize;
@@ -962,9 +974,9 @@ impl RoomRing {
         }
         self.index()?;
         let Some(&(start, n)) = self.ahead_ix.get(kid) else { return Ok(None) };
-        let (mut key, created) = match (self.lanes.get(&start), self.roots.get(&start)) {
-            (Some(l), _) => (l.key, l.created),
-            (None, Some(r)) => (lane_of(r)?, 0),
+        let (mut key, created, pos) = match (self.lanes.get(&start), self.roots.get(&start)) {
+            (Some(l), _) => (l.key, l.created, l.pos.map(|(g, i)| (g, i + u32::from(n)))),
+            (None, Some(r)) => (lane_of(r)?, 0, Some((start, u32::from(n)))),
             (None, None) => return Ok(None),
         };
         for _ in 0..n {
@@ -973,7 +985,7 @@ impl RoomRing {
         if key_id(&key)? != *kid {
             return Ok(None);
         }
-        self.lanes.insert(*kid, Lane { key, created, recipients_hash: [0; 32], holders: BTreeSet::new() });
+        self.lanes.insert(*kid, Lane { key, created, recipients_hash: [0; 32], holders: BTreeSet::new(), pos });
         Ok(Some(key))
     }
 
@@ -1022,42 +1034,44 @@ impl RoomRing {
             None => None,
         };
         let mismatch = || Error::crypto("a room key copy does not match its key id");
-        let (lane, gen) = match (h.kind, own) {
+        let (lane, gen, pos) = match (h.kind, own) {
             (KIND_GENERATION, Some(Secret::Root(r))) => {
                 let l = lane_of(&r)?;
                 if key_id(&l)? != h.key_id {
                     return Err(mismatch());
                 }
                 self.roots.insert(h.key_id, r);
-                (l, Some(h.key_id))
+                (l, Some(h.key_id), Some((h.key_id, 0)))
             }
             (KIND_STEP, _) if self.lanes.contains_key(&h.parent) => {
-                let l = step(&self.lanes[&h.parent].key)?;
+                let parent = &self.lanes[&h.parent];
+                let l = step(&parent.key)?;
                 if key_id(&l)? != h.key_id {
                     return Err(mismatch());
                 }
-                (l, None)
+                (l, None, parent.pos.map(|(g, i)| (g, i + 1)))
             }
             (KIND_COPY, Some(Secret::Root(r))) => {
                 let first = lane_of(&r)?;
-                let l = walk(first, &h.key_id)?.ok_or_else(mismatch)?;
+                let (l, n) = walk_n(first, &h.key_id)?.ok_or_else(mismatch)?;
                 let g = key_id(&first)?;
                 self.roots.insert(g, r);
                 let me = self.me();
-                self.lanes.entry(g).or_insert(Lane { key: first, created: h.created, recipients_hash: [0; 32], holders: [from, me].into() });
-                (l, Some(g))
+                self.lanes.entry(g).or_insert(Lane { key: first, created: h.created, recipients_hash: [0; 32], holders: [from, me].into(), pos: Some((g, 0)) });
+                (l, Some(g), Some((g, n)))
             }
             (_, Some(Secret::Lane(l))) => {
                 if key_id(&l)? != h.key_id {
                     return Err(mismatch());
                 }
-                (l, None)
+                // Its generation's start is not known here: lanes stepped from it count from it.
+                (l, None, Some((h.key_id, 0)))
             }
             (_, Some(Secret::Root(_))) => return Err(Error::crypto("a root given where only a lane may be")),
             (_, None) if self.lanes.contains_key(&h.key_id) => return self.note(h, from, &ids),
             (_, None) => return Ok(()),
         };
-        self.store(h, lane, gen, from, &ids)
+        self.store(h, lane, gen, pos, from, &ids)
     }
 
     /// The list behind a header's signed hash, from what it names (unsigned)
@@ -1117,7 +1131,7 @@ impl RoomRing {
     }
 
     /// Keep a lane that arrived, and make it current if it is the newest.
-    fn store(&mut self, h: &RoomKeyHeader, key: [u8; 32], gen: Option<KeyId>, giver: u32, ids: &BTreeSet<u32>) -> Result<()> {
+    fn store(&mut self, h: &RoomKeyHeader, key: [u8; 32], gen: Option<KeyId>, pos: Option<(KeyId, u32)>, giver: u32, ids: &BTreeSet<u32>) -> Result<()> {
         // A lane's time is the generation's: a later header cannot move it.
         let created = match self.lanes.get(&h.key_id) {
             Some(l) if l.created != 0 => l.created,
@@ -1125,10 +1139,12 @@ impl RoomRing {
             _ => h.created,
         };
         let mut held: BTreeSet<u32> = [giver, self.me()].into();
+        let mut pos = pos;
         if let Some(old) = self.lanes.get(&h.key_id) {
             held.extend(&old.holders);
+            pos = old.pos.or(pos);
         }
-        self.lanes.insert(h.key_id, Lane { key, created, recipients_hash: h.recipients_hash, holders: held });
+        self.lanes.insert(h.key_id, Lane { key, created, recipients_hash: h.recipients_hash, holders: held, pos });
         self.wanted.remove(&h.key_id);
         let same = match self.current {
             Some(c) => c == h.key_id || self.same_gen(&c, &h.key_id)?,
@@ -1170,10 +1186,24 @@ impl RoomRing {
 
     /// Whether `b` is `a` or one of the lanes ahead of it.
     fn ahead(&self, a: &KeyId, b: &KeyId) -> Result<bool> {
-        match self.lanes.get(a) {
-            Some(l) => Ok(walk(l.key, b)?.is_some()),
-            None => Ok(false),
+        let Some(la) = self.lanes.get(a) else { return Ok(false) };
+        if let (Some((ga, ia)), Some((gb, ib))) = (la.pos, self.lanes.get(b).and_then(|l| l.pos)) {
+            if ga == gb {
+                return Ok(ib >= ia && ((ib - ia) as usize) < MAX_STEPS);
+            }
         }
+        // A lane's id is its key's hash, so the answer never changes: a
+        // header played back again costs a lookup, not a thousand hashes.
+        if let Some(&r) = self.ahead_memo.borrow().get(&(*a, *b)) {
+            return Ok(r);
+        }
+        let r = walk(la.key, b)?.is_some();
+        let mut memo = self.ahead_memo.borrow_mut();
+        if memo.len() >= MAX_KEPT_LANES {
+            memo.clear();
+        }
+        memo.insert((*a, *b), r);
+        Ok(r)
     }
 
     fn same_gen(&self, a: &KeyId, b: &KeyId) -> Result<bool> {
@@ -2106,6 +2136,32 @@ mod tests {
         let now = net.now;
         net.peer(2).ring.on_room_key(now, 1, msg).unwrap();
         assert!(!net.peer(2).ring.needs_rotation(now), "a re-sent copy made the key look old");
+    }
+
+    #[test]
+    fn a_played_back_step_header_is_compared_without_hashing() {
+        let mut net = Net::new(&[(1, false), (2, false), (4, false), (5, false)], false);
+        net.set_readers(&[1, 2]);
+        let _ = net.send(1, "first");
+        let mut steps = Vec::new();
+        for (n, readers) in [(4u32, vec![1, 2, 4]), (5, vec![1, 2, 4, 5])] {
+            net.set_readers(&readers);
+            let now = net.now;
+            let out = net.peer(1).ring.on_key_needed(now, &[n]).unwrap();
+            steps.extend(out.iter().filter_map(|o| match o {
+                Out::RoomKey(m) if m.header.kind == KIND_STEP => Some(m.clone()),
+                _ => None,
+            }));
+            net.settle(out.into_iter().map(|o| (1, o)).collect(), &mut honest);
+        }
+        assert_eq!(steps.len(), 2);
+        let now = net.now;
+        let two = &mut net.peer(2).ring;
+        let cur = two.current();
+        // The host plays back the first step's real header.
+        two.on_room_key(now, 1, &steps[0]).unwrap();
+        assert_eq!(two.current(), cur, "an older lane became current");
+        assert!(two.ahead_memo.borrow().is_empty(), "lanes of one generation were compared by hashing");
     }
 
     #[test]

@@ -328,7 +328,7 @@ impl Sandbox {
         self.lua.set_limits(lua_limits(&self.limits));
     }
 
-    /// Instructions the last [`Self::call`] used.
+    /// Instructions the last [`Self::run`], [`Self::load_module`] or [`Self::call`] used.
     pub fn instructions_used(&self) -> u64 {
         self.used
     }
@@ -350,19 +350,26 @@ impl Sandbox {
 
     /// Run `source` (text only) and return what it returns.
     pub fn run(&mut self, source: &str, name: &str) -> Result<Vec<Value>> {
-        let out = self.lua.exec(source, &format!("={name}")).map_err(from_lua)?;
+        let out = self.exec(source, name)?;
         self.values(&out)
     }
 
     /// Run `source` and keep what it returns as the global `name` (a
     /// widget's or bot's table of handlers, say).
     pub fn load_module(&mut self, name: &str, source: &str) -> Result<()> {
-        let out = self.lua.exec(source, &format!("={name}")).map_err(from_lua)?;
+        let out = self.exec(source, name)?;
         let v = out.first().copied().unwrap_or(remedy_lua::Value::Nil);
         // Raw: a metatable the script put on the globals does not run here.
         let k = self.lua.create_string(name).map_err(from_lua)?;
         let g = self.lua.globals();
         self.lua.table_set(g, k, v).map_err(from_lua)
+    }
+
+    /// Run `source`, counting what it used as [`Self::call`] does.
+    fn exec(&mut self, source: &str, name: &str) -> Result<Vec<remedy_lua::Value>> {
+        let out = self.lua.exec(source, &format!("={name}"));
+        self.used = self.limits.instructions.saturating_sub(self.lua.fuel_left());
+        out.map_err(from_lua)
     }
 
     /// Call `module.field(args…)`, where `module` is a global table (see
@@ -456,6 +463,9 @@ impl Sandbox {
                 }
             }
         };
+        if name.matches('.').count() > 1 {
+            return Err(Error::Value(format!("{name}: a host function's name has at most one dot")));
+        }
         let (table, field) = match name.split_once('.') {
             Some((t, f)) => (Some(t), f),
             None => (None, name),
@@ -529,6 +539,21 @@ mod tests {
         assert_eq!(s.run("return string.dump == nil", "t").unwrap(), vec![Value::Bool(true)]);
         // Safe parts are there.
         assert_eq!(s.run("return string.upper('a') .. math.floor(2.7) .. #table.pack(1,2)", "t").unwrap(), vec![Value::str("A22")]);
+    }
+
+    #[test]
+    fn run_and_load_count_their_own_instructions() {
+        let mut s = sb();
+        s.load_module("m", "return { f = function() local x = 0 for i = 1, 5000 do x = x + i end return x end }").unwrap();
+        let after_load = s.instructions_used();
+        assert!(after_load > 0);
+        s.call("m", "f", &[]).unwrap();
+        assert!(s.instructions_used() > after_load);
+        let after_call = s.instructions_used();
+        s.run("return 1", "t").unwrap();
+        assert!(s.instructions_used() < after_call, "run reported the call before it");
+        assert!(matches!(s.register("a.b.c", |_| Ok(vec![])), Err(Error::Value(_))));
+        assert!(s.register("a.b", |_| Ok(vec![])).is_ok());
     }
 
     #[test]

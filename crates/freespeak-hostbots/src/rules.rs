@@ -180,6 +180,26 @@ pub struct Rule {
 }
 
 impl Rule {
+    /// Whether it deletes, times out, mutes or kicks: the rules still run
+    /// for a member over their share of the bots' attention.
+    pub fn moderates(&self) -> bool {
+        self.actions.iter().any(|d| matches!(d, Do::Delete | Do::Timeout(_) | Do::Mute | Do::Kick))
+    }
+
+    /// [`Self::moderates`], following `do=run` into the bot's other rules (a filter that
+    /// hands the punishment to another rule still moderates).
+    pub fn moderates_via(&self, all: &[Rule]) -> bool {
+        fn go(r: &Rule, all: &[Rule], depth: usize) -> bool {
+            r.moderates()
+                || (depth < 8
+                    && r.actions.iter().any(|d| match d {
+                        Do::Run(name) => all.iter().filter(|o| &o.name == name).any(|o| go(o, all, depth + 1)),
+                        _ => false,
+                    }))
+        }
+        go(self, all, 0)
+    }
+
     pub fn new(name: impl Into<String>, when: When) -> Self {
         Self { name: name.into(), enabled: true, when, conds: Vec::new(), actions: Vec::new() }
     }
@@ -604,21 +624,37 @@ impl Rule {
 
 /// Match `text` against a pattern with `*` and `?`, ignoring case.
 pub fn glob(pattern: &str, text: &str) -> bool {
-    let p: Vec<char> = pattern.to_lowercase().chars().collect();
-    let t: Vec<char> = text.to_lowercase().chars().collect();
+    let mut steps = usize::MAX;
+    glob_within(&pattern.to_lowercase(), &text.to_lowercase(), &mut steps)
+}
+
+/// [`glob`] on a pattern and text that are already lower-case, giving up
+/// (no match, `steps` at 0) once `steps` run out: backtracking is
+/// O(text x pattern) at worst.
+pub fn glob_within(pattern: &str, text: &str, steps: &mut usize) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let next = |at: usize| text[at..].chars().next().unwrap();
+    // Byte offsets into `text`; `star` is the last `*` and where it resumes.
     let (mut pi, mut ti) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
+    while ti < text.len() {
+        if *steps == 0 {
+            return false;
+        }
+        *steps -= 1;
+        let c = next(ti);
+        // `*` first: a `*` in the text is text, not a wildcard to match it.
+        if pi < p.len() && p[pi] == '*' {
             star = Some((pi, ti));
             pi += 1;
+        } else if pi < p.len() && (p[pi] == '?' || p[pi] == c) {
+            pi += 1;
+            ti += c.len_utf8();
         } else if let Some((sp, st)) = star {
+            let resume = st + next(st).len_utf8();
             pi = sp + 1;
-            ti = st + 1;
-            star = Some((sp, st + 1));
+            ti = resume;
+            star = Some((sp, resume));
         } else {
             return false;
         }
@@ -633,6 +669,10 @@ pub fn glob(pattern: &str, text: &str) -> bool {
 pub const MAX_RULES: usize = 200;
 /// `do=` lines one rule may have.
 pub const MAX_RULE_ACTIONS: usize = 50;
+/// `if=` lines one rule may have.
+pub const MAX_RULE_CONDS: usize = 16;
+/// Longest `if=` line (a pattern or text to look for).
+pub const MAX_COND_LEN: usize = 1024;
 
 /// Read rules from their lines (`rule=`, `when=`, `if=`, `do=`, `off=`).
 /// Other keys are left for the caller.
@@ -661,12 +701,22 @@ pub fn parse_rule_lines<'a>(lines: impl Iterator<Item = (&'a str, &'a str)>) -> 
                 *have_when.last_mut().unwrap() = true;
             }
             "if" => {
+                if rule.conds.len() >= MAX_RULE_CONDS {
+                    return Err(Error::protocol(format!("rule {:?} has more than {MAX_RULE_CONDS} if= lines", rule.name)));
+                }
+                if v.len() > MAX_COND_LEN {
+                    return Err(Error::protocol(format!("rule {:?}: an if= line is longer than {MAX_COND_LEN} bytes", rule.name)));
+                }
                 let c = Cond::parse(v).map_err(at)?;
                 rule.conds.push(c);
             }
             "do" => {
                 if rule.actions.len() >= MAX_RULE_ACTIONS {
                     return Err(Error::protocol(format!("rule {:?} has more than {MAX_RULE_ACTIONS} do= lines", rule.name)));
+                }
+                // Twice the text's cap: room for quotes and escapes around it.
+                if v.len() > 2 * crate::bots::MAX_RICH_TEXT {
+                    return Err(Error::protocol(format!("rule {:?}: a do= line is longer than {} bytes", rule.name, 2 * crate::bots::MAX_RICH_TEXT)));
                 }
                 let d = Do::parse(v).map_err(at)?;
                 rule.actions.push(d);
@@ -762,6 +812,29 @@ mod tests {
             rules[0].summary(),
             "When someone types !hello, if it is in node 3: reply \"Hello there, {member.name}\""
         );
+    }
+
+    #[test]
+    fn rule_size_is_capped_and_matching_is_bounded() {
+        let long_do = format!("rule=A\nwhen=message\ndo=reply {}\n", "{text}".repeat(40_000));
+        assert!(parse_rule_lines(lines(&long_do).into_iter()).is_err(), "huge do= text");
+        let long_if = format!("rule=A\nwhen=message\nif=matches *{}b\n", "a".repeat(MAX_COND_LEN + 10));
+        assert!(parse_rule_lines(lines(&long_if).into_iter()).is_err(), "huge pattern");
+        let many_ifs = format!("rule=A\nwhen=message\n{}", "if=contains x\n".repeat(MAX_RULE_CONDS + 1));
+        assert!(parse_rule_lines(lines(&many_ifs).into_iter()).is_err(), "too many if= lines");
+        // A worst-case pattern gives up once its steps run out.
+        let pattern = format!("*{}b", "a".repeat(250));
+        let text = "a".repeat(32_000);
+        let mut steps = 100_000;
+        assert!(!glob_within(&pattern, &text, &mut steps));
+        assert_eq!(steps, 0);
+        assert!(glob("*é?b", "xxÉzB"), "multi-byte text");
+        // A `*` in the text does not get past a `*word*` pattern.
+        assert!(glob("*bad*", "*so bad*"));
+        assert!(glob("*bad*", "**bad"));
+        assert!(glob("a*b", "a*b"));
+        assert!(glob("*", "*"));
+        assert!(!glob("*bad*", "*so good*"));
     }
 
     #[test]

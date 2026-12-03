@@ -579,7 +579,7 @@ impl HostSettings {
                     s.rooms.clear();
                     for id in v.split(',') {
                         if let Ok(id) = id.trim().parse::<u32>() {
-                            if s.rooms.iter().all(|r| r.id != id) {
+                            if s.rooms.len() < rooms::MAX_ROOMS && s.rooms.iter().all(|r| r.id != id) {
                                 s.rooms.push(SpaceRoom {
                                     id,
                                     name: String::new(),
@@ -617,7 +617,7 @@ impl HostSettings {
                             "slow" => r.slow_secs = v.parse::<u32>().unwrap_or(0).min(crate::rooms::MAX_SLOW_SECS),
                             _ => {}
                         }
-                    } else {
+                    } else if s.rooms.len() < rooms::MAX_ROOMS {
                         let mut r = SpaceRoom {
                             id,
                             name: String::new(),
@@ -940,7 +940,15 @@ fn parse_role_line(state: &mut crate::roles::RoleState, v: &str) {
     let Some(id) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
         return;
     };
-    let name = parts.next().unwrap_or("").to_string();
+    // A hub's policy is not trusted: the same limits as adding a role by hand.
+    let mut name = parts.next().unwrap_or("").to_string();
+    if name.len() > crate::roles::MAX_ROLE_NAME_BYTES {
+        let mut end = crate::roles::MAX_ROLE_NAME_BYTES;
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        name.truncate(end);
+    }
     let builtin = parts.next().map(parse_bool).unwrap_or(false);
     let permissions = parts.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
     if let Some(r) = state.role_mut(id) {
@@ -949,7 +957,8 @@ fn parse_role_line(state: &mut crate::roles::RoleState, v: &str) {
         }
         r.permissions = permissions;
         r.builtin = builtin || r.builtin;
-    } else {
+    } else if state.roles.len() < crate::roles::MAX_CUSTOM_ROLES + 8 {
+        // The built-in roles plus the most custom ones a hub may have.
         state.roles.push(crate::roles::Role {
             id,
             name: if name.is_empty() { format!("Role {id}") } else { name },
@@ -1040,6 +1049,18 @@ fn unquote(v: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hubs_policy_keeps_the_role_and_room_limits() {
+        let mut text = String::new();
+        for i in 100..5100u32 {
+            text.push_str(&format!("role={i},{},false,0\nroom.{i}.name=r\n", "n".repeat(200)));
+        }
+        let s = HostSettings::parse(&text);
+        assert!(s.roles.roles.len() <= crate::roles::MAX_CUSTOM_ROLES + 8);
+        assert!(s.rooms.len() <= rooms::MAX_ROOMS + 8, "parsed rooms are capped; built-in defaults are added after");
+        assert!(s.roles.roles.iter().all(|r| r.name.len() <= crate::roles::MAX_ROLE_NAME_BYTES));
+    }
 
     #[test]
     fn optional_mascot_survives_member_policy_roundtrip() {

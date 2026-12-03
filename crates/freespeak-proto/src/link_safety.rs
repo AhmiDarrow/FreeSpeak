@@ -50,6 +50,10 @@ pub fn inspect_url(url: &str) -> Option<LinkCheck> {
         warning = Some(format!(
             "This link uses a special-letter domain. It goes to {registrable} (encoded as {ascii_host})."
         ));
+    } else if !display_host.is_ascii() {
+        // A whole label in another script can copy Latin letters with none of
+        // the lists below knowing it (Cherokee, Lisu): any such domain asks.
+        warning = Some(format!("This link uses a special-letter domain. It goes to {registrable}."));
     } else if lookalike || mixed_script {
         warning = Some(format!(
             "This domain mixes letter styles that can look like a well-known site. It goes to {registrable}."
@@ -285,6 +289,10 @@ pub fn is_executable_name(name: &str) -> bool {
             | "rdp" | "appref-ms" | "website" | "searchconnector-ms" | "diagcab" | "ocx"
             | "jnlp" | "xbap" | "mht" | "mhtml" | "hlp" | "theme" | "themepack"
             | "deskthemepack" | "mde" | "ade" | "adp" | "accde"
+            // More formats that run code. Web pages (html, svg) are not here: bots and game
+            // packs send them for real, and received files carry the internet mark, so a
+            // browser opens them with a downloaded page's limits.
+            | "one" | "wsb" | "iqy" | "slk" | "docm" | "xlsm" | "terminal" | "scpt" | "workflow"
     )
 }
 
@@ -335,6 +343,17 @@ mod tests {
     }
 
     #[test]
+    fn a_domain_all_in_another_script_asks_first() {
+        // Cherokee and Lisu letters that look like Latin ones, with no Latin beside them.
+        for url in ["https://\u{13A2}\u{13AA}\u{13DA}.com/", "https://\u{A4D1}\u{A4EE}\u{A4E2}.com/"] {
+            let c = inspect_url(url).unwrap_or_else(|| panic!("{url} did not read"));
+            assert!(!c.mixed_script && !c.punycode, "{c:?}");
+            assert!(c.needs_warning() && needs_confirm(url, None), "{url} opened on one click");
+        }
+        assert!(!needs_confirm("https://example.com/", None));
+    }
+
+    #[test]
     fn executables_are_detected() {
         assert!(is_executable_name("Setup.EXE"));
         assert!(is_executable_name("photo.jpg.exe"));
@@ -342,11 +361,15 @@ mod tests {
         for name in ["help.chm", "go.url", "app.msix", "disk.vhdx", "x.settingcontent-ms", "run.py", "Tool.AppImage",
             "work.rdp", "app.appref-ms", "site.website", "x.searchconnector-ms", "fix.diagcab", "ctl.ocx", "app.jnlp",
             "app.xbap", "page.mht", "page.mhtml", "old.hlp", "dark.theme", "pack.themepack", "pack.deskthemepack",
-            "db.mde", "db.ade", "db.adp", "db.accde"] {
+            "db.mde", "db.ade", "db.adp", "db.accde", "notes.one",
+            "box.wsb", "q.iqy", "s.slk", "doc.docm", "book.xlsm", "x.terminal", "x.scpt", "x.workflow"] {
             assert!(is_executable_name(name), "{name}");
         }
         assert!(!is_executable_name("photo.jpg"));
         assert!(!is_executable_name("notes.txt"));
+        // Web pages are warned about by the internet mark, not blocked: bots and packs send them.
+        assert!(!is_executable_name("report.html"));
+        assert!(!is_executable_name("art.svg"));
         assert!(is_executable_name("evil.exe."));
         assert!(is_executable_name("evil.exe "));
         assert!(is_executable_name("evil.exe:stream"));

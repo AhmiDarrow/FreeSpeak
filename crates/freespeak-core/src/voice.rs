@@ -316,7 +316,8 @@ pub enum VoiceCmd {
         reply: Sender<Vec<i16>>,
     },
     /// A new TCP session was authenticated: bind UDP again with its token.
-    BindKey([u8; 32]),
+    /// A new session's bind key, and whether its host announced UDP tags.
+    BindKey([u8; 32], bool),
     SetMute(bool),
     SetDeafen(bool),
     SetVolume {
@@ -359,6 +360,8 @@ pub struct VoiceLink {
     pub cmd: Sender<VoiceCmd>,
     shutdown: Arc<AtomicBool>,
     pub stats: Arc<VoiceStats>,
+    /// Joined on drop, so the sound card is free before a new worker opens it.
+    worker: Option<thread::JoinHandle<()>>,
 }
 
 impl VoiceLink {
@@ -405,6 +408,9 @@ pub struct VoiceStart {
     /// belongs to its TCP session (see [`crate::protocol::udp_bind_token`]).
     /// All zero: none, so UDP is not used.
     pub bind_key: [u8; 32],
+    /// The host said over the sealed session that it tags UDP
+    /// ([`crate::protocol::Control::AuthOk2`]): nothing untagged is taken.
+    pub udp_tagged: bool,
     pub epoch: u64,
     pub keys: HashMap<u32, Vec<u8>>,
     pub host_addr: String,
@@ -432,7 +438,8 @@ pub fn start(start: VoiceStart) -> Result<(VoiceLink, Receiver<DecodedFrame>)> {
         VoiceTransport::Tcp => None,
     };
 
-    let (udp_in_tx, udp_in_rx) = crossbeam_channel::unbounded::<WireFrame>();
+    // Bounded: if the audio worker stalls, late voice is dropped rather than piling up.
+    let (udp_in_tx, udp_in_rx) = crossbeam_channel::bounded::<Vec<u8>>(256);
     let udp_out = if let Some((sock, dest)) = udp {
         let send_sock = sock.try_clone()?;
         let recv_sock = sock;
@@ -504,6 +511,8 @@ pub fn start(start: VoiceStart) -> Result<(VoiceLink, Receiver<DecodedFrame>)> {
         session,
         bind_sent: false,
         _udp_hold: udp_in_tx,
+        udp_mac_key: crate::protocol::udp_mac_key(&start.bind_key),
+        udp_auth: UdpAuth::starting(start.udp_tagged),
         stats: Arc::new(VoiceStats {
             no_audio_device: AtomicBool::new(no_device),
             ..VoiceStats::default()
@@ -524,9 +533,10 @@ pub fn start(start: VoiceStart) -> Result<(VoiceLink, Receiver<DecodedFrame>)> {
     let stats = worker.stats.clone();
     let sd = shutdown.clone();
     let leaf = worker.leaf;
-    let _ = thread::Builder::new()
+    let worker = thread::Builder::new()
         .name(format!("voice-{leaf}"))
-        .spawn(move || worker.run(cmd_rx, udp_in_rx, sd));
+        .spawn(move || worker.run(cmd_rx, udp_in_rx, sd))
+        .ok();
 
     // Kick a UDP bind/keepalive so the host can associate our address even
     // if we are muted.
@@ -537,6 +547,7 @@ pub fn start(start: VoiceStart) -> Result<(VoiceLink, Receiver<DecodedFrame>)> {
             cmd: cmd_tx,
             shutdown,
             stats,
+            worker,
         },
         decoded_rx,
     ))
@@ -546,6 +557,11 @@ impl Drop for VoiceLink {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
         let _ = self.cmd.send(VoiceCmd::Shutdown);
+        if let Some(w) = self.worker.take() {
+            if w.thread().id() != thread::current().id() {
+                let _ = w.join();
+            }
+        }
     }
 }
 
@@ -579,16 +595,15 @@ fn from_host(from: SocketAddr, host: SocketAddr) -> bool {
     from.ip().to_canonical() == host.ip().to_canonical() && from.port() == host.port()
 }
 
-fn udp_recv_loop(sock: UdpSocket, host: SocketAddr, tx: Sender<WireFrame>, shutdown: Arc<AtomicBool>) {
+fn udp_recv_loop(sock: UdpSocket, host: SocketAddr, tx: Sender<Vec<u8>>, shutdown: Arc<AtomicBool>) {
     let mut buf = [0u8; 4096];
     while !shutdown.load(Ordering::SeqCst) {
         match sock.recv_from(&mut buf) {
             Ok((_, from)) if !from_host(from, host) => {}
+            // Raw: the worker checks the host's tag (see `Worker::handle_udp`).
             Ok((n, _)) => {
-                if let Ok(frame) = WireFrame::decode(&buf[..n]) {
-                    if tx.send(frame).is_err() {
-                        break;
-                    }
+                if let Err(crossbeam_channel::TrySendError::Disconnected(_)) = tx.try_send(buf[..n].to_vec()) {
+                    break;
                 }
             }
             Err(e)
@@ -604,6 +619,26 @@ fn udp_recv_loop(sock: UdpSocket, host: SocketAddr, tx: Sender<WireFrame>, shutd
                 thread::sleep(Duration::from_millis(20));
             }
         }
+    }
+}
+
+/// Whether the host tags its datagrams to this device (see `Worker::handle_udp`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum UdpAuth {
+    /// Nothing from the host yet: only an acknowledgement of one of our binds is taken.
+    Unknown,
+    /// An older host: untagged, as before.
+    Untagged,
+    /// Tags seen, or announced by the host over the sealed session:
+    /// untagged datagrams are dropped for the rest of the session.
+    Tagged,
+}
+
+impl UdpAuth {
+    /// A host that announced tags is never taken untagged, so a forged
+    /// untagged answer to a bind seen on the network cannot turn them off.
+    fn starting(announced: bool) -> Self {
+        if announced { UdpAuth::Tagged } else { UdpAuth::Unknown }
     }
 }
 
@@ -665,7 +700,10 @@ struct Worker {
     bind_ticks: u32,
     /// When the host last confirmed this device's UDP bind.
     udp_ack_at: Option<Instant>,
-    _udp_hold: Sender<WireFrame>,
+    _udp_hold: Sender<Vec<u8>>,
+    /// Tags datagrams from the host to this device ([`crate::protocol::udp_mac_key`]).
+    udp_mac_key: [u8; 32],
+    udp_auth: UdpAuth,
     stats: Arc<VoiceStats>,
     audio_reopen: AudioReopen,
     /// Sliding window used to suggest Poor connection (recv, concealed).
@@ -739,7 +777,7 @@ impl Worker {
     fn run(
         &mut self,
         cmds: Receiver<VoiceCmd>,
-        udp_in: Receiver<WireFrame>,
+        udp_in: Receiver<Vec<u8>>,
         shutdown: Arc<AtomicBool>,
     ) {
         let tick = Duration::from_millis(jitter::FRAME_MS);
@@ -763,7 +801,7 @@ impl Worker {
                     Err(_) => break,
                 },
                 recv(udp_in) -> msg => match msg {
-                    Ok(frame) => self.handle_incoming(frame),
+                    Ok(bytes) => self.handle_udp(&bytes),
                     Err(_) => {
                         // UDP thread ended; TCP path can still work.
                     }
@@ -783,8 +821,8 @@ impl Worker {
             if stop {
                 break;
             }
-            while let Ok(frame) = udp_in.try_recv() {
-                self.handle_incoming(frame);
+            while let Ok(bytes) = udp_in.try_recv() {
+                self.handle_udp(&bytes);
             }
             let now = Instant::now();
             // One tick per wake. If we fell behind, the next select timeout
@@ -896,6 +934,15 @@ impl Worker {
                     self.keys.clear();
                     self.prev_keys.clear();
                 }
+                // Forget senders who left: their stale buffers held the shared
+                // clock back and, on rejoin, made them wait out a sequence gap.
+                let keys = &self.keys;
+                self.jitters.retain(|s, _| keys.contains_key(s));
+                self.decoders.retain(|s, _| keys.contains_key(s));
+                self.clock.retain(|s, _| keys.contains_key(s));
+                self.plc_streak.retain(|s, _| keys.contains_key(s));
+                self.energy_ema.retain(|s, _| keys.contains_key(s));
+                self.last_heard.retain(|s, _| keys.contains_key(s));
             }
             VoiceCmd::Incoming(frame) => self.handle_incoming(frame),
             VoiceCmd::ShareAudio { sharer, stream_id, packet_no, data } => {
@@ -913,9 +960,11 @@ impl Worker {
             VoiceCmd::SetShareVolume { sharer, gain } => {
                 self.share_volumes.insert(sharer, gain.clamp(0.0, 4.0));
             }
-            VoiceCmd::BindKey(key) => {
+            VoiceCmd::BindKey(key, tagged) => {
                 self.udp_ack_at = None;
                 self.bind_key = key;
+                self.udp_mac_key = crate::protocol::udp_mac_key(&key);
+                self.udp_auth = UdpAuth::starting(tagged);
                 self.bind_tags.clear();
                 self.bind_cookie.clear();
                 self.bind_sent = false;
@@ -1014,10 +1063,15 @@ impl Worker {
     /// The sound card was unplugged or its stream died: open it again, or
     /// say there is none once the tries are used up.
     fn reopen_audio(&mut self) {
-        let opened = audio::open(self.cfg.backend, self.cfg.input_device.as_deref(), self.cfg.output_device.as_deref());
+        let opened = if self.audio_reopen.use_default() {
+            audio::open(self.cfg.backend, None, None)
+        } else {
+            audio::open(self.cfg.backend, self.cfg.input_device.as_deref(), self.cfg.output_device.as_deref())
+        };
         match opened {
             Ok(s) if s.backend != AudioBackendKind::Null => {
                 self.session = s;
+                self.audio_reopen = AudioReopen::default();
                 self.stats.no_audio_device.store(false, Ordering::Relaxed);
             }
             _ if self.audio_reopen.spent() => self.stats.no_audio_device.store(true, Ordering::Relaxed),
@@ -1096,7 +1150,8 @@ impl Worker {
         self.bind_tags.push_back(tag);
         let mut payload = tag.to_vec();
         payload.extend_from_slice(&self.bind_cookie);
-        let frame = WireFrame::new(CHANNEL_VOICE, self.leaf, self.epoch, self.bind_seq, payload);
+        // The epoch field of a bind says this device wants tagged datagrams.
+        let frame = WireFrame::new(CHANNEL_VOICE, self.leaf, crate::protocol::UDP_BIND_MAC, self.bind_seq, payload);
         if let Some((sock, dest)) = &self.udp_out {
             if let Ok(bytes) = frame.encode() {
                 let _ = sock.send_to(&bytes, dest);
@@ -1166,6 +1221,36 @@ impl Worker {
             }
         }
         let _ = self.tcp_out.send(frame.clone());
+    }
+
+    /// A datagram from the host's address. Anyone on the network can send
+    /// from that address, so once the host has shown it tags (a datagram
+    /// ending in a good tag) nothing untagged is taken. Until then only a
+    /// bind acknowledgement is: it names one of this device's own binds,
+    /// and an untagged one means an older host, which never tags.
+    fn handle_udp(&mut self, bytes: &[u8]) {
+        if let Some(inner) = crate::protocol::udp_mac_open(&self.udp_mac_key, bytes) {
+            if let Ok(frame) = WireFrame::decode(inner) {
+                self.udp_auth = UdpAuth::Tagged;
+                self.handle_incoming(frame);
+            }
+            return;
+        }
+        if self.udp_auth == UdpAuth::Tagged {
+            return;
+        }
+        let Ok(frame) = WireFrame::decode(bytes) else {
+            return;
+        };
+        if self.udp_auth == UdpAuth::Unknown {
+            let acks_ours = frame.payload.len() <= 16
+                && self.bind_tags.iter().any(|t| crate::protocol::ct_eq(&frame.payload[..frame.payload.len().min(8)], t));
+            if !acks_ours {
+                return;
+            }
+            self.udp_auth = UdpAuth::Untagged;
+        }
+        self.handle_incoming(frame);
     }
 
     fn handle_incoming(&mut self, frame: WireFrame) {
@@ -1289,10 +1374,13 @@ impl Worker {
             return;
         }
         let out = self.limiter.process(&mix);
-        // Keep the tail for capture without shifting thirty seconds of samples each tick.
-        let cut = (self.mixed.len() + out.len()).saturating_sub(MIXED_CAP);
-        self.mixed.drain(..cut);
-        self.mixed.extend(out.iter().copied());
+        // Keep the tail for `DrainPcm` (tests, no sound card) without shifting thirty
+        // seconds of samples each tick. Nothing drains it on a real device.
+        if self.session.backend != AudioBackendKind::Cpal {
+            let cut = (self.mixed.len() + out.len()).saturating_sub(MIXED_CAP);
+            self.mixed.drain(..cut);
+            self.mixed.extend(out.iter().copied());
+        }
         if let Some(aec) = self.aec.as_mut() {
             aec.analyze_render(&out);
         }
@@ -1749,12 +1837,15 @@ fn capture_excess(queued: usize, speaking: bool) -> usize {
     }
 }
 
-/// Times a lost sound card is opened again in one voice session, a second apart.
+/// Times a lost sound card is opened again a second apart; after that, every five seconds.
 const AUDIO_REOPEN_TRIES: u32 = 10;
 const AUDIO_REOPEN_EVERY_TICKS: u32 = 50;
+const AUDIO_REOPEN_SLOW_TICKS: u32 = 250;
+/// Failed tries on a chosen device before every other try uses the default one.
+const AUDIO_REOPEN_NAMED_TRIES: u32 = 3;
 
 /// Paces reopening a lost sound card: opening one stalls the voice thread for
-/// a moment, so it is tried once a second, a bounded number of times.
+/// a moment, so it is tried once a second, then every few seconds until it works.
 #[derive(Default)]
 struct AudioReopen {
     tries: u32,
@@ -1764,20 +1855,24 @@ struct AudioReopen {
 impl AudioReopen {
     /// Called each tick the device is lost. True: try opening it now.
     fn due(&mut self) -> bool {
-        if self.tries >= AUDIO_REOPEN_TRIES {
-            return false;
-        }
         if self.wait > 0 {
             self.wait -= 1;
             return false;
         }
-        self.tries += 1;
-        self.wait = AUDIO_REOPEN_EVERY_TICKS;
+        self.tries = self.tries.saturating_add(1);
+        self.wait = if self.tries >= AUDIO_REOPEN_TRIES { AUDIO_REOPEN_SLOW_TICKS } else { AUDIO_REOPEN_EVERY_TICKS };
         true
     }
 
+    /// The fast tries are used up: say there is no device (still retried slowly).
     fn spent(&self) -> bool {
         self.tries >= AUDIO_REOPEN_TRIES
+    }
+
+    /// This try opens the system default device instead of the chosen one
+    /// (which may be gone for good); tries alternate so a replugged one still comes back.
+    fn use_default(&self) -> bool {
+        self.tries > AUDIO_REOPEN_NAMED_TRIES && self.tries.is_multiple_of(2)
     }
 }
 
@@ -2001,12 +2096,25 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_sound_card_is_tried_again_a_second_apart_a_bounded_number_of_times() {
+    fn a_lost_sound_card_is_tried_a_second_apart_then_every_few_seconds() {
         let mut r = AudioReopen::default();
         let tries: Vec<u32> = (0..10_000u32).filter(|_| r.due()).collect();
-        assert_eq!(tries.len() as u32, AUDIO_REOPEN_TRIES);
-        assert!(tries.windows(2).all(|w| w[1] - w[0] > AUDIO_REOPEN_EVERY_TICKS - 1));
+        let fast = AUDIO_REOPEN_TRIES as usize;
+        assert!(tries[..fast].windows(2).all(|w| w[1] - w[0] > AUDIO_REOPEN_EVERY_TICKS - 1));
+        // It never gives up, but slows down.
+        assert!(tries.len() > fast + 10, "only {} tries", tries.len());
+        assert!(tries[fast..].windows(2).all(|w| w[1] - w[0] > AUDIO_REOPEN_SLOW_TICKS - 1));
         assert!(r.spent());
+        // A chosen device that stays gone: the default one is tried too.
+        let mut r = AudioReopen::default();
+        let mut picks: Vec<bool> = Vec::new();
+        for _ in 0..20_000u32 {
+            if r.due() {
+                picks.push(r.use_default());
+            }
+        }
+        assert!(!picks[..AUDIO_REOPEN_NAMED_TRIES as usize].contains(&true));
+        assert!(picks.contains(&true) && picks[AUDIO_REOPEN_NAMED_TRIES as usize..].contains(&false));
     }
 
     #[test]
@@ -2035,6 +2143,7 @@ mod tests {
         let (link, decoded) = start(VoiceStart {
             leaf,
             bind_key: [0; 32],
+            udp_tagged: false,
             epoch: 0,
             keys: keys.clone(),
             host_addr: "127.0.0.1:9".into(),
@@ -2098,6 +2207,22 @@ mod tests {
     }
 
     #[test]
+    fn a_talker_who_restarts_voice_is_heard_again_at_once() {
+        let keys: HashMap<u32, Vec<u8>> = [(1, KEY_A.to_vec()), (2, KEY_B.to_vec())].into();
+        let (listener, heard, _) = engine(2, VoiceMode::Open, &keys);
+        listener.send(VoiceCmd::SetMute(true)).unwrap();
+        let mut frames = Vec::new();
+        let (talker, _, sent) = engine(1, VoiceMode::Open, &keys);
+        talk(&[(talker, sent)], &listener, &heard, 800, &mut frames);
+        // Voice restarted (a new device): its numbers start from the clock again, far ahead.
+        let (talker, _, sent) = engine(1, VoiceMode::Open, &keys);
+        frames.clear();
+        talk(&[(talker, sent)], &listener, &heard, 1000, &mut frames);
+        let back = frames.iter().filter(|f| f.sender == 1 && !f.concealed).count();
+        assert!(back >= 30, "only {back} frames played after the restart");
+    }
+
+    #[test]
     fn a_change_of_the_listeners_own_key_does_not_interrupt_who_it_hears() {
         let keys: HashMap<u32, Vec<u8>> = [(1, KEY_A.to_vec()), (2, KEY_B.to_vec())].into();
         let (talker, _, sent) = engine(1, VoiceMode::Open, &keys);
@@ -2128,6 +2253,100 @@ mod tests {
         // Another machine, or another port on the host's.
         assert!(!from_host("203.0.113.6:7420".parse().unwrap(), host));
         assert!(!from_host("203.0.113.5:40000".parse().unwrap(), host));
+    }
+
+    /// Play one talker to `to` through `fake` (standing in for the host, or
+    /// for someone sending from the host's address) for `ms`, each datagram
+    /// tagged with `tag_key` when given. How many of its frames played.
+    fn talk_udp(talker: &(VoiceLink, Receiver<WireFrame>), fake: &UdpSocket, to: SocketAddr, tag_key: Option<[u8; 32]>, heard: &Receiver<DecodedFrame>, ms: u64) -> usize {
+        let mut phase = 0.0;
+        let start = Instant::now();
+        let mut n = 0u32;
+        let mut played = 0;
+        while start.elapsed() < Duration::from_millis(ms) {
+            let reps = if n == 0 { 3 } else { 1 };
+            for _ in 0..reps {
+                talker.0.send(VoiceCmd::InjectPcm(sine_frame(&mut phase).to_vec())).unwrap();
+            }
+            while let Ok(f) = talker.1.try_recv() {
+                let mut bytes = f.encode().unwrap();
+                if let Some(k) = tag_key {
+                    let tag = crate::protocol::udp_mac(&k, &bytes);
+                    bytes.extend_from_slice(&tag);
+                }
+                fake.send_to(&bytes, to).unwrap();
+            }
+            played += heard.try_iter().filter(|f| f.sender == 1 && !f.concealed).count();
+            n += 1;
+            if let Some(wait) = (start + Duration::from_millis(20) * n).checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
+        }
+        played
+    }
+
+    /// Once the host has shown it tags (its bind answer carries a tag), a
+    /// datagram from its address without the tag, or with a wrong one, is
+    /// dropped: a member on the same network can no longer play frames as
+    /// another speaker. A host that announced tags over the sealed session
+    /// is never taken untagged, not even a forged answer to a bind seen on
+    /// the network. An older host that never tags still works.
+    #[test]
+    fn udp_voice_needs_the_hosts_tag_once_the_host_tags() {
+        for (announced, host_tags) in [(true, true), (false, true), (false, false)] {
+            let keys: HashMap<u32, Vec<u8>> = [(1, KEY_A.to_vec()), (2, KEY_B.to_vec())].into();
+            let fake = UdpSocket::bind("127.0.0.1:0").unwrap();
+            fake.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let bind_key = [5u8; 32];
+            let mac_key = crate::protocol::udp_mac_key(&bind_key);
+            let (tcp_out, _tcp) = crossbeam_channel::unbounded();
+            let cfg = VoiceConfig {
+                backend: AudioBackendKind::Synthetic,
+                transport: VoiceTransport::Udp,
+                mode: VoiceMode::Open,
+                noise_suppression: false,
+                echo_cancellation: false,
+                quality: VoiceQuality::good_with(VoiceDelay::Smoothest),
+                ..VoiceConfig::default()
+            };
+            let (listener, heard) = start(VoiceStart { leaf: 2, bind_key, udp_tagged: announced, epoch: 0, keys: keys.clone(), host_addr: fake.local_addr().unwrap().to_string(), tcp_out, cfg }).unwrap();
+            listener.send(VoiceCmd::SetMute(true)).unwrap();
+            // The device's bind asks for tags.
+            let mut buf = [0u8; 2048];
+            let (n, device) = fake.recv_from(&mut buf).unwrap();
+            let bind = WireFrame::decode(&buf[..n]).unwrap();
+            assert_eq!(bind.epoch & crate::protocol::UDP_BIND_MAC, crate::protocol::UDP_BIND_MAC);
+            let mut ack = WireFrame::new(CHANNEL_VOICE, 0, 0, 0, bind.payload[..8].to_vec()).encode().unwrap();
+            if announced {
+                // Someone who saw the bind answers first, untagged, from the host's address.
+                fake.send_to(&ack, device).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                assert!(!listener.stats.udp_bound.load(Ordering::Relaxed), "a forged untagged answer was taken");
+            }
+            if host_tags {
+                let tag = crate::protocol::udp_mac(&mac_key, &ack);
+                ack.extend_from_slice(&tag);
+            }
+            fake.send_to(&ack, device).unwrap();
+            let t0 = Instant::now();
+            while !listener.stats.udp_bound.load(Ordering::Relaxed) && t0.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(listener.stats.udp_bound.load(Ordering::Relaxed), "the bind answer was not taken (host tags: {host_tags})");
+            let (talker, _, sent) = engine(1, VoiceMode::Open, &keys);
+            let talker = (talker, sent);
+            if host_tags {
+                let spoofed = talk_udp(&talker, &fake, device, None, &heard, 600);
+                assert_eq!(spoofed, 0, "untagged datagrams played");
+                let forged = talk_udp(&talker, &fake, device, Some(crate::protocol::udp_mac_key(&[6u8; 32])), &heard, 600);
+                assert_eq!(forged, 0, "datagrams with a wrong tag played");
+                let real = talk_udp(&talker, &fake, device, Some(mac_key), &heard, 1200);
+                assert!(real >= 20, "only {real} tagged frames played");
+            } else {
+                let old = talk_udp(&talker, &fake, device, None, &heard, 1200);
+                assert!(old >= 20, "only {old} frames from an older host played");
+            }
+        }
     }
 
     #[test]

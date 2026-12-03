@@ -179,34 +179,19 @@ pub fn entry_from(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if flag_set(&args, "--pair-smoke") {
-        let data = PathBuf::from(arg_value(&args, "--data").unwrap_or_else(|| {
-            std::env::temp_dir()
-                .join(format!("freespeak-pair-{}", std::process::id()))
-                .to_string_lossy()
-                .into_owned()
-        }));
+        let data = smoke_data(&args, "freespeak-pair")?;
         let report = freespeak_core::pair_smoke::run(&data)?;
         println!("{report}");
         return Ok(());
     }
     if flag_set(&args, "--two-pc-smoke") {
-        let data = PathBuf::from(arg_value(&args, "--data").unwrap_or_else(|| {
-            std::env::temp_dir()
-                .join(format!("freespeak-twopc-{}", std::process::id()))
-                .to_string_lossy()
-                .into_owned()
-        }));
+        let data = smoke_data(&args, "freespeak-twopc")?;
         let report = freespeak_core::pair_smoke::run_two_pc(&data)?;
         println!("{report}");
         return Ok(());
     }
     if flag_set(&args, "--room-smoke") {
-        let data = PathBuf::from(arg_value(&args, "--data").unwrap_or_else(|| {
-            std::env::temp_dir()
-                .join(format!("freespeak-room-{}", std::process::id()))
-                .to_string_lossy()
-                .into_owned()
-        }));
+        let data = smoke_data(&args, "freespeak-room")?;
         let invite = freespeak_core::Invite::read_arg(&arg_value(&args, "--invite").ok_or("missing --invite TOKEN")?)?;
         let name = arg_value(&args, "--name").unwrap_or_else(|| "guest".into());
         let expect = arg_value(&args, "--expect-peers")
@@ -367,6 +352,22 @@ fn cmd_chat(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+/// A smoke run's `--data`, else a new folder in the temp folder: created fresh (never one
+/// someone else made, or a link they planted, there first) and on Unix closed to other users.
+fn smoke_data(args: &[String], prefix: &str) -> io::Result<PathBuf> {
+    if let Some(d) = arg_value(args, "--data") {
+        return Ok(PathBuf::from(d));
+    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("{prefix}-{}-{nanos:x}", std::process::id()));
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&dir)?;
+    Ok(dir)
 }
 
 /// Flags that take the next word as their value. That word is never read as a flag, so an
@@ -626,9 +627,25 @@ fn windows_space_down() -> bool {
     #[link(name = "user32")]
     extern "system" {
         fn GetAsyncKeyState(vkey: i32) -> i16;
+        fn GetForegroundWindow() -> *mut std::ffi::c_void;
+        fn GetAncestor(hwnd: *mut std::ffi::c_void, flags: u32) -> *mut std::ffi::c_void;
+    }
+    const GA_ROOTOWNER: u32 = 3;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleWindow() -> *mut std::ffi::c_void;
     }
     const VK_SPACE: i32 = 0x20;
-    unsafe { (GetAsyncKeyState(VK_SPACE) as u16 & 0x8000) != 0 }
+    // SAFETY: no preconditions. The key state is global, so a space typed into another
+    // program counts only while this console is the window in front. Under Windows Terminal
+    // the console window is a hidden pseudo window owned by the terminal's own window.
+    unsafe {
+        let console = GetConsoleWindow();
+        let front = GetForegroundWindow();
+        !console.is_null()
+            && (front == console || front == GetAncestor(console, GA_ROOTOWNER))
+            && (GetAsyncKeyState(VK_SPACE) as u16 & 0x8000) != 0
+    }
 }
 
 #[cfg(not(windows))]
