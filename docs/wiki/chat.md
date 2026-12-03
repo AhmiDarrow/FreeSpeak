@@ -37,13 +37,13 @@ To turn formatting off, go to Settings → Chat and switch off **Format messages
 
 ## Pin your regular text nodes
 
-Choose **Pin this text node** from the node's sidebar options. In an open chat you can also find it under **Chat panel options → Text nodes**. Pinned nodes appear first in the text-node list and in **Go to text node**, where each has a **Pinned** label. The hub's order is kept within each group.
+Choose **Pin this text node** from the node's menu. In an open chat you can also find it in the **Hub menu** (☰ over the chat) under **Text nodes**. Pinned nodes appear first in the text-node list and in **Go to text node**, where each has a **Pinned** label. The hub's order is kept within each group.
 
 Use **Alt + Shift + Down** or **Next pinned text node** to cycle through your pins. To remove one, open it and choose **Unpin this text node**. Pins are saved in this hub's encrypted workspace on your device.
 
 ## Give docked chat more space
 
-Open **Chat panel options** and choose **Move panel left** or **Move panel right**. Under **Settings → Appearance → Panel layout**, adjust **Docked chat width** for wide windows or **Stacked chat height** for narrow ones. For example, you can keep chat slim beside a screen share on a monitor and give it half the window on a phone.
+Open the **Hub menu** (☰ over the chat), then **Chat panel options**, and choose **Move panel left** or **Move panel right**. Under **Settings → Appearance → Panel layout**, adjust **Docked chat width** for wide windows or **Stacked chat height** for narrow ones. For example, you can keep chat slim beside a screen share on a monitor and give it half the window on a phone.
 
 FreeSpeak remembers both sizes on this device. The defaults are 300 pixels wide and 34% of the available height. When chat and screen sharing share a dock, they use the same column. With panels on opposite sides, FreeSpeak limits their size to keep the hub visible.
 
@@ -88,7 +88,7 @@ Hover over a message and click the small smiley at the right to **Add a reaction
 
 ## GIFs
 
-Press **GIFs** next to the message box.
+Press **+** next to the message box and choose **GIFs**.
 
 - **My library** holds GIFs you imported. Import a file, or paste or drag a GIF into the chat. Star your favourites.
 - The host may also share a GIF pack.

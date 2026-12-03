@@ -10,11 +10,9 @@
 use std::time::SystemTime;
 
 use freespeak_core::voice::VoiceMode;
-use remedy_ui::a11y::{Action, Role, Semantics};
 use remedy_ui::core::{Color, CornerRadii, Point, Rect, Vec2};
 use remedy_ui::paint::{Brush, Image, Item, Path, Sampling, Stop, Stroke, StrokeCap, StrokeJoin};
-use remedy_ui::reactive::{Effect, Memo, Signal};
-use remedy_ui::style::States;
+use remedy_ui::reactive::{Memo, Signal};
 use remedy_ui::widgets as w;
 use remedy_ui::{show, El, PaintCx, Ui};
 
@@ -244,41 +242,11 @@ pub fn line_words(l: &crate::views::chat::Line) -> Option<(String, String, Syste
 /// by"), hold to talk while that is the way, and FreeSpeak's sharing buttons.
 pub fn voice_controls(ui: &Ui, fs: &Fs, deco: &dyn Fn(El) -> El) -> Vec<El> {
     let now = stage::now(fs);
-    let muted = Memo::new(move || now.with(|n| n.as_ref().is_some_and(|n| n.muted)));
-    let deaf = Memo::new(move || now.with(|n| n.as_ref().is_some_and(|n| n.deafened)));
     let mode = Memo::new(move || now.with(|n| n.as_ref().map_or(VoiceMode::Vad, |n| n.mode)));
-    let f = fs.clone();
-    let mic = w::button(ui, move || if muted.get() { t("Mic off").to_owned() } else { t("Mic on").to_owned() }, move || stage::toggle_mic(&f));
-    let m2 = mic.clone();
-    let mic = mic.bind(move || m2.state(States::CHECKED, !muted.get()));
-    w::tooltip(&mic, crate::stage::mic_tip(fs));
-    let f = fs.clone();
-    let deafen = w::button(ui, t("Deafen"), move || stage::toggle_deafen(&f));
-    let d2 = deafen.clone();
-    let deafen = deafen
-        .bind(move || d2.state(States::CHECKED, deaf.get()))
-        .semantics(move || Semantics::new(Role::Button).label(t("Deafen").to_owned()).checked(deaf.get()).action(Action::Click));
-    w::tooltip(&deafen, t("Stop hearing everyone. Your microphone is not changed."));
-    let modes = [VoiceMode::Ptt, VoiceMode::Vad, VoiceMode::Open];
-    let idx = Signal::new(modes.iter().position(|x| *x == mode.get_untracked().unwrap_or(VoiceMode::Vad)).unwrap_or(1));
-    let _ = Effect::new(move || {
-        let i = modes.iter().position(|x| *x == mode.get()).unwrap_or(1);
-        remedy_ui::reactive::untrack(|| if idx.get() != i { idx.set(i) });
-    });
-    let f = fs.clone();
-    let _ = Effect::new(move || {
-        let want = modes[idx.get().min(2)];
-        remedy_ui::reactive::untrack(|| {
-            if mode.get() != want {
-                stage::set_mode(&f, want);
-            }
-        });
-    });
-    let seg = w::segmented(ui, t("Talk by"), &["PTT", "VAD", t("Open mic")], idx);
     let (u, f) = (ui.clone(), fs.clone());
     // Held by the pointer, Space or Enter; a screen reader's click talks until the next.
     let hold = show(ui, move || mode.get() == VoiceMode::Ptt, move || crate::themes::terrarium::kit::hold(w::button(&u, t("Hold to talk"), || {}), &f, Signal::new(false))).el();
-    vec![deco(mic), deco(deafen), seg, hold, stage::share_controls(ui, fs)]
+    vec![deco(crate::views::voice::mic_button(ui, fs)), deco(crate::views::voice::deafen_button(ui, fs)), crate::views::voice::talk_mode(ui, fs), hold, stage::share_controls(ui, fs)]
 }
 
 /// Makes `el` set how loud `leaf` is for you from the keyboard and assistive technology (a

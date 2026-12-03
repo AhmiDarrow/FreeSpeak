@@ -119,7 +119,11 @@ impl Line {
 }
 
 fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    use std::fmt::Write;
+    b.iter().fold(String::with_capacity(b.len() * 2), |mut s, x| {
+        let _ = write!(s, "{x:02x}");
+        s
+    })
 }
 
 /// Messages from the same person within five minutes share one header.
@@ -134,14 +138,21 @@ pub fn lines(m: &Model) -> Vec<Line> {
     let room = s.current_text_room;
     let moderator = s.role_state.has(&s.own_fp, Some(room), freespeak_core::roles::PERM_MANAGE_MESSAGES);
     let block_flagged = m.settings.scan_on_flag == FlagAction::Block;
+    // Built once, on the first reply; a later message with the same id wins, as the old backward scan did.
+    let quoted = std::cell::OnceCell::new();
     let quote_of = |target: &MessageId| -> Option<(String, String)> {
-        s.messages.iter().rev().find_map(|e| match &e.line {
-            ChatLine::Text(q) if q.msg_id == *target => Some((
-                labels.get(&q.fingerprint).cloned().unwrap_or_else(|| q.pseudonym.clone()),
-                if s.compose.deleted.contains(target) { t("This message was deleted.").to_owned() } else { model::short_quote(&q.text) },
-            )),
-            _ => None,
-        })
+        let q = *quoted
+            .get_or_init(|| {
+                s.messages.iter().filter_map(|e| match &e.line {
+                    ChatLine::Text(q) => Some((q.msg_id, q)),
+                    _ => None,
+                }).collect::<HashMap<_, _>>()
+            })
+            .get(target)?;
+        Some((
+            labels.get(&q.fingerprint).cloned().unwrap_or_else(|| q.pseudonym.clone()),
+            if s.compose.deleted.contains(target) { t("This message was deleted.").to_owned() } else { model::short_quote(&q.text) },
+        ))
     };
     let mut last: Option<(String, SystemTime)> = None;
     let mut out = Vec::new();
@@ -196,7 +207,11 @@ pub fn lines(m: &Model) -> Vec<Line> {
                 }));
             }
             ChatLine::Transfer(tr) => {
-                let name = labels.get(&tr.fp).cloned().unwrap_or_else(|| tr.name.clone());
+                let bot = s.role_state.is_bot(&tr.fp);
+                let mut name = labels.get(&tr.fp).cloned().unwrap_or_else(|| tr.name.clone());
+                if bot {
+                    name.push_str(t("  · bot"));
+                }
                 let h = head(&tr.fp, name, &last);
                 last = Some((tr.fp.clone(), at));
                 out.push(Line::Transfer(XferLine {
@@ -214,7 +229,7 @@ pub fn lines(m: &Model) -> Vec<Line> {
                     path: tr.path.clone(),
                     flags: tr.flags,
                     scan: tr.scan.clone(),
-                    blocked: tr.scan.as_ref().is_some_and(ScanStatus::is_flagged) && block_flagged,
+                    blocked: (tr.scan.as_ref().is_some_and(ScanStatus::is_flagged) && block_flagged) || (bot && is_executable_name(&tr.filename)),
                 }));
             }
             ChatLine::System(text) => {
@@ -303,6 +318,14 @@ fn chat_node(ui: &Ui, fs: &Fs, visit: Option<std::time::Instant>, room: u32) -> 
         settings.get();
         f1.with(lines)
     });
+    // Each line's place by key, built once per change so every mounted row finds its line without a scan.
+    let index = Memo::new(move || all.with(|v| {
+        let mut m = HashMap::with_capacity(v.len());
+        for (i, l) in v.iter().enumerate() {
+            m.entry(l.key()).or_insert(i); // the first line with a key wins, as a search from the start would
+        }
+        m
+    }));
     let items: Signal<Vec<Line>> = Signal::new(Vec::new());
     let state = remedy_ui::data::ChatState::new();
     let f2 = fs.clone();
@@ -319,7 +342,7 @@ fn chat_node(ui: &Ui, fs: &Fs, visit: Option<std::time::Instant>, room: u32) -> 
         // edits, deletion, the delete question, transfer progress) and redraws when it changes.
         move |ui, line| {
             let key = line.key();
-            let row = live_row(ui, &f2, all, line);
+            let row = live_row(ui, &f2, all, index, line);
             mounted.borrow_mut().insert(key.clone(), row.clone());
             let mounted = mounted.clone();
             row.on_removed(move || { mounted.borrow_mut().remove(&key); })
@@ -333,6 +356,18 @@ fn chat_node(ui: &Ui, fs: &Fs, visit: Option<std::time::Instant>, room: u32) -> 
             part.remove();
         } else if part.info().is_some_and(|i| i.widget == "scroll") {
             jump = reading_controls(ui, fs, &part, state, all, rows.clone(), visit, room);
+        } else if part.info().is_some_and(|i| i.widget == "label" || i.widget == "text") {
+            // The day floating over the list covered the names and times under it: it keeps to
+            // the corner, and shows only while reading back (the newest messages are under
+            // their day). Faded, not hidden: the list itself hides and shows it.
+            let chip = part.layout(|l| {
+                l.align_self = None;
+                l.inset = Insets { top: 8.0, end: 20.0, start: remedy_ui::layout::AUTO, bottom: remedy_ui::layout::AUTO };
+            });
+            let c2 = chip.clone();
+            let _ = chip.bind(move || {
+                let _ = c2.clone().style(remedy_ui::style::StylePatch::new().opacity(if state.at_end.get() { 0.0 } else { 1.0 }));
+            });
         }
     }
     w::column(ui)
@@ -410,7 +445,11 @@ struct Reader {
 impl Reader {
     fn sample_later(self: Rc<Self>) {
         let ui = self.ui.clone();
-        let _ = ui.after(Duration::from_millis(120), move || {
+        // shortcut: no shown-again hook to restart from, so hidden in the tray it only slows to 1 s.
+        // Unfocused (minimized, or behind a game) sample() does nothing: no need to wake often.
+        let idle = crate::background::bridge().is_hidden() || !self.fs.with(|m| m.focused);
+        let every = if idle { 1000 } else { 120 };
+        let _ = ui.after(Duration::from_millis(every), move || {
             if self.scroll.info().is_some() {
                 self.sample();
                 self.sample_later();
@@ -505,14 +544,15 @@ impl Reader {
 }
 
 /// A row that redraws its line whenever the line with its key changes.
-fn live_row(ui: &Ui, fs: &Fs, all: Memo<Vec<Line>>, first: &Line) -> El {
+fn live_row(ui: &Ui, fs: &Fs, all: Memo<Vec<Line>>, index: Memo<HashMap<String, usize>>, first: &Line) -> El {
     let key = first.key();
     let shown = std::rc::Rc::new(std::cell::RefCell::new(None::<Line>));
     let holder = ui.el("chat_line").column().fill_width();
     let (h2, u, f) = (holder.clone(), ui.clone(), fs.clone());
     let start = first.clone();
     holder.bind(move || {
-        let now = all.with(|v| v.iter().find(|l| l.key() == key).cloned()).unwrap_or_else(|| start.clone());
+        let at = index.with(|m| m.get(&key).copied());
+        let now = all.with(|v| at.and_then(|i| v.get(i)).cloned()).unwrap_or_else(|| start.clone());
         if shown.borrow().as_ref() == Some(&now) {
             return;
         }
@@ -822,8 +862,8 @@ pub fn attach_local_message_actions(fs: &Fs, element: &El, l: &TextLine) {
             let (save, unread) = (f.clone(), f.clone());
             let label = if saved { t("Remove saved message") } else { t("Save message") };
             vec![
-                w::MenuItem::new(label, move || save.act(move |m| m.do_chat_action(ChatAction::Save { id }))),
-                w::MenuItem::new(t("Mark unread"), move || crate::views::navigation::mark_unread(&unread, id)),
+                w::MenuItem::new(label, move || save.act(move |m| m.do_chat_action(ChatAction::Save { id }))).icon(w::Icon::Pin),
+                w::MenuItem::new(t("Mark unread"), move || crate::views::navigation::mark_unread(&unread, id)).icon(w::Icon::Eye),
             ]
         });
     }
@@ -1425,7 +1465,7 @@ pub fn composer(ui: &Ui, fs: &Fs) -> El {
     let _ = remedy_ui::reactive::Effect::new(move || {
         mode_field.clone().submit_on_enter(!multiline.get());
     });
-    let field = field.placeholder(t("Write a message   (:name for emoji)"));
+    let field = field.placeholder(t("Message"));
     let draft = Signal::new(String::new());
     // The model's draft (an edit, a completion, a slash command) shows in the box.
     let (f2, fld) = (fs.clone(), field.clone());
@@ -1516,47 +1556,26 @@ pub fn composer(ui: &Ui, fs: &Fs) -> El {
         None => w::button(ui, t("Emoji"), move || picker_open.update(|o| *o = !*o)).variant("quiet"),
     };
     w::tooltip(&emoji_b, t("Emoji and stickers"));
-    let f8 = fs.clone();
-    let attach = w::icon_button(ui, w::Icon::Paperclip, t("Attach"), move || {
-        open_file(&f8, t("Send a file"), Vec::new(), |f, p| f.act(move |m| m.send_path(&p)));
-    })
-    .variant("quiet");
+    // Everything else the box can do, behind one plus.
     let gifs_open = Signal::new(false);
-    let gifs = w::button(ui, t("GIFs"), move || gifs_open.update(|o| *o = !*o)).variant("quiet");
-    let send_b = w::button(ui, t("Send"), move || send()).variant("primary");
+    let plus = ui.el("composer_more").layout(|l| l.shrink = 0.0);
+    let (f8, u8, anchor) = (fs.clone(), ui.clone(), plus.clone());
+    let plus = plus.child(w::icon_button(ui, w::Icon::Plus, t("Attach"), move || {
+        let f = f8.clone();
+        let _ = w::menu(&u8, &anchor, vec![
+            w::MenuItem::new(t("Send a file"), move || open_file(&f, t("Send a file"), Vec::new(), |f, p| f.act(move |m| m.send_path(&p)))).icon(w::Icon::Paperclip),
+            w::MenuItem::new(t("GIFs"), move || gifs_open.set(true)).icon(w::Icon::Image),
+        ]);
+    }).variant("quiet"));
     let hint = multiline_send_hint(ui);
-    w::tooltip(&send_b, move || if multiline.get() { hint.clone() } else { t("Send your message (Enter)").to_owned() });
-    // One line: the box takes what the buttons leave; in a room under 520 px wide the box
-    // has its own line and the buttons go under it.
-    let narrow = Signal::new(false);
+    let send_tip = move || if multiline.get() { hint.clone() } else { t("Send your message (Enter)").to_owned() };
+    let send_b = super::icon_key(ui, w::Icon::Send, || t("Send").to_owned(), send_tip, move || send()).variant("primary");
     let boxed = field.el().grow(1.0).layout(|l| {
-        l.min_width = Length::Px(140.0);
+        l.min_width = Length::Px(0.0);
         l.max_height = Length::Px(180.0);
     });
-    let b2 = boxed.clone();
-    let boxed = boxed.bind(move || {
-        let full = narrow.get();
-        let _ = b2.clone().layout(move |l| l.basis = if full { Length::Percent(1.0) } else { Length::Auto });
-    });
-    let row = w::wrap(ui)
-        .fill_width()
-        .align(Align::End)
-        .on_resize(move |s| {
-            let n = s.width < 520.0;
-            if narrow.get_untracked().is_ok_and(|current| current != n) {
-                narrow.set(n);
-            }
-        })
-        .child(boxed)
-        .child(emoji_b.clone())
-        .child(attach)
-        .child(gifs.clone())
-        .child(send_b)
-        .child(crate::panels::options(ui, fs, crate::panels::Panel::Chat, move || narrow.get()));
-    let row_el = row.clone();
-    let row = row.bind(move || {
-        let _ = row_el.clone().gap(if narrow.get() { unit } else { unit * 2.0 });
-    });
+    let row = w::row(ui).fill_width().gap(unit).align(Align::End)
+        .child(plus.clone()).child(boxed).child(emoji_b.clone()).child(send_b);
     let u1 = ui.clone();
     let f9 = fs.clone();
     let banner_el = show(ui, move || banner.with(Option::is_some), move || {
@@ -1575,8 +1594,8 @@ pub fn composer(ui: &Ui, fs: &Fs) -> El {
     .el();
     let suggestions = suggestions(ui, fs, draft, field.clone());
     let picker = crate::views::picker::picker(ui, fs, &emoji_b, picker_open, field.clone());
-    let gif_picker = crate::views::gifs::picker(ui, fs, &gifs, gifs_open);
-    w::column(ui).fill_width().variant("composer").padding(Insets::all(unit * 2.0)).gap(unit).child(banner_el).child(row).child(suggestions).child(picker).child(gif_picker)
+    let gif_picker = crate::views::gifs::picker(ui, fs, &plus, gifs_open);
+    w::column(ui).fill_width().variant("composer").padding(Insets::all(unit * 1.5)).child(banner_el).child(row).child(suggestions).child(picker).child(gif_picker)
 }
 
 /// The draft with its half-typed `:name` completed by suggestion `pick`.

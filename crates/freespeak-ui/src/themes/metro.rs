@@ -35,7 +35,7 @@ use remedy_ui::{show, El, PaintCx, Ui, Window};
 use crate::fs::Fs;
 use crate::lang::t;
 use crate::stage::{self, Person, Room};
-use crate::themes::{common, ThemeInfo};
+use crate::themes::ThemeInfo;
 use crate::tf;
 use crate::views::ins;
 
@@ -122,7 +122,7 @@ pub fn rows_of<T: Clone>(items: &[T], n: usize) -> Vec<Vec<T>> {
 
 fn stage_el(ui: &Ui, fs: &Fs, win: &Window) -> El {
     let width = fs.width;
-    let wide = Memo::new(move || width.get() >= 720.0);
+    let wide = Memo::new(move || width.get() >= 960.0);
     let holder = w::column(ui).grow(1.0).fill_width().layout(|l| l.min_height = Length::Px(0.0));
     let (u, f, wn) = (ui.clone(), fs.clone(), win.clone());
     kit::rebuild(holder, wide, move |wide| vec![screen(&u, &f, &wn, *wide)])
@@ -140,7 +140,6 @@ fn screen(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
         .style(StylePatch::new().background(theme.colors.bg))
         .paint(backdrop);
     let head = header(ui, fs, wide);
-    let strip = w::column(ui).fill_width().padding(ins(0.0, unit * 2.0, 0.0, unit * 2.0)).child(stage::trust_strip(ui, fs));
     let share = stage::share_stage(ui, fs, win);
     let (u1, f1) = (ui.clone(), fs.clone());
     let chat = show(ui, move || full.get(), move || stage::chat(&u1, &f1).grow(1.0)).el().grow(1.0).fill_width().layout(|l| l.min_height = Length::Px(0.0));
@@ -176,7 +175,7 @@ fn screen(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
         .layout(|l| l.min_height = Length::Px(0.0));
         w::column(ui).grow(1.0).fill_width().layout(|l| l.min_height = Length::Px(0.0)).child(stack).child(chat)
     };
-    root.child(head).child(strip).child(share).child(body).child(bar(ui, fs, full, wide))
+    root.child(head).child(share).child(body).child(bar(ui, fs, full, wide))
 }
 
 /// The map's backdrop: a faint grid of survey dots, as on a printed network map.
@@ -220,35 +219,16 @@ fn header(ui: &Ui, fs: &Fs, wide: bool) -> El {
     .height(36.0)
     .layout(|l| l.shrink = 0.0)
     .semantics(Semantics::new(Role::Image).label(t("Network map").to_owned()));
-    let mut row = w::row(ui).fill_width().align(Align::Center).gap(unit * 3.0).padding(ins(unit * 3.0, unit * 4.0, unit * 2.0, unit * 4.0)).child(logo).child(title.layout(|l| l.shrink = 1.0));
+    let mut row = w::row(ui).fill_width().align(Align::Center).gap(unit * 3.0).padding(ins(unit * 3.0, unit * 4.0, unit * 2.0, unit * 4.0)).child(logo).child(title.layout(|l| { l.shrink = 0.0; l.max_width = Length::Percent(0.3); }));
+    // The lines name themselves on the map; the strip has the rest of the row.
+    let strip = stage::trust_strip(ui, fs).grow(1.0).layout(|l| l.min_width = Length::Px(0.0));
     if wide {
-        let can_add = Memo::new(move || now.with(|n| n.as_ref().is_some_and(|n| n.can_create_rooms)));
-        let mut legend = w::wrap(ui).gap(unit * 4.0).align(Align::Center).grow(1.0).padding(ins(0.0, 0.0, 0.0, unit * 4.0));
-        for l in [Line::Voice, Line::Text, Line::Idle, Line::Add] {
-            let item = legend_item(ui, l);
-            legend = legend.child(if l == Line::Add { crate::settings::hide_when(item, move || !can_add.get()) } else { item });
-        }
-        row = row.child(legend);
-    } else {
-        row = row.child(ui.el("gap").grow(1.0));
+        return row.child(strip);
     }
-    row.child(common::settings_button(ui, fs)).child(common::leave_button(ui, fs))
+    row = row.child(ui.el("gap").grow(1.0));
+    w::column(ui).fill_width().child(row).child(strip)
 }
 
-fn legend_item(ui: &Ui, l: Line) -> El {
-    let unit = ui.theme().spacing.unit;
-    let c = l.color();
-    let swatch = w::canvas(ui, move |cx| {
-        let y = cx.size.height / 2.0;
-        cx.list.fill_rounded(Rect::new(0.0, y - 2.5, cx.size.width, y + 2.5), CornerRadii::all(2.5), Brush::Solid(c));
-    })
-    .width(26.0)
-    .height(12.0)
-    .layout(|l| l.shrink = 0.0);
-    let bg = ui.theme().colors.bg;
-    let word = w::text(ui, l.name().to_uppercase()).variant("caption").style(StylePatch::new().foreground(ensure_contrast(c, bg, 4.5)));
-    w::row(ui).gap(unit * 2.0).align(Align::Center).child(swatch).child(word)
-}
 
 // ----- The map -----
 
@@ -717,8 +697,7 @@ fn board(ui: &Ui, fs: &Fs, full: Signal<bool>, max: usize) -> El {
     let now = stage::now(fs);
     let room = Memo::new(move || now.with(|n| n.as_ref().map(|n| n.text_room_name.to_uppercase()).unwrap_or_default()));
     let flaps = display_text(ui, move || room.get(), DisplayOptions::default().board(Board::SplitFlap).cells(12)).fill_width();
-    let toggle = w::button(ui, move || if full.get() { t("Show the map").to_owned() } else { t("All messages").to_owned() }, move || full.update(|v| *v = !*v)).variant("quiet");
-    w::tooltip(&toggle, t("The full chat: replies, edits, files and reactions"));
+    let toggle = crate::views::icon_key(ui, w::Icon::Note, move || if full.get() { t("Show the map") } else { t("All messages") }.to_owned(), || t("The full chat: replies, edits, files and reactions").to_owned(), move || full.update(|v| *v = !*v)).variant("quiet");
     let head = w::row(ui).fill_width().align(Align::Center).gap(unit * 2.0).child(caption(ui, t("Departures"), AMBER)).child(ui.el("gap").grow(1.0)).child(toggle);
     let cols = w::row(ui).fill_width().gap(unit * 3.0).child(caption(ui, t("Time"), AMBER_DIM).width(48.0)).child(caption(ui, t("Message"), AMBER_DIM));
     let lines = stage::lines(fs);

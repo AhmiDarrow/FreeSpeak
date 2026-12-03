@@ -12,6 +12,9 @@ use remedy_ui::{El, PaintCx, Ui};
 pub enum Glyph {
     Sliders,
     Help,
+    Paw,
+    /// The line through an icon for what is off.
+    Slash,
 }
 
 fn path(g: Glyph) -> Path {
@@ -26,6 +29,21 @@ fn path(g: Glyph) -> Path {
                 p.line_to(pt(21.0, row));
                 append(&mut p, &Path::circle(pt(knob, row), 2.6));
             }
+        }
+        Glyph::Slash => {
+            p.move_to(pt(4.0, 4.0));
+            p.line_to(pt(20.0, 20.0));
+        }
+        Glyph::Paw => {
+            for (x, y) in [(5.0, 11.0), (9.5, 6.0), (14.5, 6.0), (19.0, 11.0)] {
+                append(&mut p, &Path::circle(pt(x, y), 1.7));
+            }
+            p.move_to(pt(12.0, 11.5));
+            p.cubic_to(pt(15.0, 11.5), pt(17.5, 15.5), pt(16.8, 18.0));
+            p.cubic_to(pt(16.0, 20.6), pt(13.5, 19.2), pt(12.0, 19.2));
+            p.cubic_to(pt(10.5, 19.2), pt(8.0, 20.6), pt(7.2, 18.0));
+            p.cubic_to(pt(6.5, 15.5), pt(9.0, 11.5), pt(12.0, 11.5));
+            p.close();
         }
         Glyph::Help => {
             append(&mut p, &Path::circle(pt(12.0, 12.0), 9.5));
@@ -87,6 +105,21 @@ pub fn glyph(ui: &Ui, g: Glyph, size: f32) -> El {
         .semantics(Semantics::new(Role::Image).hidden(true))
 }
 
+/// `el` with a line through its middle while `off()`: an icon that is off says so by its
+/// shape, not by colour alone.
+pub fn struck(el: El, size: f32, off: impl Fn() -> bool + 'static) -> El {
+    let ui = el.ui().clone();
+    let line = ui.el("struck").row().align(remedy_ui::layout::Align::Center).justify(remedy_ui::layout::Justify::Center)
+        .pass_through()
+        .layout(|l| {
+            l.position = remedy_ui::layout::Position::Absolute;
+            l.inset = remedy_ui::core::Insets::all(0.0);
+        })
+        .child(glyph(&ui, Glyph::Slash, size));
+    el.layout(|l| if l.position != remedy_ui::layout::Position::Absolute { l.position = remedy_ui::layout::Position::Relative })
+        .child(crate::settings::hide_when(line, move || !off()))
+}
+
 /// The Home mark, `size` square: FreeSpeak's pixel-art house with the app icon's bubble inside
 /// (`branding/icon/freespeak-home-<size>.png`). Decorative (its parent names it).
 pub fn home_mark(ui: &Ui, size: f32) -> El {
@@ -95,7 +128,8 @@ pub fn home_mark(ui: &Ui, size: f32) -> El {
         .height(size)
         .layout(|l| l.shrink = 0.0)
         .paint(|cx| {
-            let pics = crate::icon::home_pictures();
+            let grey = cx.theme.colors.custom.contains_key(crate::style::GLASS);
+            let pics = if grey { crate::icon::home_pictures_grey() } else { crate::icon::home_pictures() };
             let sizes: Vec<u32> = pics.iter().map(|p| p.width).collect();
             let Some((i, times)) = home_fit(cx.size.width.min(cx.size.height) * cx.scale, &sizes) else { return };
             let Some(pic) = pics.get(i) else { return };

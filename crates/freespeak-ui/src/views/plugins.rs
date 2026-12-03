@@ -187,23 +187,37 @@ fn add(ui: &Ui, fs: &Fs) -> El {
     let pending = live(ui, fs, |m| (m.plugins.pending.as_ref().map(|p| p.0.clone()), m.plugins.list.clone()), |u, f| {
         let unit = u.theme().spacing.unit;
         let Some((_, m)) = f.with(|m| m.plugins.pending.clone()) else { return Vec::new() };
-        let old = f.with(|x| x.plugins.list.iter().find(|p| p.manifest.id == m.id).map(|p| p.manifest.version.clone()));
+        let old = f.with(|x| x.plugins.list.iter().find(|p| p.manifest.id == m.id).map(|p| p.manifest.clone()));
         let mut col = w::column(u).fill_width().gap(unit * 2.0).child(w::heading(u, 3, m.name.clone()));
-        if let Some(old) = old {
-            col = col.child(w::text(u, tf!("This updates it from version {} to {}.", old, m.version)));
+        if let Some(old) = &old {
+            col = col.child(w::text(u, tf!("This updates it from version {} to {}.", old.version, m.version)));
         } else {
             col = col.child(w::text(u, tf!("Version {}", m.version)).variant("small"));
         }
         if !m.about.is_empty() {
             col = col.child(w::text(u, m.about.clone()));
         }
-        let asks = crate::plugins::asks(&m);
-        if asks.is_empty() {
-            col = col.child(w::text(u, t("It asks for nothing beyond its own commands and panel.")));
+        if let Some(old) = &old {
+            // What `installed::approved_for` adds: only what the earlier version did not ask for.
+            let new = crate::plugins::granted(&m.more_than(&old.grant_all()));
+            if new.is_empty() {
+                col = col.child(w::text(u, t("It asks for nothing new.")));
+            } else {
+                col = col.child(w::text(u, t("It also asks to:")).variant("strong"));
+                for a in new {
+                    col = col.child(w::text(u, format!("• {a}")));
+                }
+            }
+            col = col.child(help(u, t("Its settings and saved data carry over, and what you switched off stays off.")));
         } else {
-            col = col.child(w::text(u, t("It asks to:")).variant("strong"));
-            for a in asks {
-                col = col.child(w::text(u, format!("• {a}")));
+            let asks = crate::plugins::asks(&m);
+            if asks.is_empty() {
+                col = col.child(w::text(u, t("It asks for nothing beyond its own commands and panel.")));
+            } else {
+                col = col.child(w::text(u, t("It asks to:")).variant("strong"));
+                for a in asks {
+                    col = col.child(w::text(u, format!("• {a}")));
+                }
             }
         }
         if m.host.is_some() {

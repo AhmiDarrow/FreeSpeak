@@ -39,7 +39,6 @@ use crate::fs::Fs;
 use crate::lang::t;
 use crate::stage::{self, Now, Person, Place, Room};
 use crate::tf;
-use crate::themes::common;
 use crate::themes::studio::kit;
 use crate::themes::ThemeInfo;
 use crate::views::chat::Line;
@@ -110,15 +109,22 @@ fn stage(ui: &Ui, fs: &Fs, win: &Window) -> El {
     // laptop) its dial and console leave the open invite below the window, so it takes the
     // phone's set, whose body scrolls.
     let wide = Memo::new(move || width.get() >= 720.0 && height.get() >= 640.0);
+    // The phone's set keeps its dial and console in place only where they leave the tape room
+    // to be read; in a shorter window the whole set is one page that scrolls.
+    let set = Memo::new(move || (wide.get(), height.get() < PINNED));
     let holder = ui.el("radio_holder").column().grow(1.0).fill_width().layout(|l| l.min_height = Length::Px(0.0));
     let (u, f, wn) = (ui.clone(), fs.clone(), win.clone());
     
-    kit::rebuild(holder, wide, move |h, wide| {
-        let _ = h.clone().child(radio(&u, &f, &wn, *wide));
+    kit::rebuild(holder, set, move |h, (wide, short)| {
+        let _ = h.clone().child(radio(&u, &f, &wn, *wide, *short && !*wide));
     })
 }
 
-fn radio(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
+/// The least window height where the phone's set keeps its dial and console in place: they
+/// and the Home switch take about 640 of it.
+const PINNED: f32 = 780.0;
+
+fn radio(ui: &Ui, fs: &Fs, win: &Window, wide: bool, short: bool) -> El {
     let unit = ui.theme().spacing.unit;
     let people = stage::people(fs);
     let now = stage::now(fs);
@@ -144,16 +150,23 @@ fn radio(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
             .child(presets(ui, fs, true)).child(content);
         crate::views::Sidebar::Navigation.layout(fs, row)
     } else {
+        w::column(ui)
+            .fill_width()
+            .gap(gap)
+            .child(presets(ui, fs, false))
+            .child(stage::share_stage(ui, fs, win))
+            .child(meters(ui, fs, people, now, false))
+            .child(tape(ui, fs).height(360.0))
+    };
+    let console = console(ui, fs, now, wide);
+    let page = |el: El| w::scroll(ui).fill_width().grow(1.0).layout(|l| l.min_height = Length::Px(0.0)).child(el);
+    let parts = if short {
+        vec![page(w::column(ui).fill_width().gap(gap).child(top).child(body).child(console))]
+    } else if wide {
+        vec![top, body, console]
+    } else {
         // On a phone what does not fit scrolls, so the tape never runs on under the console.
-        w::scroll(ui).fill_width().grow(1.0).layout(|l| l.min_height = Length::Px(0.0)).child(
-            w::column(ui)
-                .fill_width()
-                .gap(gap)
-                .child(presets(ui, fs, false))
-                .child(stage::share_stage(ui, fs, win))
-                .child(meters(ui, fs, people, now, false))
-                .child(tape(ui, fs).height(360.0)),
-        )
+        vec![top, page(body), console]
     };
     let room = fs.room_height;
     w::column(ui)
@@ -175,9 +188,7 @@ fn radio(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
             }
         })
         .semantics(Semantics::new(Role::Group).label(t("Radio").to_owned()))
-        .child(top)
-        .child(body)
-        .child(console(ui, fs, now, wide))
+        .children(parts)
 }
 
 /// The radio's body: a moulded case with a soft top light, fine speckle and a speaker
@@ -948,26 +959,18 @@ fn console(ui: &Ui, fs: &Fs, now: Memo<Option<Now>>, wide: bool) -> El {
     });
     let deafen = big_toggle(ui, t("Deafen"), deaf, BigButtonOptions::default().look(ButtonLook::Switch).size(26.0).variant("danger"));
     w::tooltip(&deafen, t("Stop hearing everyone. Your microphone is not changed."));
-    let toggles = w::column(ui).gap(unit * 2.0).child(mic).child(deafen);
+    // The switches' names are icons beside them.
+    let named = |el: El, icon| {
+        for part in el.child_elements() {
+            if part.info().is_some_and(|i| i.widget == "big_button_label") {
+                let _ = part.hidden(true);
+            }
+        }
+        w::row(ui).gap(unit * 2.0).align(Align::Center).child(el).child(w::icon(ui, icon, 18.0))
+    };
+    let toggles = w::column(ui).gap(unit * 2.0).child(named(mic, w::Icon::Mic)).child(named(deafen, w::Icon::Headphones));
 
-    // How the microphone turns on: three band keys.
-    let mut modes = w::row(ui).gap(unit).semantics(Semantics::new(Role::Group).label(t("Talk by").to_owned()));
-    for m in kit::MODES {
-        let th = th.clone();
-        let bg_on = th.colors.card.mix_oklab(th.colors.accent, 0.45);
-        let bg_off = th.colors.card;
-        let fg_on = ensure_contrast(th.colors.text, bg_on, 4.5);
-        let fg_off = ensure_contrast(th.colors.text, bg_off, 4.5);
-        let key = ui.el("radio_mode").row().height(32.0).padding(Insets::symmetric(0.0, unit * 2.5)).align(Align::Center).child(w::text(ui, kit::mode_short(m)).style(StylePatch::new().weight(700.0).text_size(th.type_scale.small + 1.0)));
-        let me = key.clone();
-        let key = key.bind(move || {
-            let on = now.with(|n| n.as_ref().is_some_and(|n| n.mode == m));
-            let _ = me.clone().style(StylePatch::new().background(if on { bg_on } else { bg_off }).foreground(if on { fg_on } else { fg_off }).radius(8.0).border(if on { th.colors.accent } else { th.derive().line }).border_width(1.0));
-        });
-        let f = fs.clone();
-        let key = kit::press(key, move || kit::mode_name(m), move || Some(now.with(|n| n.as_ref().is_some_and(|n| n.mode == m))), move || stage::set_mode(&f, m));
-        modes = modes.child(key);
-    }
+    let modes = crate::views::voice::talk_mode(ui, fs);
 
     // The big round push-to-talk, in that mode; otherwise an on-air lamp in its place.
     let held = Signal::new(false);
@@ -984,7 +987,7 @@ fn console(ui: &Ui, fs: &Fs, now: Memo<Option<Now>>, wide: bool) -> El {
     .el();
 
     // The scrambler lamp: lit while the session is end-to-end encrypted (always, in a
-    // session), with a padlock in it and SCRAMBLED under it.
+    // session), with a padlock in it.
     let lamp = ui
         .el("radio_lock_lamp")
         .width(44.0)
@@ -1008,13 +1011,6 @@ fn console(ui: &Ui, fs: &Fs, now: Memo<Option<Now>>, wide: bool) -> El {
             sh.line_to(Point::new(c.x + 3.5, c.y - 1.0));
             cx.list.push(Item::StrokePath { path: sh, stroke: Stroke::new(1.6), brush: Brush::Solid(k.glass.with_alpha(0.85)) });
         });
-    let scrambled_fg = ensure_contrast(th.colors.danger, th.colors.panel, 4.5);
-    let lamp = w::column(ui)
-        .gap(2.0)
-        .align(Align::Center)
-        .layout(|l| l.shrink = 0.0)
-        .child(lamp)
-        .child(w::text(ui, t("SCRAMBLED")).nowrap().style(StylePatch::new().foreground(scrambled_fg).weight(700.0).text_size(th.type_scale.small).mono(true)));
     w::tooltip(&lamp, t("End-to-end encrypted"));
 
     // The display: the safety number on a lit LCD, with FreeSpeak's mark. Pressing it opens
@@ -1026,7 +1022,6 @@ fn console(ui: &Ui, fs: &Fs, now: Memo<Option<Now>>, wide: bool) -> El {
     let words = w::column(ui)
         .grow(1.0)
         .layout(|l| l.min_width = Length::Px(0.0))
-        .child(w::text(ui, t("Safety number")).nowrap().truncate().style(StylePatch::new().foreground(lcd_fg).mono(true).text_size(if wide { th.type_scale.body + 2.0 } else { th.type_scale.small })))
         .child(w::text(ui, number.clone()).nowrap().truncate().style(StylePatch::new().foreground(lcd_fg).mono(true).weight(700.0).text_size(if wide { th.type_scale.title } else { th.type_scale.body })));
     let mark = match crate::icon::picture(48) {
         Some(img) => w::pixel_image(ui, img, String::new()).width(44.0).height(44.0).layout(|l| l.shrink = 0.0).semantics(Semantics::new(Role::Image).hidden(true)),
@@ -1050,13 +1045,7 @@ fn console(ui: &Ui, fs: &Fs, now: Memo<Option<Now>>, wide: bool) -> El {
     let display = kit::press(display, move || tf!("End-to-end encrypted. Safety number {}", number.clone()), move || Some(show_safety.get()), move || show_safety.update(|o| *o = !*o));
     w::tooltip(&display, t("Press to see the full number and the host's fingerprint. Compare them with the others outside FreeSpeak."));
     // Theme, Invite and the full safety number when the display is pressed.
-    let buttons = w::row(ui).gap(unit).align(Align::Center).layout(|l| l.shrink = 0.0).child(common::settings_button(ui, fs)).child(common::leave_button(ui, fs));
-    let strip = stage::trust_strip_bare(ui, fs, show_safety).grow(1.0);
-    let tools = if wide {
-        w::row(ui).fill_width().gap(unit).align(Align::Center).child(buttons).child(strip)
-    } else {
-        w::column(ui).fill_width().gap(unit).child(buttons).child(strip)
-    };
+    let tools = stage::trust_strip_bare(ui, fs, show_safety);
     let inner = if wide {
         w::row(ui)
             .fill_width()

@@ -41,7 +41,11 @@ fn shared_navigation_works_on_every_theme_at_phone_width() {
         run.settle(2);
         assert_eq!(run.fs.overlay.get_untracked().ok(), Some(Overlay::None), "{theme}");
 
-        assert!(run.press("Catch up (Ctrl+Shift+K)"), "{theme}");
+        // Clean's rail is folded on a phone.
+        if run.app.find(Role::Button, "App menu").is_none() {
+            assert!(run.press("Expand navigation rail"), "{theme}");
+        }
+        assert!(run.menu(&["App menu", "Catch up"]), "{theme}");
         assert!(run.has("1 mention"), "{theme}");
         assert!(!run.has("99 unread"), "unknown node in {theme}");
         assert!(run.press("Jump to first unread in Indigo work"), "{theme}");
@@ -131,7 +135,7 @@ fn destination_selection_catch_up_and_favorites_are_direct() {
         s.unread.insert(one, 3);
         s.attention.entry(one).or_default().mentions = 1;
     });
-    assert!(run.press("Catch up (Ctrl+Shift+K)"));
+    assert!(run.menu(&["App menu", "Catch up"]));
     assert!(run.app.press(Role::Button, "Mark Indigo One as read"));
     assert!(!run.session(|s| s.unread.contains_key(&one) || s.attention.contains_key(&one)));
     assert_eq!(run.session(|s| s.current_text_room), two);

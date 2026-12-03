@@ -25,7 +25,6 @@ use remedy_ui::{show, El, PaintCx, Ui, Window};
 use crate::fs::Fs;
 use crate::lang::t;
 use crate::stage::{self, Person, Room};
-use crate::themes::common;
 use crate::themes::terrarium::kit::{self, art, hash, mix, noise, pen, tex, Said};
 use crate::themes::MOVING_FPS;
 use crate::themes::ThemeInfo;
@@ -201,7 +200,6 @@ fn stage(ui: &Ui, fs: &Fs, win: &Window) -> El {
         .fill_width()
         .layout(|l| l.min_height = Length::Px(0.0))
         .style(StylePatch::new().background(ink::bg()))
-        .child(stage::trust_strip(ui, fs))
         .child(header(ui, fs))
         .child(stage::share_stage(ui, fs, win))
         .child(scene)
@@ -228,14 +226,15 @@ fn fade_old_end(cx: &mut PaintCx<'_>) {
     );
 }
 
-/// The space's name, "Timeline river", the spaces menu and the time "now".
+/// The space's name, the open room, FreeSpeak's strip and the spaces menu.
 fn header(ui: &Ui, fs: &Fs) -> El {
     let unit = ui.theme().spacing.unit;
     let now = stage::now(fs);
-    let title = w::heading(ui, 2, move || now.with(|n| n.as_ref().map(|n| n.title.clone()).unwrap_or_default()));
-    let room = w::text(ui, move || now.with(|n| n.as_ref().map(|n| tf!("# {}", n.text_room_name)).unwrap_or_default())).variant("strong");
+    let whole = |l: &mut remedy_ui::layout::LayoutStyle| l.shrink = 0.0;
+    let title = w::heading(ui, 2, move || now.with(|n| n.as_ref().map(|n| n.title.clone()).unwrap_or_default())).nowrap().truncate().layout(|l| { l.shrink = 0.0; l.max_width = Length::Percent(0.3); });
+    let room = w::text(ui, move || now.with(|n| n.as_ref().map(|n| tf!("# {}", n.text_room_name)).unwrap_or_default())).variant("strong").nowrap().layout(whole);
     let open = Signal::new(false);
-    let spaces = kit::switch(w::text(ui, t("Hubs")).variant("small").padding(Insets::symmetric(unit, unit * 3.0)).style(StylePatch::new().radius(12.0).border(ink::branch()).border_width(1.0)), || t("Hubs and friends").to_owned(), move || open.get(), move || open.update(|o| *o = !*o));
+    let spaces = kit::switch(w::text(ui, t("Hubs")).variant("small").nowrap().layout(whole).padding(Insets::symmetric(unit, unit * 3.0)).style(StylePatch::new().radius(12.0).border(ink::branch()).border_width(1.0)), || t("Hubs and friends").to_owned(), move || open.get(), move || open.update(|o| *o = !*o));
     let (u, f) = (ui.clone(), fs.clone());
     let list = show(ui, move || open.get(), move || w::scroll(&u).layout(|l| l.max_height = Length::Px(220.0)).child(kit::places_list(&u, &f))).el();
     let row = w::row(ui)
@@ -244,9 +243,8 @@ fn header(ui: &Ui, fs: &Fs) -> El {
         .align(Align::Center)
         .padding(Insets::symmetric(unit, unit * 4.0))
         .child(title)
-        .child(w::text(ui, t("Timeline river")).variant("caption"))
         .child(room)
-        .child(ui.el("river_gap").grow(1.0))
+        .child(stage::trust_strip(ui, fs).grow(1.0).layout(|l| l.min_width = Length::Px(0.0)))
         .child(spaces);
     w::column(ui).fill_width().child(row).child(list.padding(Insets::symmetric(0.0, unit * 4.0)))
 }
@@ -607,7 +605,9 @@ fn pier(ui: &Ui, fs: &Fs) -> El {
         (room, leaves)
     });
     let (u, f) = (ui.clone(), fs.clone());
-    let deck = kit::rebuild(w::column(ui).fill_width(), key, move |(room, leaves)| {
+    // The deck and what is on it give way on a short river, so the people scroll on the pier
+    // instead of running below the window.
+    let deck = kit::rebuild(w::column(ui).fill_width().layout(|l| l.min_height = Length::Px(0.0)), key, move |(room, leaves)| {
         let sign = match room {
             Some((_, name)) => tf!("{} (voice)", name),
             None => t("Not in a voice node").to_owned(),
@@ -629,7 +629,7 @@ fn pier(ui: &Ui, fs: &Fs) -> El {
             let more = more.semantics(move || remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Group).label(tf!("{} more: {}", n, names.get())));
             grid = grid.child(more);
         }
-        let mut col = w::column(&u).fill_width().align(Align::Center).gap(unit * 2.0).child(sign);
+        let mut col = w::column(&u).fill_width().align(Align::Center).gap(unit * 2.0).layout(|l| l.min_height = Length::Px(0.0)).child(sign);
         if room.is_none() {
             col = col.child(w::text(&u, t("Follow a branch to a voice node to step onto the pier.")).variant("small"));
         }
@@ -848,21 +848,6 @@ fn draw_branch(cx: &mut PaintCx<'_>, r: Rect, seed: u64, far: bool, here: bool, 
 fn dock(ui: &Ui, fs: &Fs) -> El {
     let unit = ui.theme().spacing.unit;
     let mic = kit::mic(fs);
-    let f1 = fs.clone();
-    let mic_label = move || if mic.get().muted { t("Mic off").to_owned() } else { t("Mic on").to_owned() };
-    let mic_btn = kit::switch(w::text(ui, mic_label).variant("small").nowrap().padding(Insets::symmetric(unit, unit * 3.0)).style(StylePatch::new().radius(14.0)), mic_label, move || !mic.get().muted, move || stage::toggle_mic(&f1));
-    let mic_btn = mic_btn.variant(move || if mic.get().muted { "alarm" } else { "" });
-    w::tooltip(&mic_btn, crate::stage::mic_tip(fs));
-    let f2 = fs.clone();
-    let deaf = kit::switch(w::text(ui, t("Deafen")).variant("small").nowrap().padding(Insets::symmetric(unit, unit * 3.0)).style(StylePatch::new().radius(14.0)), || t("Deafen").to_owned(), move || mic.get().deafened, move || stage::toggle_deafen(&f2));
-    w::tooltip(&deaf, t("Stop hearing everyone. Your microphone is not changed."));
-    let mut modes = w::row(ui).gap(unit).align(Align::Center);
-    for (mode, name) in [(VoiceMode::Ptt, "PTT"), (VoiceMode::Vad, "VAD"), (VoiceMode::Open, t("Open mic"))] {
-        let f = fs.clone();
-        let pill = w::text(ui, name).variant("small").nowrap().padding(Insets::symmetric(unit, unit * 3.0)).style(StylePatch::new().radius(14.0));
-        modes = modes.child(kit::radio(pill, name.to_owned(), move || mic.get().mode == mode, move || stage::set_mode(&f, mode)));
-    }
-    let modes = modes.semantics(remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Group).label(t("Talk by")));
     let held = Signal::new(false);
     let (u, f3) = (ui.clone(), fs.clone());
     let hold = show(ui, move || mic.get().mode == VoiceMode::Ptt, move || {
@@ -873,13 +858,11 @@ fn dock(ui: &Ui, fs: &Fs) -> El {
         .gap(unit * 2.0)
         .align(Align::Center)
         .grow(1.0)
-        .child(mic_btn)
-        .child(deaf)
-        .child(modes)
+        .child(crate::views::voice::mic_button(ui, fs))
+        .child(crate::views::voice::deafen_button(ui, fs))
+        .child(crate::views::voice::talk_mode(ui, fs))
         .child(hold)
-        .child(stage::share_controls(ui, fs))
-        .child(common::settings_button(ui, fs))
-        .child(common::leave_button(ui, fs));
+        .child(stage::share_controls(ui, fs));
     let composer = ui
         .el("river_composer")
         .column()

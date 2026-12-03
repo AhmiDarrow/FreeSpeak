@@ -164,11 +164,12 @@ impl Model {
         self.dirty |= dirty::SETTINGS | dirty::PLUGINS;
     }
 
-    /// Add the waiting plugin with everything it asks for (the person said yes to the list).
+    /// Add the waiting plugin with what it asks for (the person said yes to the list). An
+    /// update keeps what they switched off, its settings and its store.
     pub fn plugin_approve(&mut self) {
         let Some((source, m)) = self.plugins.pending.take() else { return };
         let dir = installed::dir(&self.data_dir);
-        match installed::add(&dir, &source, &m.grant_all()) {
+        match installed::add(&dir, &source, &installed::approved_for(&dir, &m)) {
             Ok(p) => self.status = Some(tf!("Added {}.", p.manifest.name)),
             Err(e) => self.error = Some(crate::lang::error(&e)),
         }

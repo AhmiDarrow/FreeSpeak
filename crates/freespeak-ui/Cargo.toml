@@ -45,6 +45,14 @@ name = "theme_arcade"
 required-features = ["test-host"]
 
 [[test]]
+name = "menus"
+required-features = ["test-host"]
+
+[[test]]
+name = "theme_clean"
+required-features = ["test-host"]
+
+[[test]]
 name = "theme_radio"
 required-features = ["test-host"]
 

@@ -297,10 +297,10 @@ pub fn ring_area(ui: &Ui, fs: &Fs) -> El {
         let narrow = f1.width.get() < 800.0;
         let crowded = short_room(height) || (narrow && height > 0.0 && height < 560.0)
             || (panels.get() > 0.0 && height - panels.get() - 110.0 < 300.0);
-        !crowded && f1.with(|m| !m.settings.ring_hidden && m.in_voice() && !with_session(m, |s| s.share.wants_side()))
+        !crowded && f1.with(|m| !m.settings.ring_hidden && m.in_voice() && !with_session(m, |s| s.share.has_stage()))
     });
     let (u, f) = (ui.clone(), fs.clone());
-    show(ui, move || shown.get(), move || ring(&u, &f, false)).el()
+    show(ui, move || shown.get(), move || ring(&u, &f)).el()
 }
 
 fn short_room(height: f32) -> bool {
@@ -321,8 +321,8 @@ pub fn ring_height(skin_height: f32, room: f32) -> f32 {
     skin_height.min(room * part).max(150.0)
 }
 
-/// The ring, `compact` beside a share.
-pub fn ring(ui: &Ui, fs: &Fs, compact: bool) -> El {
+/// The ring.
+fn ring(ui: &Ui, fs: &Fs) -> El {
     let unit = ui.theme().spacing.unit;
     let (voice, members, rooms, settings) = (fs.revs.voice, fs.revs.members, fs.revs.rooms, fs.revs.settings);
     let f1 = fs.clone();
@@ -348,7 +348,7 @@ pub fn ring(ui: &Ui, fs: &Fs, compact: bool) -> El {
         let Some(v) = view.get() else { return };
         let (wd, ht) = (cx.size.width, cx.size.height);
         let centre = Point::new(wd / 2.0, ht / 2.0 + 6.0);
-        let radius = ring_radius(wd, ht, compact, sizes.get().1);
+        let radius = ring_radius(ht, sizes.get().1);
         let line = v.accent.unwrap_or_else(|| cx.theme.derive().line);
         cx.list.border(
             Rect::new(centre.x - radius, centre.y - radius, centre.x + radius, centre.y + radius),
@@ -403,20 +403,20 @@ pub fn ring(ui: &Ui, fs: &Fs, compact: bool) -> El {
         let (leaves, sz, (_, seat, rounding)) = layout.get();
         remedy_ui::reactive::untrack(|| {
             holder.clear();
-            for el in seat_els(&u, &f, view, &leaves, sz, compact, seat, rounding) {
+            for el in seat_els(&u, &f, view, &leaves, sz, seat, rounding) {
                 let _ = holder.clone().child(el);
             }
         });
     });
     let f2 = fs.clone();
-    let hide = w::button(ui, if compact { t("Hide") } else { t("Hide ring") }, move || f2.act(|m| m.change_settings(|s| s.ring_hidden = true)))
+    let hide = super::icon_key(ui, w::Icon::EyeOff, || t("Hide ring").to_owned(), || t("You stay in the node. Show it again from the bar above.").to_owned(),
+        move || f2.act(|m| m.change_settings(|s| s.ring_hidden = true)))
         .variant("quiet");
-    w::tooltip(&hide, t("You stay in the node. Show it again from the bar above."));
     let head = w::row(ui)
         .fill_width()
         .align(Align::Center)
-        .padding(Insets::symmetric(unit * 3.0, if compact { unit * 3.0 } else { unit * 4.0 }))
-        .child(w::text(ui, t("THE RING")).variant("caption").grow(1.0))
+        .padding(Insets::symmetric(unit * 3.0, unit * 4.0))
+        .justify(remedy_ui::layout::Justify::End)
         .child(hide);
     let mut area = ui
         .el("ring")
@@ -431,9 +431,6 @@ pub fn ring(ui: &Ui, fs: &Fs, compact: bool) -> El {
             .child(face).child(seats));
     let (room, panels, width) = (fs.room_height, fs.strip_panels, fs.width);
     let height = Memo::new(move || {
-        if compact {
-            return 196.0;
-        }
         let available = room.get() - panels.get();
         let height = ring_height(sizes.get().0, available);
         // Wrapped controls and the composer need space for at least one message above them.
@@ -444,41 +441,29 @@ pub fn ring(ui: &Ui, fs: &Fs, compact: bool) -> El {
         let h = height.get();
         let _ = a2.clone().height(h);
     });
-    if !compact {
-        // The hint needs a tall ring; on a short one it would run under a seat.
-        let any_other = Memo::new(move || height.get() >= 270.0 && view.with(|v| v.as_ref().is_some_and(|v| v.seats.iter().any(|s| !s.you))));
-        let u = ui.clone();
-        let hint = show(ui, move || any_other.get(), move || {
-            w::text(&u, t("Drag a seat up or down to set how loud that person is for you.")).variant("small").padding(Insets::symmetric(unit, unit * 5.0))
-        })
-        .el();
-        area = area.child(hint);
-    }
     area
 }
 
 /// The width of a seat's name beside it.
 const NAME_WIDTH: f32 = 160.0;
 
-fn ring_radius(wd: f32, ht: f32, compact: bool, seat: f32) -> f32 {
-    let base = if compact { seat.min(44.0) } else { seat };
-    let fits = (ht / 2.0).min(if compact { wd / 2.0 } else { f32::INFINITY });
-    let radius = (fits - base / 2.0 - 12.0).clamp(40.0, 150.0);
+fn ring_radius(ht: f32, seat: f32) -> f32 {
+    let radius = (ht / 2.0 - seat / 2.0 - 12.0).clamp(40.0, 150.0);
     // On a short ring the seats shrink with it, so the middle stays clear.
-    let base = base.min(radius * 0.62);
-    (fits - base / 2.0 - 12.0).clamp(40.0, 150.0)
+    let base = seat.min(radius * 0.62);
+    (ht / 2.0 - base / 2.0 - 12.0).clamp(40.0, 150.0)
 }
 
 /// The seats as elements on the ring: each an avatar a person can be set louder or quieter
 /// with (drag, arrow keys, or assistive technology's slider actions).
 #[allow(clippy::too_many_arguments)]
-fn seat_els(ui: &Ui, fs: &Fs, view: Memo<Option<RingView>>, leaves: &[u32], size: Size, compact: bool, seat: f32, rounding: f32) -> Vec<El> {
+fn seat_els(ui: &Ui, fs: &Fs, view: Memo<Option<RingView>>, leaves: &[u32], size: Size, seat: f32, rounding: f32) -> Vec<El> {
     if size.width <= 0.0 {
         return Vec::new();
     }
     let centre = Point::new(size.width / 2.0, size.height / 2.0 + 6.0);
-    let radius = ring_radius(size.width, size.height, compact, seat);
-    let base = if compact { seat.min(44.0) } else { seat }.min(radius * 0.62);
+    let radius = ring_radius(size.height, seat);
+    let base = seat.min(radius * 0.62);
     let (shown, rest) = seats_shown(leaves.len());
     let drawn = shown + usize::from(rest > 0);
     let side = seat_side(drawn, radius, base);
@@ -496,7 +481,7 @@ fn seat_els(ui: &Ui, fs: &Fs, view: Memo<Option<RingView>>, leaves: &[u32], size
             } else {
                 place.at.x + side / 2.0 + 10.0 + NAME_WIDTH <= size.width
             };
-            out.push(seat_el(ui, fs, one, &first, *place, side, rounding, compact || !fits));
+            out.push(seat_el(ui, fs, one, &first, *place, side, rounding, !fits));
         }
     }
     if rest > 0 {
@@ -640,87 +625,69 @@ fn seat_el(ui: &Ui, fs: &Fs, one: Memo<Option<Seat>>, first: &Seat, place: Place
 }
 
 
-/// Local call status displayed by the standard and themed session strips.
+/// The call's figures in one line for the hub menu: its route, the delay and the loss.
+pub fn health_line(m: &Model) -> Option<String> {
+    let (stats, host) = with_session(m, |s| {
+        s.rooms.voice_room_of(s.own_leaf)?;
+        Some((s.live.voice_stats()?, s.is_host))
+    })?;
+    let route = if host { t("Voice on this hub") } else if stats.udp_active { t("Voice via UDP") } else { t("Voice via TCP") };
+    let mut line = route.to_owned();
+    if stats.playout_delay_ms > 0 {
+        line = format!("{line} · {}", tf!("delay {} ms", (stats.playout_delay_ms + 5) / 10 * 10));
+    }
+    if stats.packets_recv > 0 {
+        let lost = stats.concealed as f64 * 100.0 / (stats.packets_recv as f64 + stats.concealed as f64);
+        line = format!("{line} · {}", tf!("voice loss {}%", format!("{lost:.1}")));
+    }
+    Some(line)
+}
+
+/// What is wrong with the call, over the stage: a long delay, lost voice, no audio device.
+/// Nothing while it is well.
 pub fn health(ui: &Ui, fs: &Fs) -> El {
-    let (voice, rooms, settings) = (fs.revs.voice, fs.revs.rooms, fs.revs.settings);
-    let fs = fs.clone();
+    let (voice, rooms, f) = (fs.revs.voice, fs.revs.rooms, fs.clone());
+    // Whole steps, so clock jitter and packet counters do not lay the strip out again.
     let state = Memo::new(move || {
         voice.get();
         rooms.get();
-        settings.get();
-        fs.with(|m| {
-            with_session(m, |s| {
-                s.rooms.voice_room_of(s.own_leaf)?;
-                Some((s.live.voice_stats()?, s.is_host, m.settings.voice_mode == VoiceMode::Ptt && !s.muted))
-            })
-        })
-    });
-    let u = ui.clone();
-    show(ui, move || state.with(Option::is_some), move || {
-        let route = Memo::new(move || state.with(|call| match call {
-            Some((_, true, _)) => t("Voice on this hub"),
-            Some((stats, _, _)) if stats.udp_active => t("Voice via UDP"),
-            Some(_) => t("Voice via TCP"),
-            None => "",
-        }));
-        let route = w::text(&u, move || route.get().to_owned()).variant("small");
-        let u_ptt = u.clone();
-        let ptt = show(&u, move || state.with(|call| call.is_some_and(|(_, _, ptt)| ptt)), move || {
-            w::text(&u_ptt, move || {
-                if state.with(|call| call.is_some_and(|(stats, _, _)| stats.ptt_down)) {
-                    t("Talk key held").to_owned()
-                } else {
-                    t("Talk key ready").to_owned()
-                }
-            }).variant("small")
-        }).el();
-
-        // Stable 10 ms steps avoid relaying clock jitter to the layout.
-        let shown_ms = Cell::new(None);
-        let delay_ms = Memo::new(move || {
-            let ms = state.with(|call| call.map_or(0, |(stats, _, _)| stats.playout_delay_ms));
-            let shown = match shown_ms.get() {
-                _ if ms == 0 => None,
-                Some(last) if ms.abs_diff(last) < 10 => Some(last),
-                _ => Some((ms + 5) / 10 * 10),
-            };
-            shown_ms.set(shown);
-            shown
-        });
-        let u_delay = u.clone();
-        let delay = show(&u, move || delay_ms.with(Option::is_some), move || {
-            let el = w::text(&u_delay, move || delay_ms.with(|ms| ms.map_or_else(String::new, |ms| tf!("delay {} ms", ms))))
-                .variant(move || if delay_ms.with(|ms| ms.is_some_and(|ms| ms >= 150)) { "warn" } else { "small" });
-            w::tooltip(&el, t("How far behind the people talking you hear them: the network plus the buffer that smooths it. Your and their sound cards add a little more. Settings → Voice → Voice delay."));
-            el
-        }).el();
-
-        // Packet counters change many times per second. Update the label only when its
-        // displayed tenth of a percent changes.
-        let loss_tenths = Memo::new(move || state.with(|call| {
-            let (stats, _, _) = call.as_ref()?;
-            if stats.packets_recv == 0 {
-                return None;
-            }
+        f.with(|m| with_session(m, |s| {
+            s.rooms.voice_room_of(s.own_leaf)?;
+            let stats = s.live.voice_stats()?;
             let total = stats.packets_recv as f64 + stats.concealed as f64;
-            Some((stats.concealed as f64 * 1000.0 / total).round() as u16)
-        }));
-        let u_loss = u.clone();
-        let loss = show(&u, move || loss_tenths.with(Option::is_some), move || {
-            let el = w::text(&u_loss, move || loss_tenths.with(|lost| {
-                lost.map_or_else(String::new, |n| tf!("voice loss {}%", format!("{:.1}", f64::from(n) / 10.0)))
-            })).variant(move || if loss_tenths.with(|lost| lost.is_some_and(|n| n >= 50)) { "warn" } else { "small" });
-            w::tooltip(&el, t("The share of voice packets that did not arrive and were filled in."));
-            el
-        }).el();
-        let u_device = u.clone();
-        let device = show(&u, move || state.with(|call| call.is_some_and(|(stats, _, _)| stats.no_audio_device)), move || {
-            w::text(&u_device, t("No microphone or speaker could be opened. Check Settings → Voice.")).variant("warn")
-        }).el();
-        w::wrap(&u).gap(u.theme().spacing.unit * 2.0).align(Align::Center)
-            .layout(|layout| layout.min_width = Length::Px(0.0))
-            .child(route).child(ptt).child(delay).child(loss).child(device)
-    }).el()
+            let lost = if stats.packets_recv == 0 { 0 } else { (stats.concealed as f64 * 100.0 / total).round() as u32 };
+            let delay = (stats.playout_delay_ms + 5) / 10 * 10;
+            Some((if delay >= 150 { delay } else { 0 }, if lost >= 5 { lost } else { 0 }, stats.no_audio_device))
+        }))
+    });
+    let part = w::wrap(ui).gap(ui.theme().spacing.unit * 2.0).align(Align::Center)
+        .layout(|l| l.min_width = Length::Px(0.0));
+    let (u, holder, f2) = (ui.clone(), part.clone(), fs.clone());
+    part.bind(move || {
+        let now = state.get();
+        remedy_ui::reactive::untrack(|| {
+            holder.clear();
+            let Some((delay, lost, no_device)) = now else { return };
+            let say = |words: String, tip: &'static str| {
+                let el = w::text(&u, words).variant("warn");
+                w::tooltip(&el, tip);
+                let _ = holder.clone().child(el);
+            };
+            if delay > 0 {
+                say(tf!("delay {} ms", delay), t("How far behind the people talking you hear them: the network plus the buffer that smooths it. Your and their sound cards add a little more. Settings → Voice → Voice delay."));
+            }
+            if lost > 0 {
+                say(tf!("voice loss {}%", lost), t("The share of voice packets that did not arrive and were filled in."));
+            }
+            if no_device {
+                let (f, words) = (f2.clone(), || t("No microphone or speaker could be opened. Check Settings → Voice.").to_owned());
+                let _ = holder.clone().child(super::icon_key(&u, w::Icon::Alert, words, words, move || {
+                    f.act(|m| m.settings_tab = Some(crate::logic::SettingsTab::Voice));
+                    f.overlay.set(crate::fs::Overlay::Settings);
+                }).variant("needs-you"));
+            }
+        });
+    })
 }
 
 type BarState = (bool, bool, VoiceMode, bool, String);
@@ -749,37 +716,39 @@ fn bar_state(fs: &Fs) -> Memo<BarState> {
     })
 }
 
-/// The microphone switch, as the voice bar has it (themes place it on its own).
+/// The microphone switch, as the voice bar has it: lit while live, the alarm colour while off.
 pub fn mic_button(ui: &Ui, fs: &Fs) -> El {
-    mic(ui, fs, bar_state(fs))
+    let (state, f) = (bar_state(fs), fs.clone());
+    let mic = super::icon_key(ui, w::Icon::Mic, move || if state.get().0 { t("Mic off") } else { t("Mic on") }.to_owned(), mic_tip(fs), move || f.act(toggle_mute))
+        .variant(move || if state.get().0 { "voice-alert" } else { "voice-control" });
+    let lit = mic.clone();
+    let mic = mic.bind(move || {
+        lit.state(States::CHECKED, true);
+    });
+    super::glyphs::struck(mic, 22.0, move || state.get().0)
 }
 
 /// Deafen, as the voice bar has it.
 pub fn deafen_button(ui: &Ui, fs: &Fs) -> El {
-    deafen(ui, fs, bar_state(fs))
+    let (state, f) = (bar_state(fs), fs.clone());
+    let deafen = super::icon_key(ui, w::Icon::Headphones, || t("Deafen").to_owned(), || t("Stop hearing everyone. Your microphone is not changed.").to_owned(), move || f.act(toggle_deafen))
+        .variant("voice-alert")
+        .semantics(move || Semantics::new(Role::Button).label(t("Deafen")).checked(state.get().1).action(Action::Click));
+    let lit = deafen.clone();
+    let deafen = deafen.bind(move || {
+        lit.state(States::CHECKED, state.get().1);
+    });
+    super::glyphs::struck(deafen, 22.0, move || state.get().1)
 }
 
-/// Talk by: push-to-talk, voice detection or open microphone.
+/// Talk by: push-to-talk, voice detection or open microphone, in one menu.
 pub fn talk_mode(ui: &Ui, fs: &Fs) -> El {
-    mode(ui, fs, bar_state(fs))
+    compact_mode(ui, fs, bar_state(fs))
 }
 
 /// Hold to talk, shown in push-to-talk.
 pub fn hold_to_talk(ui: &Ui, fs: &Fs) -> El {
     hold(ui, fs, bar_state(fs))
-}
-
-fn mic(ui: &Ui, fs: &Fs, state: Memo<BarState>) -> El {
-    let f2 = fs.clone();
-    // A lit button for a live microphone; the alarm colour while it is off.
-    let mic = w::button(ui, move || if state.get().0 { t("Mic off").to_owned() } else { t("Mic on").to_owned() }, move || f2.act(toggle_mute))
-        .variant(move || if state.get().0 { "alarm" } else { "" });
-    let m2 = mic.clone();
-    let mic = mic.bind(move || {
-        m2.state(States::CHECKED, true);
-    });
-    w::tooltip(&mic, mic_tip(fs));
-    mic
 }
 
 /// The microphone's tooltip, with the mute key when one is set (themes' microphones too).
@@ -789,51 +758,6 @@ pub fn mic_tip(fs: &Fs) -> impl Fn() -> String + 'static {
         let key = state.get().4;
         if key.trim().is_empty() { t("Turn your microphone on or off").to_owned() } else { tf!("Turn your microphone on or off ({})", key) }
     }
-}
-
-fn deafen(ui: &Ui, fs: &Fs, state: Memo<BarState>) -> El {
-    let f3 = fs.clone();
-    let deaf_on = Signal::new(false);
-    let _ = remedy_ui::reactive::Effect::new(move || deaf_on.set(state.get().1));
-    let deafen = w::toggle_button(ui, t("Deafen"), deaf_on).variant("alarm");
-    let _ = remedy_ui::reactive::Effect::new(move || {
-        let want = deaf_on.get();
-        remedy_ui::reactive::untrack(|| {
-            if f3.with(|m| with_session(m, |s| s.deafened)) != want {
-                f3.act(toggle_deafen);
-            }
-        });
-    });
-    w::tooltip(&deafen, t("Stop hearing everyone. Your microphone is not changed."));
-    deafen
-}
-
-fn mode(ui: &Ui, fs: &Fs, state: Memo<BarState>) -> El {
-    let f4 = fs.clone();
-    let modes = [VoiceMode::Ptt, VoiceMode::Vad, VoiceMode::Open];
-    let mode_idx = Signal::new(1usize);
-    let _ = remedy_ui::reactive::Effect::new(move || {
-        let m = state.get().2;
-        mode_idx.set(modes.iter().position(|x| *x == m).unwrap_or(1));
-    });
-    let _ = remedy_ui::reactive::Effect::new(move || {
-        let i = mode_idx.get();
-        let mode = modes[i.min(2)];
-        remedy_ui::reactive::untrack(|| {
-            if f4.with(|m| m.settings.voice_mode) != mode {
-                f4.act(move |m| {
-                    m.change_settings(|s| s.voice_mode = mode);
-                    if let Screen::Session(s) = &m.screen {
-                        let _ = match &s.live {
-                            Live::Host(h) => h.set_mode(mode),
-                            Live::Client(c) => c.set_mode(mode),
-                        };
-                    }
-                });
-            }
-        });
-    });
-    w::segmented(ui, t("Talk by"), &["PTT", "VAD", t("Open mic")], mode_idx)
 }
 
 fn hold(ui: &Ui, fs: &Fs, state: Memo<BarState>) -> El {
@@ -889,36 +813,17 @@ fn compact_mode(ui: &Ui, fs: &Fs, state: Memo<BarState>) -> El {
 pub fn bar(ui: &Ui, fs: &Fs) -> El {
     let unit = ui.theme().spacing.unit;
     let state = bar_state(fs);
-    let f = fs.clone();
-    let mic = w::icon_button(ui, w::Icon::Mic, move || {
-        if state.get().0 { t("Mic off") } else { t("Mic on") }.to_owned()
-    }, move || f.act(toggle_mute))
-        .variant(move || if state.get().0 { "voice-alert" } else { "voice-control" });
-    let indicator = mic.clone();
-    let mic = mic.bind(move || {
-        indicator.state(States::CHECKED, true);
-    });
-
-    let f = fs.clone();
-    let deafen = w::icon_button(ui, w::Icon::Headphones, t("Deafen"), move || f.act(toggle_deafen))
-        .variant("voice-alert")
-        .semantics(move || Semantics::new(Role::Button).label(t("Deafen")).checked(state.get().1).action(Action::Click));
-    let indicator = deafen.clone();
-    let deafen = deafen.bind(move || {
-        indicator.state(States::CHECKED, state.get().1);
-    });
-
     let bar = w::wrap(ui)
         .fill_width()
         .gap(unit)
         .align(Align::Center)
         .padding(Insets::symmetric(unit * 1.5, unit * 3.0))
-        .child(mic)
-        .child(deafen)
+        .child(mic_button(ui, fs))
+        .child(deafen_button(ui, fs))
         .child(compact_mode(ui, fs, state))
         .child(hold(ui, fs, state))
-        .child(crate::views::share::compact_bar_controls(ui, fs));
-    w::column(ui).fill_width().child(w::divider(ui, false)).child(poor_suggestion(ui, fs)).child(bar)
+        .child(crate::views::share::bar_controls(ui, fs));
+    w::column(ui).fill_width().child(poor_suggestion(ui, fs)).child(bar)
 }
 
 /// Turns the microphone off or on.

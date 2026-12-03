@@ -317,19 +317,21 @@ pub(crate) fn node_menu(ui: &Ui, fs: &Fs, id: u32) -> Vec<remedy_ui::widgets::Me
     let mut items = Vec::new();
     if may_edit {
         let (f, ui) = (fs.clone(), ui.clone());
-        items.push(w::MenuItem::new(t("Rename node"), move || rename_node(&ui, &f, hub, id)).shortcut("F2"));
+        items.push(w::MenuItem::new(t("Rename node"), move || rename_node(&ui, &f, hub, id)).icon(w::Icon::Note).shortcut("F2"));
     }
     if unread {
         let f = fs.clone();
         items.push(w::MenuItem::new(t("Mark node as read"), move || {
             crate::text_workspace::mark_visible_node_read(&f, Some(hub), id);
-        }));
+        }).icon(w::Icon::Check));
     }
-    items.extend(crate::views::node_style::options(fs, id));
-    items.push(crate::views::node_shortcuts::menu(ui, fs, hub, id));
     if let Some(notifications) = crate::views::node_notifications::menu(fs, hub, id) {
-        items.push(notifications);
+        items.push(notifications.icon(w::Icon::Volume));
     }
+    items.push(crate::views::node_shortcuts::menu(ui, fs, hub, id).icon(w::Icon::Pin));
+    items.push(w::MenuItem::separator());
+    items.extend(crate::views::node_style::options(fs, id));
+    items.push(w::MenuItem::separator());
     let f = fs.clone();
     items.push(w::MenuItem::new(t("Copy node name"), move || {
         f.act_on(0, |m| {
@@ -337,11 +339,10 @@ pub(crate) fn node_menu(ui: &Ui, fs: &Fs, id: u32) -> Vec<remedy_ui::widgets::Me
                 m.copy_text = Some(name);
             }
         });
-    }));
+    }).icon(w::Icon::Copy));
     if fs.with(|m| removable_node(m, hub, id).is_some()) {
         let (ui, fs) = (ui.clone(), fs.clone());
-        items.push(w::MenuItem::separator());
-        items.push(w::MenuItem::new(t("Delete this node"), move || confirm_remove_node(&ui, &fs, hub, id)).danger());
+        items.push(w::MenuItem::new(t("Delete this node"), move || confirm_remove_node(&ui, &fs, hub, id)).icon(w::Icon::Trash).danger());
     }
     items
 }
@@ -765,14 +766,14 @@ pub fn message(ui: &Ui, fs: &Fs, line: &crate::views::chat::TextLine) -> El {
 /// The strip with encryption, the safety number (and its panel), the connection and the
 /// invite. Themes put it where they like; what it says is FreeSpeak's.
 pub fn trust_strip(ui: &Ui, fs: &Fs) -> El {
-    crate::views::session::strip_with(ui, fs, Signal::new(false), true, false)
+    crate::views::session::strip_with(ui, fs, Signal::new(false), true)
 }
 
 /// The strip without its encryption and safety number chips, for a theme that shows them in
 /// its picture: `show_safety` opens the safety numbers under it. On a first join they show
 /// large over the window for a moment instead (`views::safety_intro`), so start it closed.
 pub fn trust_strip_bare(ui: &Ui, fs: &Fs, show_safety: Signal<bool>) -> El {
-    crate::views::session::strip_with(ui, fs, show_safety, false, false)
+    crate::views::session::strip_with(ui, fs, show_safety, false)
 }
 
 /// The space's safety number, shortened as the strip shows it.
@@ -799,14 +800,14 @@ pub fn voice_bar(ui: &Ui, fs: &Fs) -> El {
     crate::views::voice::bar(ui, fs)
 }
 
-/// The share stage: the form that starts a share and the one running from here, then what
-/// is being shared and watched.
+/// The share stage: the line for the share running from here, then what is being watched.
 pub fn share_stage(ui: &Ui, fs: &Fs, win: &Window) -> El {
     let (u, f, window) = (ui.clone(), fs.clone(), win.clone());
     crate::panels::only_inline(ui, fs, crate::panels::Panel::Share, move || {
         remedy_ui::widgets::column(&u).fill_width()
             .child(crate::views::share::panel(&u, &f)).child(crate::views::share::stage(&u, &f, &window))
-    }).fill_width()
+    // The picture keeps its height; the room under it gives way, rather than being drawn over it.
+    }).fill_width().layout(|l| l.shrink = 0.0)
 }
 
 /// Sharing's buttons, and the suggestion to turn on Poor connection when a call is lossy.

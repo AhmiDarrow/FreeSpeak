@@ -41,13 +41,23 @@ fn terrarium_interactions() {
 
     // The control jars.
     let before = s.muted();
-    assert!(s.press_named("Mic"));
+    assert!(s.press_named("Mic o"));
     assert_ne!(s.muted(), before, "the Mic jar");
-    assert!(s.press_named("Mic"));
-    assert!(s.press_named("VAD"));
-    s.settle(2);
+    assert!(s.press_named("Mic o"));
+    let talk_by = |s: &mut Session, name: &str| {
+        let on = match s.fs.with(|m| m.settings.voice_mode) {
+            freespeak_core::voice::VoiceMode::Ptt => "PTT",
+            freespeak_core::voice::VoiceMode::Vad => "VAD",
+            freespeak_core::voice::VoiceMode::Open => "Open mic",
+        };
+        assert!(s.app.press(remedy_ui::a11y::Role::Button, on));
+        s.settle(2);
+        assert!(s.app.press(remedy_ui::a11y::Role::MenuItemRadio, name));
+        s.settle(2);
+    };
+    talk_by(&mut s, "VAD");
     assert_eq!(s.fs.with(|m| m.settings.voice_mode), freespeak_core::voice::VoiceMode::Vad);
-    assert!(s.press_named("PTT"));
+    talk_by(&mut s, "PTT");
     s.settle(2);
     assert_eq!(s.fs.with(|m| m.settings.voice_mode), freespeak_core::voice::VoiceMode::Ptt);
     assert!(s.has("hold to talk"), "Hold to talk while talking by PTT");

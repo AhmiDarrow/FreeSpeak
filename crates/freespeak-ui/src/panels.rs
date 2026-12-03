@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use freespeak_core::settings::{PanelDock, PanelPlacement, Settings};
 use remedy_ui::core::Insets;
-use remedy_ui::layout::{Align, Axis, Direction, Length};
+use remedy_ui::layout::{Align, Axis, Length};
 use remedy_ui::reactive::Memo;
 use remedy_ui::widgets as w;
 use remedy_ui::{show, App, El, Ui, Window, WindowSpec};
@@ -100,8 +100,8 @@ impl Panel {
     }
 }
 
-/// Menu available both in the themed content and after the panel has been moved.
-pub(crate) fn options(ui: &Ui, fs: &Fs, panel: Panel, compact: impl Fn() -> bool + 'static) -> El {
+/// Where the panel is and what it shows: in the hub's menu, or behind [`options`].
+pub(crate) fn items(fs: &Fs, panel: Panel) -> Vec<w::MenuItem> {
     let menu = |label, dock| {
         let f = fs.clone();
         w::MenuItem::new(label, move || panel.dock(&f, dock))
@@ -109,8 +109,8 @@ pub(crate) fn options(ui: &Ui, fs: &Fs, panel: Panel, compact: impl Fn() -> bool
     let f = fs.clone();
     let use_theme = fs.clone();
     let mut items = vec![
-        menu(t("Move panel left"), PanelDock::Left),
-        menu(t("Move panel right"), PanelDock::Right),
+        menu(t("Move panel left"), PanelDock::Left).icon(w::Icon::ArrowLeft),
+        menu(t("Move panel right"), PanelDock::Right).icon(w::Icon::ArrowRight),
         w::MenuItem::new(t("Use theme layout"), move || use_theme.act(|m| {
             m.change_settings(|s| {
                 let place = match panel { Panel::Chat => &mut s.chat_panel, Panel::Share => &mut s.share_panel };
@@ -125,54 +125,32 @@ pub(crate) fn options(ui: &Ui, fs: &Fs, panel: Panel, compact: impl Fn() -> bool
     if crate::views::session::can_detach_nodes() {
         let is_floating = f.with(|m| panel.placement(&m.settings).floating);
         let title = if is_floating { t("Dock panel") } else { t("Pop out") };
-        items.push(w::MenuItem::new(title, move || panel.edit(&f, |p| p.floating = !is_floating)));
+        items.push(w::MenuItem::new(title, move || panel.edit(&f, |p| p.floating = !is_floating)).icon(w::Icon::PictureInPicture));
     }
-    if panel == Panel::Chat {
-        if fs.with(|m| crate::themes::current(m).id != crate::themes::TRADITIONAL) {
-            let f = fs.clone();
-            items.push(w::MenuItem::new(t("Show the whole chat"), move || {
-                f.act(|m| crate::views::session::on_session(m, |s, _| {
-                    if crate::model::open_text_node(s, s.current_text_room) {
-                        s.compose.workspace.reader = true;
-                    }
-                }));
+    if panel == Panel::Chat && fs.with(|m| crate::themes::current(m).id != crate::themes::TRADITIONAL) {
+        let f = fs.clone();
+        items.push(w::MenuItem::new(t("Show the whole chat"), move || {
+            f.act(|m| crate::views::session::on_session(m, |s, _| {
+                if crate::model::open_text_node(s, s.current_text_room) {
+                    s.compose.workspace.reader = true;
+                }
             }));
-        }
-        items.push(crate::text_workspace::menu(fs));
+        }));
     }
-    let label = match panel {
+    items
+}
+
+/// A panel's own menu button.
+pub(crate) fn options(ui: &Ui, fs: &Fs, panel: Panel) -> El {
+    let (f, u) = (fs.clone(), ui.clone());
+    let anchor = ui.el("panel_options");
+    let a2 = anchor.clone();
+    anchor.child(w::icon_button(ui, w::Icon::ChevronDown, match panel {
         Panel::Chat => t("Chat panel options"),
         Panel::Share => t("Screen sharing panel options"),
-    };
-    let button = w::menu_button(ui, label, items).variant("quiet");
-    for child in button.child_elements() {
-        if child.info().is_some_and(|i| i.widget == "button_label") {
-            let _ = child.hidden(true);
-        }
-    }
-    w::tooltip(&button, label);
-    let placement = panel.watch_workspace(fs);
-    let arrow = |icon, action_label, side| {
-        let f = fs.clone();
-        w::icon_button(ui, icon, action_label, move || panel.dock(&f, side))
-            .variant("quiet")
-            .disabled(move || {
-                let place = placement.get();
-                place.dock == side && !place.floating
-            })
-    };
-    let arrows = w::row(ui).align(Align::Center)
-        .layout(|l| l.direction = Direction::Ltr)
-        .child(arrow(w::Icon::ArrowLeft, t("Move panel left"), PanelDock::Left))
-        .child(arrow(w::Icon::ArrowRight, t("Move panel right"), PanelDock::Right));
-    let moves = arrows.clone();
-    let arrows = arrows.bind(move || {
-        let _ = moves.clone().hidden(compact());
-    });
-    w::row(ui).align(Align::Center)
-        .semantics(remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Group).label(panel.title()))
-        .child(arrows)
-        .child(button)
+    }, move || {
+        let _ = w::menu(&u, &a2, items(&f, panel));
+    }).variant("quiet"))
 }
 
 pub(crate) fn only_inline(ui: &Ui, fs: &Fs, panel: Panel, build: impl Fn() -> El + 'static) -> El {
@@ -185,12 +163,10 @@ pub(crate) fn only_inline(ui: &Ui, fs: &Fs, panel: Panel, build: impl Fn() -> El
 
 fn content(ui: &Ui, fs: &Fs, win: &Window, panel: Panel) -> El {
     let unit = ui.theme().spacing.unit;
-    let mut header = w::wrap(ui).fill_width().gap(unit).align(Align::Center)
+    let header = w::row(ui).fill_width().gap(unit).align(Align::Center)
         .padding(Insets::symmetric(unit, unit * 2.0))
         .child(w::heading(ui, 3, panel.title()).grow(1.0));
-    if panel == Panel::Share {
-        header = header.child(options(ui, fs, panel, || false));
-    }
+    let header = header.child(options(ui, fs, panel));
     let body = match panel {
         Panel::Chat => crate::views::chat::chat(ui, fs),
         Panel::Share => crate::views::share::workspace_panel(ui, fs, win),

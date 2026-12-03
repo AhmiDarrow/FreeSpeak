@@ -70,7 +70,7 @@ fn a_phone_harbour() {
     populate(&mut w);
     speak(&w.fs, "River Crow");
     shot(&mut w, "harbor-phone");
-    for part in ["stage, voice node", "lounge, text node", "mic", "deafen", "talk by", "theme"] {
+    for part in ["stage, voice node", "lounge, text node", "mic", "deafen", "talk by", "hub menu"] {
         assert!(has(&w.app, part), "{part:?} on a phone");
     }
     let problems = audit(&w);

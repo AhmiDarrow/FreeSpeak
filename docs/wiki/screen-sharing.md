@@ -9,14 +9,14 @@ You can show your screen, or one window, to the people in your voice node, or to
 ## Share your screen
 
 1. Join a voice node.
-2. Press **Share screen** in the voice bar. A panel opens at the right.
-3. Under **Who sees it**, pick your voice node, or **One person**.
-4. Under **What to show**, pick a display, or **One window…** and then a window from the list.
+2. Press the **Share screen** icon in the voice bar. A window opens with a tile for each display and each open window.
+3. Pick the tile to show. The list scrolls when you have many windows open.
+4. Under **Who sees it**, pick your voice node, or one person in it.
 5. Turn on **Share sound** if you want others to hear what your computer plays.
 6. Pick the picture size and frame rate.
 7. Press **Start sharing**.
 
-While you share, the panel shows what is shared, the size, the rate and how much data it uses. Press **Stop sharing** to end it.
+While you share, a line over the chat shows what is shared, the size, the rate and how much data it uses. Press **Stop sharing** there to end it.
 
 Your own share is not shown back to you.
 
@@ -26,7 +26,7 @@ Your own share is not shown back to you.
 - It follows the window if you move it, even to another screen.
 - On Windows, a coloured border may be drawn around it while it is shared.
 - If you minimize the window, the share pauses. Viewers see the last picture with "Paused: the shared window is minimized". It goes on when you restore the window.
-- If the window list looks out of date, press **Refresh**.
+- If the windows look out of date, press the **Refresh** icon at the top.
 
 ## Sharing sound
 
@@ -38,16 +38,16 @@ Sharing sound needs Windows 10 version 2004 or newer. On older Windows, the shar
 
 ## Previewing your own share
 
-While you are sharing, choose **Preview my share**. The preview shows the picture from your capture on this device. Choose **Hide my preview** to close it while the share continues.
+While you are sharing, press the eye, **Preview my share**. The preview shows the picture from your capture on this device. Choose **Hide my preview** to close it while the share continues.
 
 ## Watching a share
 
-The shared screen has its own viewer above the chat. Drag the horizontal handle under the picture to resize it, or focus the handle and use **Up** and **Down**. FreeSpeak remembers the size. Use the arrows on the viewer toolbar to dock the sharing panel to either side.
+The shared screen has its own viewer above the chat. Drag the horizontal handle under the picture to resize it, or focus the handle and use **Up** and **Down**. FreeSpeak remembers the size. The arrow at the end of its bar docks the sharing panel to either side or puts it in its own window.
 
 - With more than one share, click a name along the top to pick which one you see.
-- **Pop out** puts the share in a window of its own. **Full screen** opens that viewer full screen. **Back beside the ring** puts the share back in the hub.
-- **Stop watching** stops showing it on your device. **Watch** in the voice bar starts it again.
-- If the share has sound, press **Sound** to mute it on your device, and use the slider beside it to set how loud it is, up to twice as loud.
+- **Pop out** puts the share in a window of its own. **Full screen** opens that viewer full screen. **Back to the node** puts the share back in the hub.
+- **Stop watching** stops showing it on your device. The eye in the voice bar, **Watch**, starts it again.
+- If the share has sound, press the speaker to mute it on your device, and use the slider beside it to set how loud it is, up to twice as loud.
 - Deafening yourself also silences the share's sound.
 
 ## Who can see it

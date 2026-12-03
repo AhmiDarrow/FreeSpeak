@@ -43,7 +43,7 @@ use crate::fs::Fs;
 use crate::lang::t;
 use crate::stage::{self, Now, Person, Room};
 use crate::tf;
-use crate::themes::{common, ThemeInfo};
+use crate::themes::ThemeInfo;
 use crate::views::chat::Line;
 use crate::views::voice::MAX_VOLUME;
 
@@ -154,9 +154,11 @@ fn stage(ui: &Ui, fs: &Fs, win: &Window) -> El {
         })
         .child(transport(ui, fs, show_safety))
         .child(track(ui, fs, now))
-        .child(stage::composer(ui, fs))
+        .child(stage::composer(ui, fs).layout(|l| l.shrink = 0.0))
         .child(stage::share_stage(ui, fs, win))
-        .child(desk_row(ui, fs, people, now, show_safety));
+        // In a short window, or under a shared picture, the desk scrolls to its last button.
+        .child(w::scroll(ui).fill_width().grow(1.0).layout(|l| { l.min_height = Length::Px(140.0); l.basis = Length::Px(0.0); })
+            .child(desk_row(ui, fs, people, now, show_safety).grow(1.0).layout(|l| l.shrink = 0.0)));
     let room = fs.room_height;
     let main = main.on_resize(move |s| {
         if (room.get_untracked().unwrap_or(0.0) - s.height).abs() > 0.5 {
@@ -219,12 +221,6 @@ fn rack(ui: &Ui, fs: &Fs, rooms: Memo<Vec<Room>>, people: Memo<Vec<Person>>) -> 
         })
         .child(w::text(ui, "FreeSpeak").style(StylePatch::new().text_size(ui.theme().type_scale.title).weight(700.0)));
     let scroll = w::scroll(ui).fill_width().child(list.padding(Insets::symmetric(unit, unit * 2.0)));
-    let tools = w::wrap(ui)
-        .gap(unit)
-        .padding(Insets::all(unit * 2.0))
-        .child(common::settings_button(ui, fs))
-        .child(common::leave_button(ui, fs))
-        .child(crate::views::Sidebar::Nodes.move_button(ui, fs));
     w::column(ui)
         .width(236.0)
         .layout(|l| {
@@ -252,7 +248,6 @@ fn rack(ui: &Ui, fs: &Fs, rooms: Memo<Vec<Room>>, people: Memo<Vec<Person>>) -> 
         })
         .child(brand)
         .child(scroll)
-        .child(tools)
 }
 
 fn rack_unit(ui: &Ui, fs: &Fs, rooms: Memo<Vec<Room>>, people: Memo<Vec<Person>>, id: u32) -> El {
@@ -935,16 +930,18 @@ fn master(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, now: Memo<Option<Now>>, s
         ui,
         move || kit::mic_name(&now.get()),
         move || stage::toggle_mic(&f1),
-        BigButtonOptions::default().look(ButtonLook::Plate).size(40.0).variant("ok").lit(move || now.with(|n| n.as_ref().is_some_and(|n| !n.muted))),
+        BigButtonOptions::default().look(ButtonLook::Plate).size(40.0).variant("ok").hide_label(true).lit(move || now.with(|n| n.as_ref().is_some_and(|n| !n.muted))),
     );
+    let mic = cap_icon(mic, w::Icon::Mic, 18.0, k.off, 22.0, move || now.with(|n| n.as_ref().is_some_and(|n| n.muted)));
     w::tooltip(&mic, crate::stage::mic_tip(fs));
     let f2 = fs.clone();
     let deafen = big_button(
         ui,
         t("Deafen"),
         move || stage::toggle_deafen(&f2),
-        BigButtonOptions::default().look(ButtonLook::Plate).size(40.0).variant("danger").lit(move || now.with(|n| n.as_ref().is_some_and(|n| n.deafened))),
+        BigButtonOptions::default().look(ButtonLook::Plate).size(40.0).variant("danger").hide_label(true).lit(move || now.with(|n| n.as_ref().is_some_and(|n| n.deafened))),
     );
+    let deafen = cap_icon(deafen, w::Icon::Headphones, 18.0, Color::WHITE, 22.0, move || now.with(|n| n.as_ref().is_some_and(|n| n.deafened)));
     w::tooltip(&deafen, t("Stop hearing everyone. Your microphone is not changed."));
 
     // Talk by: a rotary switch with three positions.
@@ -1045,6 +1042,16 @@ fn master(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, now: Memo<Option<Now>>, s
         .child(sealed(ui, fs, show_safety))
 }
 
+/// A big button with its name as an icon on the cap, in `ink`, with a line of `slash` through
+/// it while `off()`.
+pub(super) fn cap_icon(b: El, icon: w::Icon, size: f32, ink: Color, slash: f32, off: impl Fn() -> bool + 'static) -> El {
+    let ui = b.ui().clone();
+    let face = ui.el("cap_face").row().align(Align::Center).justify(Justify::Center).width(slash).height(slash).pass_through()
+        .style(StylePatch::new().foreground(ink))
+        .child(w::icon(&ui, icon, size).style(StylePatch::new().foreground(ink)));
+    b.row().align(Align::Center).justify(Justify::Center).child(crate::views::glyphs::struck(face, slash, off))
+}
+
 /// The master section's seal: end-to-end encryption and the room's safety number, lit.
 /// Pressing it opens the full number and the host's fingerprint.
 fn sealed(ui: &Ui, fs: &Fs, show_safety: Signal<bool>) -> El {
@@ -1074,7 +1081,6 @@ fn sealed(ui: &Ui, fs: &Fs, show_safety: Signal<bool>) -> El {
             cx.list.border(r, rad, 2.0, k.led.with_alpha(0.85));
         })
         .child(w::text(ui, t("E2E SEALED")).nowrap().style(StylePatch::new().foreground(head_fg).weight(700.0).text_size(th.type_scale.title).mono(true)))
-        .child(w::text(ui, t("Safety number")).nowrap().style(StylePatch::new().foreground(body_fg)))
         .child(w::text(ui, number.clone()).nowrap().style(StylePatch::new().foreground(body_fg).mono(true)));
     let el = kit::press(body, move || tf!("End-to-end encrypted. Safety number {}", number.clone()), move || Some(show_safety.get()), move || show_safety.update(|o| *o = !*o));
     w::tooltip(&el, t("Press to see the full number and the host's fingerprint. Compare them with the others outside FreeSpeak."));

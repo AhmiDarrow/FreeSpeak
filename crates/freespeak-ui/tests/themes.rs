@@ -6,7 +6,7 @@
 //! - shows FreeSpeak's own trust strip: "End-to-end encrypted" and the safety number;
 //! - has the required controls, by the names screen readers hear: the microphone, Deafen,
 //!   how the microphone turns on ("Talk by"), sharing, the message box, every room (at
-//!   most one press away, behind a Rooms button on a phone), and the theme switch (hidden only under a Required space theme);
+//!   most one press away, behind a Rooms button on a phone), and the hub menu with the theme switch (hidden only under a Required space theme);
 //! - does what its controls say: the microphone and Deafen change the voice state, a typed
 //!   message is sent, a voice room joins;
 //! - passes RemedyUI's accessibility audit (names, roles, contrast, targets);
@@ -98,14 +98,21 @@ fn check_theme(app: &mut TestApp, fs: &Fs, id: &str, size: &str) {
     // The required controls.
     // The sharing control is present on platforms that support capture.
     let share = freespeak_video::sharing_supported();
-    for part in ["mic", "deafen", "talk by", "share", "theme"] {
+    for part in ["mic", "deafen", "talk by", "share", "hub menu"] {
         if part == "share" && !share {
             continue;
         }
         assert!(has(app, part), "{what}: a control named like {part:?}; names: {:?}", names(app));
     }
     assert!(message_box(app).is_some(), "{what}: a message box");
-    assert!(has(app, "chat panel options"), "{what}: chat placement controls");
+    // The rest is one press away, in the hub menu.
+    assert!(press_named(app, "hub menu"), "{what}: open the hub menu");
+    settle(app, 2);
+    for entry in ["Theme", "Chat panel options", "Settings", "Leave hub"] {
+        assert!(app.find(Role::MenuItem, entry).is_some(), "{what}: {entry:?} in the hub menu; names: {:?}", names(app));
+    }
+    app.key(KeyEvent::press(Key::Escape));
+    settle(app, 2);
     if share {
         let can_pick = freespeak_video::system_picker()
             || freespeak_video::list_gpus().expect("list graphics cards").iter().any(|g| !g.displays.is_empty());
@@ -113,7 +120,7 @@ fn check_theme(app: &mut TestApp, fs: &Fs, id: &str, size: &str) {
         settle(app, 4);
         if can_pick {
             assert!(has(app, "start sharing"), "{what}: Share screen shows the form; names: {:?}", names(app));
-            assert!(press_named(app, "share screen"), "{what}: press Share screen again");
+            app.key(KeyEvent::press(Key::Escape));
             settle(app, 4);
             assert!(!has(app, "start sharing"), "{what}: and the form closes");
         } else {
@@ -142,10 +149,10 @@ fn check_theme(app: &mut TestApp, fs: &Fs, id: &str, size: &str) {
         assert!(fs.with(|m| m.in_voice()), "{what}: the chosen voice node joined");
     }
     let before = session(fs, |s| s.muted);
-    assert!(press_named(app, "mic"), "{what}: press the microphone");
+    assert!(press_named(app, "mic o"), "{what}: press the microphone");
     settle(app, 2);
     assert_ne!(session(fs, |s| s.muted), before, "{what}: the microphone changed");
-    assert!(press_named(app, "mic"));
+    assert!(press_named(app, "mic o"));
     settle(app, 2);
     assert_eq!(session(fs, |s| s.muted), before, "{what}: and back");
     let deaf = session(fs, |s| s.deafened);
@@ -180,7 +187,9 @@ fn check_theme(app: &mut TestApp, fs: &Fs, id: &str, size: &str) {
 
     // The Theme control opens the picker from inside this theme, and a tile there switches.
     let (to, to_name) = if id == "notebook" { ("metro", "metro") } else { ("notebook", "notebook") };
-    assert!(press_named(app, "theme"), "{what}: press Theme");
+    assert!(press_named(app, "hub menu"), "{what}: open the hub menu");
+    settle(app, 2);
+    assert!(app.press(Role::MenuItem, "Theme"), "{what}: press Theme");
     settle(app, 4);
     assert!(fs.overlay.get() == Overlay::Settings, "{what}: Theme opens Settings");
     assert!(press_named(app, to_name), "{what}: the {to} tile in the picker");
@@ -205,6 +214,8 @@ fn check_theme(app: &mut TestApp, fs: &Fs, id: &str, size: &str) {
 
 fn every_theme(size: &str) {
     let tmp = temp(size);
+    // The window takes the asked size only in quiet test runs.
+    std::env::set_var("FREESPEAK_CI_QUIET", "1");
     std::env::set_var("FREESPEAK_TEST_SIZE", size);
     let launch = GuiLaunch { data_dir: tmp.0.clone(), smoke: true, shot_tour: false, shot_out: tmp.0.join("shots"), invite: None, start_minimized: false, auto_join: false, theme: None };
     let fs = Fs::new(Model::new(launch));
@@ -226,7 +237,6 @@ fn every_theme(size: &str) {
     assert!(fs.with(|m| matches!(m.screen, Screen::Session(_))), "{size}: the hub started");
     settle(&mut app, 10);
     assert!(session(&fs, |s| !s.voice_on && s.rooms.voice_room_of(s.own_leaf).is_none()));
-    assert!(has(&app, "not in voice"));
     let only = std::env::var("FREESPEAK_THEME").ok();
     for info in freespeak_ui::themes::all() {
         // Finished themes, or the one FREESPEAK_THEME names (a draft's author checking it).
@@ -259,7 +269,11 @@ fn every_theme(size: &str) {
     settle(&mut app, 8);
     let r = fs.with(freespeak_ui::themes::current);
     assert_eq!((r.id, r.can_switch), ("studio", false), "{size}: a Required hub theme");
-    assert!(!press_named(&mut app, "theme"), "{size}: no theme switch under Required");
+    assert!(press_named(&mut app, "hub menu"), "{size}: the hub menu");
+    settle(&mut app, 2);
+    assert!(app.find(Role::MenuItem, "Theme").is_none(), "{size}: no theme switch under Required");
+    app.key(KeyEvent::press(Key::Escape));
+    settle(&mut app, 2);
     let ctrl_shift = Modifiers { ctrl: true, shift: true, ..Modifiers::default() };
     app.key(KeyEvent::press(Key::Character("t".into())).with_modifiers(ctrl_shift));
     settle(&mut app, 3);

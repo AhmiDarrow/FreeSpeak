@@ -153,7 +153,7 @@ fn settings(tab: SettingsTab) -> [Step; 2] {
 
 /// Presses the control named `name`, whatever kind of control it is.
 pub fn press(ui: &Ui, name: &str) -> bool {
-    let roles = [Role::Button, Role::Tab, Role::Radio, Role::ListItem, Role::Link, Role::Switch];
+    let roles = [Role::Button, Role::Tab, Role::Radio, Role::ListItem, Role::Link, Role::Switch, Role::MenuItem];
     let node = ui.reader_view().into_iter().find(|n| roles.contains(&n.role) && n.name.as_deref() == Some(name));
     node.is_some_and(|n| ui.accessibility_action(n.id, Action::Click))
 }
@@ -387,6 +387,9 @@ pub fn steps(work: &Path) -> Vec<Step> {
             })
         }),
         // The GIF library and GIPHY.
+        act(|_, ui| {
+            press(ui, "Attach");
+        }),
         act(|_, ui| {
             press(ui, "GIFs");
         }),

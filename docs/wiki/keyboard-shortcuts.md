@@ -42,7 +42,7 @@ On a text or voice node, open the context menu and choose **Personal shortcuts**
 - **Alt + Shift + Down** opens the next text node you pinned in this hub.
 - **F6** focuses the message box.
 
-Open **Chat panel options → Text nodes** for the node picker, draft and unread indicators, and draft actions.
+Open the **Hub menu → Text nodes** for the node picker, draft and unread indicators, and draft actions.
 
 ## Voice, while FreeSpeak is in front
 

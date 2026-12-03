@@ -59,7 +59,8 @@ fn selected(m: &Model, book: &Book) -> Option<([u8; 16], String)> {
     } else {
         key.clone()
     };
-    if resident(&id).is_none()
+    if id.is_empty()
+        || resident(&id).is_none()
         && !book.custom.contains_key(&id)
         && policy.hub_mascot_sheet.is_empty()
     {

@@ -19,7 +19,7 @@ You can also change the size anywhere in FreeSpeak with the keyboard:
 
 ## A different theme for each hub
 
-Open **Theme** in the hub or right-click its rail icon and choose **Theme for this hub**. In Appearance, pick a built-in or locally installed theme under **Theme for this hub**. For example, use Treehouse for a gaming hub and Studio for a production hub.
+Open the **Hub menu** and choose **Theme**, or right-click its rail icon and choose **Theme for this hub**. In Appearance, pick a built-in or locally installed theme under **Theme for this hub**. For example, use Treehouse for a gaming hub and Studio for a production hub.
 
 Choose **Follow the hub or my default** to use the hub’s suggested theme when available. Choose **Use my own theme in this hub** to always use your default there. The **Default theme** tiles set the appearance used when your default applies.
 

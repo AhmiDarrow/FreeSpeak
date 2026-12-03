@@ -89,6 +89,15 @@ impl Run {
         done
     }
 
+    /// Opens or closes the hub's invite, from the hub menu.
+    fn invite(&mut self) -> bool {
+        self.press("Hub menu") && {
+            let done = self.app.press(Role::MenuItem, "Invite");
+            self.settle(3);
+            done
+        }
+    }
+
     fn window_id(&mut self) -> remedy_ui::host::WindowId {
         self.app.host().window_ids()[0]
     }
@@ -393,7 +402,7 @@ fn hub(size: (f32, f32), report: &mut Vec<String>) {
         run.settle(6);
         let what = run.what(id);
         for (way, touch) in [("touch", true), ("wheel", false)] {
-            if !run.press("Invite") {
+            if !run.invite() {
                 let names: Vec<_> = run.app.reader_view().into_iter()
                     .filter(|node| node.role == Role::Button || node.role == Role::Tab)
                     .filter_map(|node| node.name)
@@ -407,12 +416,12 @@ fn hub(size: (f32, f32), report: &mut Vec<String>) {
             if !run.reach("Revoke all invites", BUTTONS, touch) {
                 report.push(format!("FAIL {what}: the invite's last button cannot be reached by {way}: {}", run.whereabouts("Revoke all invites")));
             }
-            if let Some(mic) = run.el("mic", &[Role::Button, Role::Switch, Role::Check]) {
+            if let Some(mic) = run.el("mic o", &[Role::Button, Role::Switch, Role::Check]) {
                 if run.shown(&mic).is_none() {
                     report.push(format!("FAIL {what}: the open invite pushed the microphone out of the window"));
                 }
             }
-            run.press("Invite");
+            run.invite();
         }
         if run.el("Revoke all invites", BUTTONS).is_some() {
             report.push(format!("FAIL {what}: Invite did not close the invite"));
@@ -421,10 +430,10 @@ fn hub(size: (f32, f32), report: &mut Vec<String>) {
             if (run.fs.with(freespeak_ui::home::shown) && !run.press("Chat")) || !run.press("All messages") {
                 report.push(format!("FAIL {what}: could not open All messages"));
             } else {
-                if !run.press("Invite") || run.el("Copy invite link", BUTTONS).is_none() {
+                if !run.invite() || run.el("Copy invite link", BUTTONS).is_none() {
                     report.push(format!("FAIL {what}: Invite is unavailable in All messages"));
                 }
-                run.press("Invite");
+                run.invite();
                 run.press("Back to the desk");
             }
         }
@@ -484,7 +493,7 @@ fn the_hub_invite_scrolls_by_touch_on_a_phone() {
     let mut report = Vec::new();
     let mut run = open((360.0, 640.0));
     start_hub(&mut run);
-    assert!(run.press("Invite"));
+    assert!(run.invite());
     run.press("Show a QR code for a phone on this Wi-Fi");
     run.press("Show a code to type on a computer");
     let copy = run.el("Copy invite link", BUTTONS).expect("the invite is open");
@@ -492,7 +501,7 @@ fn the_hub_invite_scrolls_by_touch_on_a_phone() {
     let view = run.scroller(&copy).expect("the invite is in a scroll view");
     assert!(view.height() >= 150.0, "the invite has room to scroll in: {view:?}");
     assert!(run.reach("Revoke all invites", BUTTONS, true), "the last button is reached by touch");
-    let mic = run.el("mic", &[Role::Button, Role::Switch, Role::Check]).expect("the microphone");
+    let mic = run.el("mic o", &[Role::Button, Role::Switch, Role::Check]).expect("the microphone");
     assert!(run.shown(&mic).is_some(), "the voice bar stays in the window: {:?}", mic.bounds());
     run.paste_into_fields("hub", &mut report);
     finish(report);

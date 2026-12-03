@@ -101,6 +101,12 @@ fn portrait(ui: &Ui, fs: &Fs, id: &str, pose: Pose, size: f32) -> El {
         Pose::Play => 1,
         Pose::Sleep => 2,
     };
+    if id.is_empty() {
+        // No mascot in this theme: the Nook's door, so the person can still pick one.
+        return w::row(ui).width(size).height(size).align(Align::Center)
+            .justify(remedy_ui::layout::Justify::Center)
+            .child(crate::views::glyphs::glyph(ui, crate::views::glyphs::Glyph::Paw, size * 0.55));
+    }
     let source = if let Some(r) = resident(id) {
         Source::Bytes(r.shared.get_or_init(|| r.clips.map(Arc::from))[index].clone())
     } else if let Some(path) = fs
@@ -542,7 +548,10 @@ fn page_controls(ui: &Ui, fs: &Fs, selected: Signal<String>, id: &str, theme: &s
             ui,
             format!(
                 "Widget companion · {} · {}",
-                name(&book, &book.companion(theme)),
+                match book.companion(theme) {
+                    id if id.is_empty() => t("None").to_owned(),
+                    id => name(&book, &id),
+                },
                 if book.pinned.is_some() {
                     "all themes"
                 } else {
@@ -558,15 +567,78 @@ fn page_controls(ui: &Ui, fs: &Fs, selected: Signal<String>, id: &str, theme: &s
                 .child(reset)
                 .child(adopt),
         );
+    content = content.child(theme_mascots(ui, fs, &book));
     if let Some(e) = &fs.nook.load_error {
         content = content.child(w::text(ui, e.clone()));
     }
     content
 }
 
+/// One picker per theme, built-in and imported, so any theme can show any mascot.
+fn theme_mascots(ui: &Ui, fs: &Fs, book: &Book) -> El {
+    let mascots: Vec<(String, String)> = RESIDENTS
+        .iter()
+        .map(|r| (r.id.to_owned(), r.name.to_owned()))
+        .chain(book.custom.iter().map(|(k, v)| (k.clone(), v.name.clone())))
+        .collect();
+    let mut themes: Vec<(String, String)> = crate::themes::all()
+        .iter()
+        .map(|i| (i.id.to_owned(), t(i.name).to_owned()))
+        .collect();
+    themes.extend(fs.with(|m| {
+        m.custom_themes
+            .own()
+            .iter()
+            .map(|e| (e.id.to_string(), e.pkg.manifest.name.clone()))
+            .collect::<Vec<_>>()
+    }));
+    let mut area = w::column(ui)
+        .gap(8.0)
+        .child(w::heading(ui, 3, t("Mascot for each theme")))
+        .child(w::text(ui, t("Choosing one here stops taking a mascot everywhere.")).variant("muted"));
+    for (theme, theme_name) in themes {
+        // Index 0 is the theme's own resident; the rest follow `mascots`.
+        let own = Book::default().companion(&theme);
+        let mut names = vec![if own.is_empty() {
+            t("None").to_owned()
+        } else {
+            format!("{} · {}", t("Theme's own"), name(book, &own))
+        }];
+        names.extend(mascots.iter().map(|(_, n)| n.clone()));
+        let ids: Vec<String> = mascots.iter().map(|(id, _)| id.clone()).collect();
+        let now = book
+            .theme_pets
+            .get(&theme)
+            .and_then(|id| ids.iter().position(|k| k == id))
+            .map_or(0, |i| i + 1);
+        let index = Signal::new(now);
+        let f = fs.clone();
+        let _ = remedy_ui::reactive::Effect::new(move || {
+            let i = index.get();
+            if i == now {
+                return;
+            }
+            let pick = i.checked_sub(1).and_then(|i| ids.get(i).cloned());
+            let theme = theme.clone();
+            untrack(|| {
+                change(&f, |b| {
+                    b.pinned = None;
+                    match pick {
+                        Some(id) => b.theme_pets.insert(theme, id),
+                        None => b.theme_pets.remove(&theme),
+                    };
+                })
+            });
+        });
+        area = area.child(w::field(ui, theme_name.clone(), w::select(ui, theme_name, names, index)));
+    }
+    area
+}
+
 pub(crate) fn screen(ui: &Ui, fs: &Fs) -> El {
     let theme = fs.with(|m| crate::themes::current(m).id);
-    let selected = Signal::new(fs.nook.book.borrow().companion(theme));
+    let shown = fs.nook.book.borrow().companion(theme);
+    let selected = Signal::new(if shown.is_empty() { RESIDENTS[0].id.to_owned() } else { shown });
     let body = w::column(ui).fill_width();
     let (out, f, u) = (body.clone(), fs.clone(), ui.clone());
     let effective = Memo::new({

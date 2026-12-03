@@ -101,6 +101,10 @@ fn every_screen(size: &str) {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(fs.with(|m| matches!(m.screen, Screen::Session(_))), "{size}: the hub started");
+    audit(&mut app, &format!("{size} the hub's Home"));
+    // A hub opens on its Home, which has no message box.
+    freespeak_ui::stage::open_text(&fs, freespeak_core::rooms::GENERAL_TEXT_ROOM_ID);
+    app.frames(6);
     audit(&mut app, &format!("{size} session with the ring"));
     fs.act(|m| {
         if let Screen::Session(s) = &mut m.screen {
@@ -127,13 +131,21 @@ fn every_screen(size: &str) {
         fs.act(move |m| m.react_picker = Some(id));
         audit(&mut app, &format!("{size} the reaction picker"));
         fs.act(|m| m.react_picker = None);
+        app.frames(4);
     }
-    for (button, what) in [("Emoji and stickers", "emoji picker"), ("GIFs", "GIF library"), ("Invite", "invite panel")] {
-        if press(&mut app, button) {
-            audit(&mut app, &format!("{size} {what}"));
-            press(&mut app, button);
-            app.frames(2);
-        }
+    for (button, what) in [("Emoji and stickers", "emoji picker"), ("Attach", "message menu"), ("Hub menu", "hub menu")] {
+        assert!(press(&mut app, button), "{size}: {button}");
+        audit(&mut app, &format!("{size} {what}"));
+        app.key(remedy_ui::input::KeyEvent::press(remedy_ui::input::Key::Escape));
+        app.frames(4);
+    }
+    for (button, entry, what) in [("Attach", "GIFs", "GIF library"), ("Hub menu", "Invite", "invite panel")] {
+        assert!(press(&mut app, button), "{size}: {button}");
+        app.frames(3);
+        assert!(app.press(remedy_ui::a11y::Role::MenuItem, entry), "{size}: {entry}");
+        audit(&mut app, &format!("{size} {what}"));
+        app.key(remedy_ui::input::KeyEvent::press(remedy_ui::input::Key::Escape));
+        app.frames(4);
     }
     fs.act(|m| {
         if let Screen::Session(s) = &mut m.screen {

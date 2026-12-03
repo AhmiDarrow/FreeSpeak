@@ -570,21 +570,74 @@ pub fn zoom_choice(ui: &Ui, fs: &Fs) -> El {
 }
 
 /// The microphone (`input`) or speaker, from this device's sound devices.
+/// The list is read off the UI thread each time this is built (Settings opening, first run)
+/// and the choice is built again when the listing ends.
 pub fn device_choice(ui: &Ui, fs: &Fs, input: bool) -> El {
-    let names: Vec<String> =
-        audio::list_devices().unwrap_or_default().into_iter().filter(|d| if input { d.input } else { d.output }).map(|d| d.name).collect();
+    refresh_devices(fs);
+    let rev = fs.revs.settings;
+    let list_rev = Signal::new(vec![fs.with(|m| m.audio_devices_rev)]);
+    let f0 = fs.clone();
+    let _ = Effect::new(move || {
+        rev.get();
+        let now = f0.with(|m| m.audio_devices_rev);
+        if untrack(|| list_rev.get()) != vec![now] {
+            list_rev.set(vec![now]);
+        }
+    });
+    let holder = w::column(ui).fill_width();
+    let (u, f) = (ui.clone(), fs.clone());
+    let _ = w::for_each(&holder, list_rev, |r| *r, move |_| device_select(&u, &f, input));
+    holder
+}
+
+/// Lists the sound devices on a worker thread (WASAPI or ALSA can take hundreds of ms, a
+/// hitch over a game) and keeps them in the model; one listing at a time.
+pub fn refresh_devices(fs: &Fs) {
+    if fs.with(|m| m.audio_devices_listing) {
+        return;
+    }
+    let done = |f: &Fs, list: Vec<audio::DeviceInfo>| {
+        f.act_on(crate::model::dirty::SETTINGS, |m| {
+            m.audio_devices = Some(list);
+            m.audio_devices_rev += 1;
+            m.audio_devices_listing = false;
+        });
+    };
+    let Some(app) = fs.app() else {
+        // No app yet (headless tests): list here, as before.
+        done(fs, audio::list_devices().unwrap_or_default());
+        return;
+    };
+    fs.act_on(0, |m| m.audio_devices_listing = true);
+    let f = fs.clone();
+    app.background(|| audio::list_devices().unwrap_or_default(), move |list| done(&f, list));
+}
+
+fn device_select(ui: &Ui, fs: &Fs, input: bool) -> El {
+    let listed = fs.with(|m| m.audio_devices.clone());
+    let looking = listed.is_none();
+    let devices = listed.unwrap_or_default().into_iter().filter(|d| if input { d.input } else { d.output });
     let mut options = vec![(t("System default").to_owned(), None)];
-    options.extend(names.into_iter().map(|n| (n.clone(), Some(n))));
+    options.extend(devices.map(|d| (d.label, Some(d.name))));
     // A device chosen before and not plugged in now still shows, rather than a blank choice.
-    let current = fs.with(|m| if input { m.settings.mic_device.clone() } else { m.settings.speaker_device.clone() });
+    // Older versions saved names with " [default input]" marks; show those as the plain device.
+    let plain = |v: &Option<String>| v.as_deref().map(|n| audio::undecorated(n).to_owned());
+    let current = fs.with(|m| plain(if input { &m.settings.mic_device } else { &m.settings.speaker_device }));
     if let Some(name) = current.filter(|c| !options.iter().any(|(_, v)| v.as_deref() == Some(c.as_str()))) {
-        options.push((crate::tf!("{} (not connected)", name), Some(name)));
+        // Until the first listing ends, nothing is known to be unplugged.
+        let label = if looking { name.clone() } else { crate::tf!("{} (not connected)", name) };
+        options.push((label, Some(name)));
     }
-    if input {
-        choice(ui, fs, t("Microphone"), options, |s| s.mic_device.clone(), |s, v| s.mic_device = v)
+    let select = if input {
+        choice(ui, fs, t("Microphone"), options, move |s| plain(&s.mic_device), |s, v| s.mic_device = v)
     } else {
-        choice(ui, fs, t("Speaker"), options, |s| s.speaker_device.clone(), |s, v| s.speaker_device = v)
+        choice(ui, fs, t("Speaker"), options, move |s| plain(&s.speaker_device), |s, v| s.speaker_device = v)
+    };
+    if !looking {
+        return select;
     }
+    let unit = ui.theme().spacing.unit;
+    w::column(ui).fill_width().gap(unit * 0.5).child(select).child(help(ui, t("Looking for devices\u{2026}")))
 }
 
 /// How the microphone turns on.
@@ -988,6 +1041,12 @@ fn voice_simple(ui: &Ui, fs: &Fs) -> El {
     let devices = section(ui, t("Devices")).opened()
         .child(w::field(ui, t("Microphone"), device_choice(ui, fs, true)))
         .child(w::field(ui, t("Speaker"), device_choice(ui, fs, false)))
+        .child({
+            let f = fs.clone();
+            let again = w::button(ui, t("Refresh"), move || refresh_devices(&f)).variant("quiet");
+            w::tooltip(&again, t("Look for sound devices again."));
+            w::row(ui).child(again)
+        })
         .child(mic_test(ui, fs));
     let col = w::column(ui).fill_width().gap(unit * 6.0);
     col.child(devices)

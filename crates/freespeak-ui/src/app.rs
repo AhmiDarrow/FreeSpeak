@@ -476,6 +476,16 @@ fn shell(ui: &Ui, fs: &Fs, win: &Window, ptt: &ForegroundPtt) -> El {
         .child(rail)
         .child(main);
     let root = views::Sidebar::Navigation.layout(fs, root);
+    // Clean's panes are separate slabs of glass with the black round each of them.
+    let (slabs, f_clean, unit) = (root.clone(), fs.clone(), ui.theme().spacing.unit);
+    let root = root.bind(move || {
+        let gap = match (crate::themes::clean::on_now(&f_clean), f_clean.width.get() < 720.0) {
+            (false, _) => 0.0,
+            (true, true) => unit,
+            (true, false) => unit * 2.0,
+        };
+        let _ = slabs.clone().gap(gap).padding(remedy_ui::core::Insets::all(gap));
+    });
     // On the window itself, so they work when nothing has focus too.
     keys(fs, &ui.root(), ptt);
     // Everything that can be used says what it does when the pointer rests on it.

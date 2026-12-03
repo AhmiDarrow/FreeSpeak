@@ -26,7 +26,7 @@ Members can select another tab and choose **Start here on this device**. This ap
 ## Invite people
 
 1. Open your hub.
-2. Press **Invite** in the bar above the chat.
+2. Open the **Hub menu** (☰ above the chat) and choose **Invite**.
 3. Press **Copy invite**.
 4. Send the invite to the person in a way you already trust, like a message app you already use, or in person.
 

@@ -26,7 +26,6 @@ fn notebook_desktop() {
     assert!(run.node("Maple Wren", &[Role::Slider]).is_some());
     assert!(run.node("Otter Lynn", &[Role::Slider]).is_none());
     assert!(run.has("GG everyone"));
-    assert!(run.has("Write here"));
     assert!(run.has("Wax seal"));
 
     // Turning to a voice tab joins; a text tab opens.

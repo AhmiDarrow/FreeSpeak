@@ -170,6 +170,9 @@ pub struct Share {
     /// Decode watched shares on the graphics card (Settings → Graphics).
     /// Read when a viewer starts.
     pub hw_decode: bool,
+    /// The Share panel floats in a window of its own, which stays open with the main
+    /// window in the tray.
+    pub panel_floating: bool,
 }
 
 /// A window as offered in the panel: its title, and its program when that says more.
@@ -195,12 +198,6 @@ impl Share {
             leaves.push(own_leaf);
         }
         leaves
-    }
-
-    /// True while the room should show its side column: a share is being
-    /// set up, is running from this device, or is being watched.
-    pub fn wants_side(&self) -> bool {
-        self.dialog.is_some() || self.out.is_some() || self.has_stage()
     }
 
     /// Open the panel that starts a share, with this device's displays and windows.
@@ -342,6 +339,9 @@ impl Share {
         frames: impl Iterator<Item = ScreenFrame>,
         send_op: impl Fn(ScreenOp) -> freespeak_core::Result<()>,
     ) {
+        // Hidden in the tray the ticks are seconds apart: decoding then would only see gaps and
+        // ask the sharer for a keyframe every tick. Wait, and ask once when shown again.
+        let tray = crate::background::bridge().is_hidden() && !self.panel_floating;
         for f in frames {
             let Some(inc) = self.streams.get_mut(&(f.sender, f.stream_id)) else { continue };
             inc.unanswered = 0;
@@ -357,6 +357,12 @@ impl Share {
                 // Nothing is decoded for a closed window. It starts again from a stand-alone picture.
                 inc.need_key = true;
                 inc.viewer = None;
+                continue;
+            }
+            // A popped-out share has its own window: it keeps playing.
+            let hidden = tray && !inc.popped;
+            if hidden {
+                inc.need_key = true;
                 continue;
             }
             if inc.need_key {
@@ -413,7 +419,7 @@ impl Share {
                 None => {}
             }
             let may_ask = inc.asked.is_none_or(|t| t.elapsed() >= KEYFRAME_ASK_EVERY);
-            if inc.open && inc.need_key && inc.failures < VIEWER_RETRIES && inc.unanswered < MAX_UNANSWERED_ASKS && may_ask {
+            if !(tray && !inc.popped) && inc.open && inc.need_key && inc.failures < VIEWER_RETRIES && inc.unanswered < MAX_UNANSWERED_ASKS && may_ask {
                 inc.asked = Some(Instant::now());
                 inc.unanswered += 1;
                 if let Err(e) = send_op(ScreenOp::KeyframeRequest { sharer: *sender, stream_id: *stream_id }) {

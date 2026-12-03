@@ -421,7 +421,7 @@ fn direct_mascot_taps_pet_and_play_but_leave_hub_controls_alone() {
 
     for (label, role) in [
         ("Message", Role::MultilineTextInput),
-        ("Open mic", Role::Radio),
+        ("Deafen", Role::Button),
     ] {
         let control = run.el(label, &[role]).unwrap();
         let b = control.bounds().unwrap();
@@ -468,7 +468,7 @@ fn river_game_plays_alongside_voice_and_chat() {
     assert!(run.press("Send"));
     assert!(run.has("Playing a round with Riffle"));
     assert!(run.has("Ripple 0/6"));
-    let mic = run.el("Open mic", &[Role::Radio]).unwrap();
+    let mic = run.el("Deafen", &[Role::Button]).unwrap();
     let pt = mic.bounds().unwrap().center();
     let ui = run.app.ui().unwrap();
     for phase in [

@@ -87,7 +87,7 @@ fn stage(ui: &Ui, fs: &Fs, win: &Window) -> El {
         let art = kit::rebuilt(ui, fs, tree_scene);
         // On a phone the list keeps a fixed slice under the tree rather than being squeezed
         // out by the messages.
-        let side = kit::node_sidebar(ui, fs, DECO, rooms_panel(ui, fs, wide), wide);
+        let side = kit::panel(ui, DECO, rooms_panel(ui, fs, wide));
         let side = if wide { side } else { side.height(150.0).layout(|l| l.shrink = 0.0) };
         (art, Some(side), kit::panel(ui, DECO, kit::notes(ui, fs, DECO, now, true)))
     });

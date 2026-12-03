@@ -72,6 +72,25 @@ pub fn home_pictures() -> &'static [remedy_ui::paint::Image] {
     })
 }
 
+/// [`home_pictures`] without their colour, for a theme that has none (Clean).
+pub fn home_pictures_grey() -> &'static [remedy_ui::paint::Image] {
+    static PICS: OnceLock<Vec<remedy_ui::paint::Image>> = OnceLock::new();
+    PICS.get_or_init(|| {
+        HOME.iter()
+            .filter_map(|png| decode(png))
+            .map(|at| {
+                let mut px = at.rgba().to_vec();
+                for p in px.as_chunks_mut::<4>().0 {
+                    // By the brightest channel: the bright lines come out white, the dark stays dark.
+                    let v = (u16::from(p[0].max(p[1]).max(p[2])) * 5 / 4).min(u16::from(p[3])) as u8;
+                    (p[0], p[1], p[2]) = (v, v, v);
+                }
+                remedy_ui::paint::Image::new(at.size(), at.size(), std::sync::Arc::from(px))
+            })
+            .collect()
+    })
+}
+
 /// The icon as a picture for the interface (the About page), drawn at `size` pixels and
 /// shown pixel-sharp with `widgets::pixel_image`.
 pub fn picture(size: u32) -> Option<remedy_ui::paint::Image> {

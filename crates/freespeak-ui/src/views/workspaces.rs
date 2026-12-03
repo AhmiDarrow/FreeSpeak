@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use freespeak_core::settings::{WorkspaceLayout, WorkspacePreset, MAX_WORKSPACES};
 use remedy_ui::a11y::{Live, Role, Semantics};
-use remedy_ui::layout::{Align, Justify, Length};
+use remedy_ui::layout::{Align, Length};
 use remedy_ui::reactive::{batch, untrack, Memo, Signal};
 use remedy_ui::widgets as w;
 use remedy_ui::{El, Ui};
@@ -29,36 +29,12 @@ fn apply(fs: &Fs, name: &str) {
     });
 }
 
-pub(super) fn rail_button(ui: &Ui, fs: &Fs) -> El {
-    let layouts = saved(fs);
-    let holder = w::column(ui).align(Align::Center);
-    let (out, u, f) = (holder.clone(), ui.clone(), fs.clone());
-    let screen = fs.revs.screen;
-    holder.bind(move || {
-        screen.get();
-        let layouts = layouts.get();
-        let visible = !layouts.is_empty() && f.with(|m| !matches!(m.screen, crate::model::Screen::FirstRun(_)));
-        untrack(|| {
-            out.clear();
-            let _ = out.clone().hidden(!visible);
-            if !visible {
-                return;
-            }
-            let menu = layouts.into_iter().map(|preset| {
-                let f = f.clone();
-                let name = preset.name;
-                w::MenuItem::new(name.clone(), move || apply(&f, &name))
-            }).collect();
-            let button = w::menu_button(&u, t("Workspaces"), menu)
-                .variant("quiet").width(44.0).height(44.0).justify(Justify::Center);
-            for child in button.child_elements() {
-                let _ = child.hidden(true);
-            }
-            let button = button.child(w::icon(&u, w::Icon::Theater, 20.0));
-            w::tooltip(&button, t("Workspaces"));
-            let _ = out.clone().child(button);
-        });
-    })
+/// The saved workspaces as menu items (Clean's rail menu).
+pub(super) fn items(fs: &Fs) -> Vec<w::MenuItem> {
+    saved(fs).get_untracked().unwrap_or_default().into_iter().map(|preset| {
+        let (f, name) = (fs.clone(), preset.name);
+        w::MenuItem::new(name.clone(), move || apply(&f, &name))
+    }).collect()
 }
 
 pub(super) fn settings(ui: &Ui, fs: &Fs) -> El {

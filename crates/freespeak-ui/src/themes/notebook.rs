@@ -22,7 +22,7 @@ use std::rc::Rc;
 use remedy_ui::a11y::{Action, Role, Semantics};
 use remedy_ui::core::{Color, CornerRadii, Point, Rect, Size, Vec2};
 use remedy_ui::input::PointerPhase;
-use remedy_ui::layout::{Align, Justify, Length, Position};
+use remedy_ui::layout::{Align, Length, Position};
 use remedy_ui::paint::{Brush, Path, Stop};
 use remedy_ui::reactive::{Memo, Signal};
 use remedy_ui::style::{States, StylePatch, Theme};
@@ -34,7 +34,7 @@ use crate::fs::Fs;
 use crate::lang::t;
 use crate::stage::{self, Person, Room};
 use crate::themes::metro::kit;
-use crate::themes::{common, ThemeInfo};
+use crate::themes::ThemeInfo;
 use crate::tf;
 use crate::views::ins;
 
@@ -137,7 +137,6 @@ fn book(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
     let at_end = nodes.at_end(fs);
     let root = if wide {
         let side = w::column(ui).layout(|l| { l.shrink = 0.0; l.min_height = Length::Px(0.0); })
-            .child(w::row(ui).justify(Justify::End).child(nodes.move_button(ui, fs)))
             .child(tabs(ui, fs, false).grow(1.0));
         let row = w::row(ui).padding(ins(unit * 4.0, unit * 4.0, unit * 4.0, unit * 4.0))
             .align(Align::Stretch).child(side).child(page);
@@ -238,7 +237,7 @@ fn page(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
     let head = heading(ui, fs, wide);
     let invite = invite_paper(ui, fs, wide);
     let top = if wide {
-        w::row(ui).fill_width().align(Align::Start).gap(unit * 4.0).layout(|l| l.min_height = Length::Px(0.0)).child(head.grow(1.0).layout(|l| l.min_width = Length::Px(0.0))).child(invite)
+        w::row(ui).fill_width().align(Align::Start).gap(unit * 4.0).layout(|l| l.min_height = Length::Px(112.0)).child(head.grow(1.0).layout(|l| l.min_width = Length::Px(0.0))).child(invite)
     } else {
         w::column(ui).fill_width().gap(unit * 2.0).child(head).child(invite)
     };
@@ -270,8 +269,14 @@ fn page(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
     // Room for the circle and its doodles: the paper above gives way (its numbers scroll)
     // rather than the ring being drawn over it and the box below.
     .layout(move |l| l.min_height = Length::Px(if wide { MIDDLE_MIN } else { 0.0 }));
-    let toggle = w::button(ui, move || if full.get() { t("Back to the page").to_owned() } else { t("All messages").to_owned() }, move || full.update(|v| *v = !*v)).variant("quiet");
-    w::tooltip(&toggle, t("The full chat: replies, edits, files and reactions"));
+    // Under a shared picture the page has less to give, and the title above keeps its place.
+    let (m2, f_share, rev) = (middle.clone(), fs.clone(), fs.revs.share);
+    let middle = middle.bind(move || {
+        rev.get();
+        let watching = f_share.with(|m| crate::views::session::with_session(m, |s| s.share.has_stage()));
+        let _ = m2.clone().layout(move |l| l.min_height = Length::Px(match (wide, watching) { (true, false) => MIDDLE_MIN, (true, true) => 100.0, _ => 0.0 }));
+    });
+    let toggle = crate::views::icon_key(ui, w::Icon::Note, move || if full.get() { t("Back to the page") } else { t("All messages") }.to_owned(), || t("The full chat: replies, edits, files and reactions").to_owned(), move || full.update(|v| *v = !*v)).variant("quiet");
     let toggle = inked(toggle, 0);
     let (u3, f3) = (ui.clone(), fs.clone());
     let compose = show(ui, move || !full.get(), move || write_here(&u3, &f3)).el().fill_width();
@@ -280,7 +285,7 @@ fn page(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
         let _ = i;
         ctl = ctl.child(c);
     }
-    ctl = ctl.child(ui.el("gap").grow(1.0)).child(toggle).child(inked(common::settings_button(ui, fs), 1)).child(inked(common::leave_button(ui, fs), 2));
+    ctl = ctl.child(ui.el("gap").grow(1.0)).child(toggle);
     let pad = if wide { ins(unit * 5.0, unit * 7.0, unit * 4.0, margin_x + unit * 4.0) } else { ins(unit * 3.0, unit * 3.0, unit * 3.0, margin_x + unit * 2.0) };
     let inner = w::column(ui).grow(1.0).fill_width().gap(unit * 3.0).padding(pad).layout(|l| l.min_height = Length::Px(0.0)).child(top).child(stage::share_stage(ui, fs, win)).child(chat).child(middle).child(compose).child(ctl);
     let body: El = if wide { inner } else { w::scroll(ui).grow(1.0).fill_width().child(inner.layout(|l| l.min_height = Length::Px(1100.0))) };
@@ -497,7 +502,7 @@ fn invite_paper(ui: &Ui, fs: &Fs, wide: bool) -> El {
             cx.list.fill_rect(r, Brush::Solid(rgb(0xfbf7ea)));
             cx.list.fill_rect(Rect::new(0.0, r.max.y - 6.0, r.max.x, r.max.y), kit::vgrad(Rect::new(0.0, r.max.y - 6.0, r.max.x, r.max.y), Color::BLACK.with_alpha(0.0), Color::BLACK.with_alpha(0.05)));
             // The paper clip over its top edge.
-            let x = r.max.x * 0.72;
+            let x = r.max.x - 16.0;
             if !kit::draw_slot(cx, THEME, "paperclip", Rect::new(x - 12.0, -14.0, x + 12.0, 46.0)) {
                 let steel = |cx: &mut PaintCx<'_>, p: Path, wdt: f32, c: Color| kit::ink(cx, p, wdt, c);
                 let mut clip = Path::new();
@@ -927,7 +932,6 @@ fn written(ui: &Ui, fs: &Fs, l: &crate::views::chat::Line, wide: bool) -> Option
 /// The ruled "write here" box round FreeSpeak's message box.
 fn write_here(ui: &Ui, fs: &Fs) -> El {
     let unit = ui.theme().spacing.unit;
-    let label = w::text(ui, t("Write here")).style(StylePatch::new().foreground(ink::green()).weight(700.0));
     w::column(ui)
         .fill_width()
         .gap(unit)
@@ -940,7 +944,6 @@ fn write_here(ui: &Ui, fs: &Fs) -> El {
             kit::ink(cx, kit::hand_rect(r, 77, 1.6), 1.8, ink::green());
             kit::ink(cx, kit::hand_rect(r, 78, 2.2), 0.7, ink::green().with_alpha(0.45));
         })
-        .child(label)
         .child(stage::composer(ui, fs))
 }
 

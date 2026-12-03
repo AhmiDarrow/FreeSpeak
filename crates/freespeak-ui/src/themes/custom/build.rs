@@ -200,7 +200,7 @@ pub fn stage(ui: &Ui, fs: &Fs, win: &Window, entry: Rc<Entry>, narrow: bool) -> 
         let children = std::mem::take(&mut call.children);
         api::build(ui, &cx2, name, &call, children)
     });
-    // A screen without the share stage still shows the form Share screen opens, in FreeSpeak's frame.
+    // A screen without the share stage still shows the share running from here, in FreeSpeak's frame.
     let mut found = Vec::new();
     uses(&m.root, false, false, &mut found, &mut None);
     let framed = if found.iter().any(|f| f == "share_stage") { frame(ui, fs) } else { frame(ui, fs).child(crate::views::share::panel(ui, fs)) };
@@ -215,17 +215,10 @@ pub fn stage(ui: &Ui, fs: &Fs, win: &Window, entry: Rc<Entry>, narrow: bool) -> 
 }
 
 /// FreeSpeak's own frame around a people's theme: the trust strip (encryption, the safety
-/// number and its panel, the theme switch and Invite) and Leave, drawn by FreeSpeak above
-/// the theme's area, so no theme can cover, move, restyle or hide them.
+/// number and its panel, and the hub menu with Invite, the theme switch and Leave), drawn by
+/// FreeSpeak above the theme's area, so no theme can cover, move, restyle or hide them.
 fn frame(ui: &Ui, fs: &Fs) -> El {
-    let unit = ui.theme().spacing.unit;
-    remedy_ui::widgets::column(ui).grow(1.0).fill_width().child(crate::stage::trust_strip(ui, fs)).child(
-        remedy_ui::widgets::row(ui)
-            .fill_width()
-            .gap(unit * 2.0)
-            .justify(remedy_ui::layout::Justify::End)
-            .child(crate::themes::common::leave_button(ui, fs)),
-    )
+    remedy_ui::widgets::column(ui).grow(1.0).fill_width().child(crate::stage::trust_strip(ui, fs))
 }
 
 /// A script's elements, mounted where the screen puts them. Its `stage.*` calls become the

@@ -36,7 +36,7 @@ fn shows_then_folds(theme: &str) {
     assert!(up(&run), "{theme}: still up after two seconds");
     wait(&mut run, Duration::from_secs(4));
     assert!(!up(&run), "{theme}: folded away after five seconds");
-    assert!(run.names().iter().any(|(_, n)| n.starts_with("Safety number")), "{theme}: the chip that opens them again is there");
+    assert!(run.names().iter().any(|(_, n)| n.contains("Safety number")), "{theme}: the chip that opens them again is there");
     // Asked once: a rebuilt screen does not bring them back.
     run.fs.act(|_| ());
     run.settle(3);

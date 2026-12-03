@@ -193,6 +193,12 @@ pub struct Model {
     pub react_picker: Option<MessageId>,
     /// Bumped when an avatar picture changed, so views draw it again.
     pub avatar_rev: u64,
+    /// The sound devices, listed off the UI thread (listing can take hundreds of ms):
+    /// `None` until the first listing ends; the rev is bumped each time one ends.
+    pub audio_devices: Option<Vec<freespeak_core::audio::DeviceInfo>>,
+    pub audio_devices_rev: u64,
+    /// A listing is running, so a second ask waits for it instead of starting another.
+    pub audio_devices_listing: bool,
     /// When each sender last made the mention sound (ms), so one cannot ring it over and over.
     pub mention_chimes: HashMap<u32, u64>,
     /// The Settings tab to open on (Host settings from a space's card).
@@ -755,6 +761,9 @@ impl Model {
             home_modal: HomeModal::None,
             react_picker: None,
             avatar_rev: 0,
+            audio_devices: None,
+            audio_devices_rev: 0,
+            audio_devices_listing: false,
             mention_chimes: HashMap::new(),
             settings_tab: None,
             help_topic: None,
@@ -2359,6 +2368,7 @@ impl Model {
             let SessionState { share, live, members, .. } = &mut **s;
             let live = &*live;
             share.hw_decode = self.settings.hw_decode;
+            share.panel_floating = self.settings.share_panel.floating;
             share.keep_members(|leaf| members.iter().any(|m| m.leaf == leaf));
             let frames = std::iter::from_fn(|| match live {
                 Live::Host(h) => h.try_recv_screen(),

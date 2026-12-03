@@ -25,7 +25,6 @@ use remedy_ui::{show, El, PaintCx, Ui, Window};
 use crate::fs::Fs;
 use crate::lang::t;
 use crate::stage::{self, Person, Place, Room};
-use crate::themes::common;
 use crate::themes::terrarium::kit::{self, art, hash, mix, noise, pen, tex};
 use crate::themes::MOVING_FPS;
 use crate::themes::ThemeInfo;
@@ -684,33 +683,19 @@ fn dock(ui: &Ui, fs: &Fs, history: Signal<bool>) -> El {
     let f2 = fs.clone();
     let deaf = kit::switch(round(ui, RoundIcon::Deafen, move || mic.get().deafened), || t("Deafen").to_owned(), move || mic.get().deafened, move || stage::toggle_deafen(&f2));
     w::tooltip(&deaf, t("Stop hearing everyone. Your microphone is not changed."));
-    let mut modes = w::row(ui).gap(unit).align(Align::Center);
-    for (mode, name) in [(VoiceMode::Ptt, "PTT"), (VoiceMode::Vad, "VAD"), (VoiceMode::Open, t("Open mic"))] {
-        let f = fs.clone();
-        let pill = ui
-            .el("constellation_mode")
-            .padding(Insets::symmetric(unit, unit * 3.0))
-            .style(StylePatch::new().radius(14.0))
-            .child(w::text(ui, name).variant("small").nowrap());
-        let pill = pill.variant(move || if mic.get().mode == mode { "selected" } else { "" });
-        modes = modes.child(kit::radio(pill, name.to_owned(), move || mic.get().mode == mode, move || stage::set_mode(&f, mode)));
-    }
-    let modes = modes.semantics(remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Group).label(t("Talk by")));
     let held = Signal::new(false);
     let (u, f3) = (ui.clone(), fs.clone());
     let hold = show(ui, move || mic.get().mode == VoiceMode::Ptt, move || kit::hold(round(&u, RoundIcon::Hold, move || held.get()), &f3, held)).el();
-    let earlier_btn = kit::switch(w::text(ui, t("Earlier messages")).variant("small").padding(Insets::symmetric(unit, unit * 2.0)), || t("Earlier messages").to_owned(), move || history.get(), move || history.update(|h| *h = !*h));
+    let earlier_btn = kit::switch(w::row(ui).padding(Insets::all(unit * 1.5)).child(w::icon(ui, w::Icon::Clock, 18.0)), || t("Earlier messages").to_owned(), move || history.get(), move || history.update(|h| *h = !*h));
     let tools = w::wrap(ui)
         .gap(unit * 2.0)
         .align(Align::Center)
         .justify(Justify::Center)
         .child(deaf)
-        .child(modes)
+        .child(crate::views::voice::talk_mode(ui, fs))
         .child(hold)
         .child(stage::share_controls(ui, fs))
-        .child(earlier_btn)
-        .child(common::settings_button(ui, fs))
-        .child(common::leave_button(ui, fs));
+        .child(earlier_btn);
     // The composer first, as in the picture, and the rest of the controls under it.
     w::column(ui)
         .fill_width()

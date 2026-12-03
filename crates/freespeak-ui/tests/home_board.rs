@@ -750,7 +750,7 @@ fn the_ring_leaves_room_for_the_composer_in_a_short_phone_viewport() {
                 && has(a, "Deafen")
         });
         if height < 440.0 {
-            assert!(!has(&app, "THE RING"), "the ring should step aside");
+            assert!(app.node(Role::Group, "The ring").is_none(), "the ring should step aside");
         }
         let bounds = |name: &str| {
             let node = app.reader_view().into_iter().find(|node| node.name.as_deref() == Some(name));

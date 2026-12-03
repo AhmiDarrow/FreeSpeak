@@ -60,7 +60,7 @@ fn chat_menu_shortcuts_fit_the_open_submenu() {
         if let Some(dir) = std::env::var_os("FREESPEAK_THEME_SHOTS") {
             run.shot(&std::path::PathBuf::from(dir).join(format!("reply-{theme}-{skin}.png")));
         }
-        assert!(run.app.press(Role::Button, "Chat panel options"));
+        assert!(run.app.press(Role::Button, "Hub menu"));
         run.settle(2);
         assert!(run.app.press(Role::MenuItem, "Text nodes"));
         run.app.key(remedy_ui::input::KeyEvent::press(

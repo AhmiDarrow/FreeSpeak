@@ -114,7 +114,7 @@ fn a_phone_camp() {
     populate(&mut w);
     speak(&w.fs, "River Crow");
     shot(&mut w, "campfire-phone");
-    for part in ["general, voice node", "lounge, text node", "mic", "deafen", "talk by", "theme"] {
+    for part in ["general, voice node", "lounge, text node", "mic", "deafen", "talk by", "hub menu"] {
         assert!(has(&w.app, part), "{part:?} on a phone");
     }
     let problems = audit(&w);

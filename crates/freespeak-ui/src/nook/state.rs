@@ -117,18 +117,20 @@ impl Book {
             .map_err(|e| e.to_string())
     }
 
+    /// The mascot shown in `theme`, or "" for none: a built-in theme without its own
+    /// resident (Clean) has no mascot until the person picks one.
     pub fn companion(&self, theme: &str) -> String {
         self.pinned
             .as_ref()
             .or_else(|| self.theme_pets.get(theme))
             .cloned()
             .unwrap_or_else(|| {
-                super::catalog::RESIDENTS
-                    .iter()
-                    .find(|r| r.theme == theme)
-                    .unwrap_or(&super::catalog::RESIDENTS[0])
-                    .id
-                    .into()
+                let residents = &super::catalog::RESIDENTS;
+                match residents.iter().find(|r| r.theme == theme) {
+                    Some(r) => r.id.into(),
+                    None if crate::themes::find(theme).is_some() => String::new(),
+                    None => residents[0].id.into(),
+                }
             })
     }
 }

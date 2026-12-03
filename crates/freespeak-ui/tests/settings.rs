@@ -736,6 +736,7 @@ fn animated_backgrounds_save_and_set_the_ambient_budget() {
     flip(&mut app, "Node sidebar on the right");
     flip(&mut app, "Screen sharing panel on the left");
     let layout = saved(&tmp);
-    assert!(!layout.navigation_right && !layout.nodes_right && layout.share_left);
+    assert!(!layout.navigation_right && !layout.nodes_right);
+    assert_eq!(layout.share_panel.dock, freespeak_core::settings::PanelDock::Left);
 
 }

@@ -127,7 +127,7 @@ fn phone_can_open_the_current_node_menu_from_the_header() {
     populate(&mut phone);
     phone.fs.act(|m| m.change_settings(|s| s.skin = "light".into()));
     phone.settle(4);
-    assert!(phone.press("Options for text node General"));
+    assert!(phone.menu(&["Hub menu", "# General"]));
     assert!(phone.app.find(Role::MenuItem, "Copy node name").is_some());
     if std::env::var_os("FREESPEAK_THEME_SHOTS").is_some() {
         phone.shot(&shots_dir().join("metro-light-phone-node-menu.png"));

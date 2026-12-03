@@ -38,10 +38,13 @@ fn constellation_interactions() {
     assert!(s.volume(cedar) < v0, "turned down for me");
     // The dock.
     let before = s.muted();
-    assert!(s.press_named("Mic"));
+    assert!(s.press_named("Mic o"));
     assert_ne!(s.muted(), before);
-    assert!(s.press_named("Mic"));
-    assert!(s.press_named("Open mic"));
+    assert!(s.press_named("Mic o"));
+    assert!(s.app.press(remedy_ui::a11y::Role::Button, "VAD") || s.app.press(remedy_ui::a11y::Role::Button, "PTT"));
+    s.settle(2);
+    assert!(s.app.press(remedy_ui::a11y::Role::MenuItemRadio, "Open mic"));
+    s.settle(2);
     assert_eq!(s.fs.with(|m| m.settings.voice_mode), freespeak_core::voice::VoiceMode::Open);
     let lounge = s.room("Lounge");
     stage::open_text(&s.fs, lounge);

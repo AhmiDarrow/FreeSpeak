@@ -21,7 +21,7 @@ use std::rc::Rc;
 use remedy_ui::a11y::{Action, Role, Semantics};
 use remedy_ui::core::{Color, CornerRadii, Insets, Point, Rect, Size, Vec2};
 use remedy_ui::input::PointerPhase;
-use remedy_ui::layout::{Align, Justify, Length, Position};
+use remedy_ui::layout::{Align, Length, Position};
 use remedy_ui::paint::{Brush, Path, Stop};
 use remedy_ui::reactive::{Memo, Signal};
 use remedy_ui::style::{States, StylePatch, Theme};
@@ -33,7 +33,7 @@ use crate::fs::Fs;
 use crate::lang::t;
 use crate::stage::{self, Person, Room};
 use crate::themes::metro::kit;
-use crate::themes::{common, ThemeInfo};
+use crate::themes::ThemeInfo;
 use crate::tf;
 use crate::views::ins;
 use crate::views::voice::MAX_VOLUME;
@@ -146,7 +146,6 @@ fn desk_el(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
             let nodes = crate::views::Sidebar::Nodes;
             let side = w::column(&u2).width(196.0)
                 .layout(|l| { l.shrink = 0.0; l.min_height = Length::Px(0.0); })
-                .child(w::row(&u2).justify(Justify::End).child(nodes.move_button(&u2, &f2)))
                 .child(decks(&u2, &f2, false).grow(1.0));
             let content = w::row(&u2).grow(1.0).align(Align::Stretch).gap(unit * 4.0)
                 .layout(|l| l.min_width = Length::Px(0.0))
@@ -265,7 +264,7 @@ fn lamp(cx: &mut PaintCx<'_>, size: Size) {
     cx.list.fill_rounded(glass, CornerRadii::all(7.0), kit::vgrad(glass, rgb(0xfff6e0), wood::lamp()));
 }
 
-/// The space's name in a brass plate's letters, with Theme, Settings and Leave.
+/// The space's name in a brass plate's letters, and the whole chat's button.
 fn header(ui: &Ui, fs: &Fs, full: Signal<bool>, wide: bool) -> El {
     let unit = ui.theme().spacing.unit;
     let now = stage::now(fs);
@@ -274,25 +273,16 @@ fn header(ui: &Ui, fs: &Fs, full: Signal<bool>, wide: bool) -> El {
         .truncate()
         .semantics(Semantics::new(Role::Heading(1)))
         .style(StylePatch::new().text_size(28.0).weight(700.0).foreground(rgb(0xf6ecd9)));
-    let sub = w::text(ui, move || now.with(|n| n.as_ref().map(|n| n.sub.clone()).unwrap_or_default())).nowrap().truncate().variant("small");
-    let words = w::column(ui).gap(0.0).grow(1.0).layout(|l| l.min_width = Length::Px(0.0)).child(title).child(sub);
-    let toggle = w::button(ui, move || if full.get() { t("Back to the desk").to_owned() } else { t("All messages").to_owned() }, move || full.update(|v| *v = !*v)).variant("quiet");
-    w::tooltip(&toggle, t("The full chat: replies, edits, files and reactions"));
+    let words = w::column(ui).gap(0.0).grow(1.0).layout(|l| l.min_width = Length::Px(0.0)).child(title);
+    let toggle = crate::views::icon_key(ui, w::Icon::Note, move || if full.get() { t("Back to the desk") } else { t("All messages") }.to_owned(), || t("The full chat: replies, edits, files and reactions").to_owned(), move || full.update(|v| *v = !*v)).variant("quiet");
     // The trust strip supplies the theme switch and Invite in both views.
-    if !wide {
-        // A phone: the buttons go under the name, wrapping as they need.
-        let buttons = w::wrap(ui).gap(unit).align(Align::Center).fill_width().child(toggle).child(common::settings_button(ui, fs)).child(common::leave_button(ui, fs));
-        return w::column(ui).fill_width().gap(unit).padding(ins(unit * 3.0, unit * 3.0, unit * 2.0, unit * 3.0)).child(words.fill_width()).child(buttons);
-    }
     w::row(ui)
         .fill_width()
         .align(Align::Center)
         .gap(unit * 2.0)
-        .padding(ins(unit * 3.0, unit * 4.0, unit * 3.0, unit * 5.0))
+        .padding(if wide { ins(unit * 3.0, unit * 4.0, unit * 3.0, unit * 5.0) } else { ins(unit * 3.0, unit * 3.0, unit * 2.0, unit * 3.0) })
         .child(words)
         .child(toggle)
-        .child(common::settings_button(ui, fs))
-        .child(common::leave_button(ui, fs))
 }
 
 // ----- Decks -----
@@ -566,9 +556,7 @@ fn table(ui: &Ui, fs: &Fs, phone: bool) -> El {
         }
         let in_voice = now.with(|n| n.as_ref().is_some_and(|n| n.voice_room.is_some()));
         let p = TextPaint { size: 13.0, weight: 400.0, color: rgb(0xe9dcc4), mono: true };
-        if in_voice {
-            cx.text(t("closer is louder"), Point::new(c.x, s.height - 12.0), Vec2::new(0.5, 1.0), p);
-        } else {
+        if !in_voice {
             cx.text(t("Press a deck to be dealt into a voice node"), c, Vec2::new(0.5, 0.5), p);
         }
     })
@@ -770,14 +758,13 @@ fn tile(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, leaf: u32, name: &str, fp: 
 fn envelope(ui: &Ui, fs: &Fs) -> El {
     let unit = ui.theme().spacing.unit;
     let seal = w::canvas(ui, crate::themes::notebook::wax_seal).width(84.0).height(84.0).layout(|l| l.shrink = 0.0).semantics(Semantics::new(Role::Image).label(t("Wax seal").to_owned()));
-    let words = w::text(ui, t("sealed end to end")).nowrap().style(StylePatch::new().foreground(wood::lamp()).text_size(15.0)).semantics(Semantics::new(Role::Group).hidden(true));
     w::row(ui)
         .fill_width()
         .align(Align::Center)
         .gap(unit * 3.0)
         .padding(ins(unit, unit * 2.0, unit, 0.0))
         .child(seal)
-        .child(w::column(ui).grow(1.0).gap(unit).layout(|l| l.min_width = Length::Px(0.0)).child(words).child(stage::trust_strip(ui, fs)))
+        .child(w::column(ui).grow(1.0).gap(unit).layout(|l| l.min_width = Length::Px(0.0)).child(stage::trust_strip(ui, fs)))
 }
 
 // ----- Notes -----
@@ -937,7 +924,6 @@ fn bar(ui: &Ui, fs: &Fs, full: Signal<bool>, wide: bool) -> El {
             .fill_width()
             .gap(unit * 2.0)
             .align(Align::Center)
-            .child(w::text(&u, t("Write a note")).nowrap().style(StylePatch::new().foreground(rgb(0xe9dcc4)).mono(true)))
             .child(stage::composer(&u, &f).grow(1.0))
     })
     .el()

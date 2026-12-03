@@ -130,7 +130,8 @@ fn stage(ui: &Ui, fs: &Fs, win: &Window) -> El {
         .fill_width()
         .align(Align::Stretch)
         .layout(|l| l.min_height = Length::Px(0.0))
-        .child(shelf(ui, fs))
+        // The jar needs its room; the rail leads to the other hubs and friends too.
+        .child(crate::settings::hide_when(shelf(ui, fs), { let width = fs.width; move || width.get() < 960.0 }))
         .child(centre)
         .child(controls_column(ui, fs))
         .child(drop_panel(ui, fs));
@@ -271,9 +272,6 @@ enum Content {
 enum Icon {
     Mic,
     Deafen,
-    Ptt,
-    Vad,
-    Open,
     Hold,
     Share,
 }
@@ -583,18 +581,6 @@ fn icon(cx: &mut PaintCx<'_>, i: Icon, base: Point, s: f32, lit: f32) {
             pen::stroke(cx, pen::smooth(&sp, false), 1.2 * s, c("#5a3a18"));
             pen::fill(cx, pen::ellipse(Point::new(base.x - 6.0 * s, base.y - 2.0 * s), 12.0 * s, 3.5 * s), pen::linear(Point::new(0.0, base.y - 5.0 * s), Point::new(0.0, base.y), &[(0.0, c("#c9d6a8")), (1.0, c("#7d8a5c"))]));
         }
-        Icon::Ptt => mushroom(cx, base, 0.24 * s, c("#e08a2e"), lit, 11),
-        Icon::Vad => {
-            sprout(cx, base, 0.26 * s, 4, 0.0);
-            for k in 1..3 {
-                let r = 6.0 * s * k as f32;
-                let mut a = Path::new();
-                a.move_to(kit::on_circle(Point::new(base.x + 6.0 * s, base.y - 22.0 * s), r, -0.6));
-                a.quad_to(kit::on_circle(Point::new(base.x + 6.0 * s, base.y - 22.0 * s), r * 1.1, 0.0), kit::on_circle(Point::new(base.x + 6.0 * s, base.y - 22.0 * s), r, 0.6));
-                pen::stroke(cx, a, 1.2 * s, ink::glow().with_alpha(0.8));
-            }
-        }
-        Icon::Open => flower(cx, Point::new(base.x, base.y - 18.0 * s), 9.0 * s, if on { 1.0 } else { 0.4 }, 0),
         Icon::Hold => mushroom(cx, base, 0.32 * s, c("#c43d4f"), lit, 5),
         Icon::Share => {
             // A little screen with a leaf on it.
@@ -1352,10 +1338,12 @@ fn drop_panel(ui: &Ui, fs: &Fs) -> El {
         .style(StylePatch::new().background(ink::panel()))
         .align(Align::Center)
         .child(title)
-        .child(drop)
-        .child(w::text(ui, t("Earlier")).variant("caption"))
-        .child(w::scroll(ui).fill_width().child(w::column(ui).fill_width().gap(unit * 2.0).child(earlier).child(kit::older(ui, fs, said, shown))))
-        .child(stage::composer(ui, fs).fill_width())
+        // One page, so in a short window the drop scrolls away and the message box stays.
+        .child(w::scroll(ui).fill_width().grow(1.0).layout(|l| l.min_height = Length::Px(0.0)).child(w::column(ui).fill_width().gap(unit * 2.0).align(Align::Center)
+            .child(drop)
+            .child(w::text(ui, t("Earlier")).variant("caption"))
+            .child(earlier).child(kit::older(ui, fs, said, shown))))
+        .child(stage::composer(ui, fs).fill_width().layout(|l| l.shrink = 0.0))
 }
 
 fn water_drop(cx: &mut PaintCx<'_>, r: Rect) {
@@ -1393,26 +1381,19 @@ fn control_shelf(ui: &Ui, fs: &Fs) -> El {
     let mic = kit::mic(fs);
     let f1 = fs.clone();
     let mic_jar = kit::switch(
-        control_jar(ui, Icon::Mic, move || !mic.get().muted, move || if mic.get().muted { t("Mic off").to_owned() } else { t("Mic on").to_owned() }),
+        control_jar(ui, Icon::Mic, move || !mic.get().muted, w::Icon::Mic, move || mic.get().muted),
         move || if mic.get().muted { t("Mic off").to_owned() } else { t("Mic on").to_owned() },
         move || !mic.get().muted,
         move || stage::toggle_mic(&f1),
     );
     w::tooltip(&mic_jar, crate::stage::mic_tip(fs));
     let f2 = fs.clone();
-    let deaf = kit::switch(control_jar(ui, Icon::Deafen, move || mic.get().deafened, || t("Deafen").to_owned()), || t("Deafen").to_owned(), move || mic.get().deafened, move || stage::toggle_deafen(&f2));
+    let deaf = kit::switch(control_jar(ui, Icon::Deafen, move || mic.get().deafened, w::Icon::Headphones, move || mic.get().deafened), || t("Deafen").to_owned(), move || mic.get().deafened, move || stage::toggle_deafen(&f2));
     w::tooltip(&deaf, t("Stop hearing everyone. Your microphone is not changed."));
-    let mut modes = w::row(ui).gap(unit * 2.0);
-    for (mode, icon, name) in [(VoiceMode::Ptt, Icon::Ptt, "PTT"), (VoiceMode::Vad, Icon::Vad, "VAD"), (VoiceMode::Open, Icon::Open, t("Open mic"))] {
-        let f = fs.clone();
-        let jar = control_jar(ui, icon, move || mic.get().mode == mode, move || name.to_owned());
-        modes = modes.child(kit::radio(jar, name.to_owned(), move || mic.get().mode == mode, move || stage::set_mode(&f, mode)));
-    }
-    let modes = modes.semantics(remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Group).label(t("Talk by")));
     let held = Signal::new(false);
     let (u, f3) = (ui.clone(), fs.clone());
     let hold = show(ui, move || mic.get().mode == VoiceMode::Ptt, move || {
-        kit::hold(control_jar(&u, Icon::Hold, move || held.get(), || t("Hold to talk").to_owned()), &f3, held)
+        kit::hold(control_jar(&u, Icon::Hold, move || held.get(), w::Icon::Mic, || false), &f3, held)
     })
     .el();
     let share = w::row(ui)
@@ -1422,7 +1403,6 @@ fn control_shelf(ui: &Ui, fs: &Fs) -> El {
         .style(StylePatch::new().background(ink::tag()).radius(10.0))
         .child(w::canvas(ui, |cx| small_jar(cx, Rect::from_origin_size(Point::ZERO, cx.size), 1, 0.0, Content::Icon(Icon::Share))).width(40.0).height(48.0))
         .child(stage::share_controls(ui, fs));
-    let more = w::column(ui).gap(unit).child(common::settings_button(ui, fs)).child(common::leave_button(ui, fs));
     let row = w::wrap(ui)
         .fill_width()
         .gap(unit * 3.0)
@@ -1430,10 +1410,9 @@ fn control_shelf(ui: &Ui, fs: &Fs) -> El {
         .justify(Justify::Center)
         .child(mic_jar)
         .child(deaf)
-        .child(modes)
+        .child(crate::views::voice::talk_mode(ui, fs))
         .child(hold)
-        .child(share)
-        .child(more);
+        .child(share);
     ui.el("terrarium_controls")
         .fill_width()
         .paint(|cx| {
@@ -1445,7 +1424,7 @@ fn control_shelf(ui: &Ui, fs: &Fs) -> El {
 }
 
 /// A little control jar with its label under it, lit (glowing, fireflies) while `lit()`.
-fn control_jar(ui: &Ui, icon_kind: Icon, lit: impl Fn() -> bool + 'static, label: impl Fn() -> String + 'static) -> El {
+fn control_jar(ui: &Ui, icon_kind: Icon, lit: impl Fn() -> bool + 'static, name: w::Icon, off: impl Fn() -> bool + 'static) -> El {
     let lit = std::rc::Rc::new(lit);
     let l2 = lit.clone();
     let pic = w::canvas(ui, move |cx| {
@@ -1459,12 +1438,11 @@ fn control_jar(ui: &Ui, icon_kind: Icon, lit: impl Fn() -> bool + 'static, label
     .width(58.0)
     .height(68.0);
     let unit = ui.theme().spacing.unit;
-    let words = w::text(ui, label).variant("small").nowrap();
     let tag = ui
         .el("terrarium_tag")
         .padding(Insets::symmetric(2.0, unit * 2.0))
         .style(move || StylePatch::new().background(ink::tag()).radius(5.0).border(if lit() { ink::glow() } else { c("#6b4a30") }).border_width(1.0))
-        .child(words);
+        .child(crate::views::glyphs::struck(w::row(ui).child(w::icon(ui, name, 14.0)), 16.0, off));
     w::column(ui).align(Align::Center).gap(unit).child(pic).child(tag)
 }
 
@@ -1472,9 +1450,6 @@ fn icon_name(i: Icon) -> &'static str {
     match i {
         Icon::Mic => "mic",
         Icon::Deafen => "deafen",
-        Icon::Ptt => "ptt",
-        Icon::Vad => "vad",
-        Icon::Open => "open-mic",
         Icon::Hold => "hold",
         Icon::Share => "share",
     }

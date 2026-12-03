@@ -57,9 +57,9 @@ fn a_plugin_is_added_and_its_command_and_panel_work() {
     assert!(wait(&mut run, |r| rolled(r, "I rolled 2d6: ") == 1), "the roll was sent");
     assert_eq!(rolled(&run, "/roll"), 0, "the command itself is not sent");
 
-    // Its panel, from the rail.
+    // Its panel, from the rail's menu.
     assert!(wait(&mut run, |r| r.fs.with(|m| m.plugins.views.contains_key("dice-and-watchwords"))));
-    assert!(run.press("Dice"), "{:?}", run.names());
+    assert!(run.menu(&["App menu", "Dice"]), "{:?}", run.names());
     assert_eq!(run.fs.overlay.get_untracked().ok(), Some(Overlay::Plugin));
     assert!(run.has("Rolls so far: 1"), "{:?}", run.names());
     assert!(run.press("d20"));
@@ -90,7 +90,7 @@ fn a_mod_uses_remedyui_form_values_and_native_controls_through_its_grants() {
     }"#).unwrap();
     run.fs.act(|m| { m.plugin_open_file(&file); m.plugin_approve(); });
     assert!(wait(&mut run, |r| r.fs.with(|m| m.plugins.views.contains_key("forms"))));
-    assert!(run.press("Mod tools"));
+    assert!(run.menu(&["App menu", "Mod tools"]));
     run.settle(3);
     let input = run.app.find(Role::TextInput, "Poll question").unwrap_or_else(|| panic!("{:?}", run.names()));
     input.focus();

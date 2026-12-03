@@ -22,6 +22,7 @@ use crate::model::{Model, Screen};
 
 pub mod arcade;
 pub mod campfire;
+pub mod clean;
 pub mod constellation;
 pub mod harbor;
 pub mod metro;
@@ -90,6 +91,7 @@ pub fn all() -> &'static [ThemeInfo] {
             terrarium::info(),
             constellation::info(),
             river::info(),
+            clean::info(),
         ]
     })
 }
@@ -97,7 +99,7 @@ pub fn all() -> &'static [ThemeInfo] {
 /// The built-in themes that are finished: they match their concept pictures and pass
 /// the conformance checks (`tests/themes.rs`). A new built-in theme stays out of this
 /// list as a draft until it does (docs/design/themes.md, "Finished themes").
-pub const FINISHED: &[&str] = &[TRADITIONAL, "metro", "notebook", "treehouse", "terrarium", "arcade", "radio", "studio", "constellation", "campfire", "harbor", "river", "tabletop"];
+pub const FINISHED: &[&str] = &[TRADITIONAL, "metro", "notebook", "treehouse", "terrarium", "arcade", "radio", "studio", "constellation", "campfire", "harbor", "river", "tabletop", clean::ID];
 
 /// Whether the built-in theme `id` is finished (see [`FINISHED`]).
 pub fn is_finished(id: &str) -> bool {
@@ -333,7 +335,8 @@ pub fn session_screen(ui: &Ui, workspace: &Fs, win: &Window) -> El {
             holder.clear();
             let el = if blocked {
                 common::blocked(&u, &f2)
-            } else if id == TRADITIONAL {
+            } else if id == TRADITIONAL || id == clean::ID {
+                // Their own layout has Home in its sidebar.
                 traditional_stage(&u, &f2, &w)
             } else {
                 let (stage_ui, stage_fs, stage_window) = (u.clone(), f2.clone(), w.clone());
@@ -353,6 +356,7 @@ pub fn session_screen(ui: &Ui, workspace: &Fs, win: &Window) -> El {
         });
     });
     let panels = crate::panels::workspace(ui, workspace, win, body);
+    let panels = crate::views::share::watch_form(ui, workspace, win, panels);
     crate::nook::roaming::workspace(ui, workspace, panels)
 }
 
@@ -441,7 +445,7 @@ mod tests {
         let ids: HashSet<_> = all().iter().map(|t| t.id).collect();
         assert_eq!(ids.len(), all().len());
         assert_eq!(all()[0].id, TRADITIONAL);
-        assert_eq!(all().len(), 13);
+        assert_eq!(all().len(), 14);
     }
 
     #[test]

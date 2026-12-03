@@ -86,6 +86,9 @@ fn arcade_menu_and_joystick() {
 #[test]
 fn arcade_crowded_rtl_and_phone() {
     let mut rig = Rig::new("1280x800", "arcade");
+    // A hub opens on its Home; the theme is on screen once a node is.
+    freespeak_ui::stage::open_text(&rig.fs, freespeak_core::rooms::GENERAL_TEXT_ROOM_ID);
+    rig.settle(4);
     let general = rig.fs.with(|m| freespeak_ui::stage::rooms_of(m).into_iter().find(|r| r.voice).map(|r| r.name)).unwrap_or_default();
     let rooms: Vec<(String, bool)> = (0..18).map(|i| (format!("Level {i} with a rather long name"), i % 2 == 0)).collect();
     let refs: Vec<(&str, bool)> = rooms.iter().map(|(n, v)| (n.as_str(), *v)).collect();

@@ -17,7 +17,7 @@ use remedy_ui::a11y::{Action, Role, Semantics};
 use remedy_ui::core::{Color, CornerRadii, Insets, Point, Rect};
 use remedy_ui::layout::{Align, Justify, Length};
 use remedy_ui::paint::{Blend, Brush, Image, Item, Sampling, Stop};
-use remedy_ui::reactive::{untrack, Effect, Memo, Signal};
+use remedy_ui::reactive::{untrack, Memo, Signal};
 use remedy_ui::style::{States, Style};
 use remedy_ui::widgets as w;
 use remedy_ui::{show, El, PaintCx, Ui, Window};
@@ -1147,6 +1147,7 @@ pub fn plank_button(el: El, d: Deco, seed: u64) -> El {
         })
         .layout(|l| {
             l.min_height = Length::Px(34.0);
+            l.min_width = Length::Px(46.0);
         })
 }
 
@@ -1154,35 +1155,8 @@ pub fn plank_button(el: El, d: Deco, seed: u64) -> El {
 /// room's volumes: the controls bar, each button dressed by `deco`.
 pub fn controls(ui: &Ui, fs: &Fs, d: Deco, now: Memo<Option<Now>>, people: Memo<Vec<Person>>) -> El {
     let unit = ui.theme().spacing.unit;
-    let f = fs.clone();
-    let muted = move || now.get().is_some_and(|n| n.muted);
-    let mic = w::button(ui, move || if muted() { t("Mic off").to_owned() } else { t("Mic on").to_owned() }, move || stage::toggle_mic(&f));
-    let m2 = mic.clone();
-    let mic = plank_button(mic, d, 11).bind(move || m2.state(States::CHECKED, !muted()));
-    w::tooltip(&mic, crate::stage::mic_tip(fs));
-    let f = fs.clone();
-    let deaf = move || now.get().is_some_and(|n| n.deafened);
-    let deafen = w::button(ui, t("Deafen"), move || stage::toggle_deafen(&f)).semantics(move || Semantics::new(Role::Button).label(t("Deafen").to_owned()).checked(deaf()).action(Action::Click));
-    let d2 = deafen.clone();
-    let deafen = plank_button(deafen, d, 12).bind(move || d2.state(States::CHECKED, deaf()));
-    w::tooltip(&deafen, t("Stop hearing everyone. Your microphone is not changed."));
-
-    let modes = [VoiceMode::Ptt, VoiceMode::Vad, VoiceMode::Open];
-    let idx = Signal::new(1usize);
-    let _ = Effect::new(move || {
-        let m = now.get().map_or(VoiceMode::Vad, |n| n.mode);
-        idx.set_if_changed(modes.iter().position(|x| *x == m).unwrap_or(1));
-    });
-    let f = fs.clone();
-    let _ = Effect::new(move || {
-        let mode = modes[idx.get().min(2)];
-        untrack(|| {
-            if now.get().is_some_and(|n| n.mode != mode) {
-                stage::set_mode(&f, mode);
-            }
-        });
-    });
-    let seg = w::segmented(ui, t("Talk by"), &["PTT", "VAD", t("Open mic")], idx);
+    let mic = plank_button(crate::views::voice::mic_button(ui, fs), d, 11);
+    let deafen = plank_button(crate::views::voice::deafen_button(ui, fs), d, 12);
     let (u, f) = (ui.clone(), fs.clone());
     // Held by the pointer, Space or Enter; a screen reader's click talks until the next.
     let hold = show(ui, move || now.get().is_some_and(|n| n.mode == VoiceMode::Ptt), move || {
@@ -1197,7 +1171,7 @@ pub fn controls(ui: &Ui, fs: &Fs, d: Deco, now: Memo<Option<Now>>, people: Memo<
         .justify(Justify::Center)
         .child(mic)
         .child(deafen)
-        .child(seg)
+        .child(crate::views::voice::talk_mode(ui, fs))
         .child(hold)
         .child(stage::share_controls(ui, fs))
         .child(people_button(ui, fs, d, now, people))
@@ -1207,8 +1181,7 @@ pub fn controls(ui: &Ui, fs: &Fs, d: Deco, now: Memo<Option<Now>>, people: Memo<
 /// for me, in a popover.
 pub fn people_button(ui: &Ui, fs: &Fs, d: Deco, now: Memo<Option<Now>>, people: Memo<Vec<Person>>) -> El {
     let open = Signal::new(false);
-    let b = plank_button(w::button(ui, t("Volumes"), move || open.update(|o| *o = !*o)), d, 14);
-    w::tooltip(&b, t("How loud each person in your voice node is for you"));
+    let b = plank_button(crate::views::icon_key(ui, w::Icon::Volume, || t("Volumes").to_owned(), || t("How loud each person in your voice node is for you").to_owned(), move || open.update(|o| *o = !*o)), d, 14);
     let (u, f, anchor) = (ui.clone(), fs.clone(), b.clone());
     let current: Rc<RefCell<Option<El>>> = Rc::default();
     let holder = ui.el("volumes_popover").bind(move || {
@@ -1261,30 +1234,26 @@ fn volumes(ui: &Ui, fs: &Fs, now: Memo<Option<Now>>, people: Memo<Vec<Person>>) 
     w::scroll(ui).layout(|l| l.max_height = Length::Px(420.0)).child(col_el)
 }
 
-/// The bar along the top: the space's name, FreeSpeak's own trust strip, then Theme,
-/// Settings and Leave.
+/// The bar along the top: the space's name and FreeSpeak's own trust strip.
 pub fn top_bar(ui: &Ui, fs: &Fs, now: Memo<Option<Now>>, wide: bool) -> El {
     let unit = ui.theme().spacing.unit;
     let title = w::column(ui)
         .gap(0.0)
         .child(w::heading(ui, 2, move || now.get().map(|n| n.title).unwrap_or_default()).truncate())
-        .child(w::text(ui, move || now.get().map(|n| n.sub).unwrap_or_default()).variant("small").truncate())
         .layout(|l| {
             l.min_width = Length::Px(0.0);
             l.shrink = 1.0;
         });
-    // The trust strip carries the theme switch already.
-    let buttons = w::row(ui).gap(unit).align(Align::Center).child(common::settings_button(ui, fs)).child(common::leave_button(ui, fs));
     let strip = stage::trust_strip(ui, fs).layout(|l| l.min_width = Length::Px(0.0));
     if wide {
         // The space's name keeps room to be read; the strip wraps onto a second line first.
-        w::row(ui).fill_width().gap(unit * 3.0).align(Align::Center).padding(Insets::symmetric(unit * 2.0, unit * 3.0)).child(title.grow(1.0).layout(|l| l.min_width = Length::Px(180.0))).child(strip.layout(|l| l.shrink = 1.0)).child(buttons)
+        w::row(ui).fill_width().gap(unit * 3.0).align(Align::Center).padding(Insets::symmetric(unit * 2.0, unit * 3.0)).child(title.grow(1.0).layout(|l| l.min_width = Length::Px(180.0))).child(strip.grow(1.0).layout(|l| l.shrink = 1.0))
     } else {
         w::column(ui)
             .fill_width()
             .gap(unit)
             .padding(Insets::symmetric(unit * 1.5, unit * 2.0))
-            .child(w::row(ui).fill_width().gap(unit * 2.0).align(Align::Center).child(title.grow(1.0)).child(buttons))
+            .child(title.fill_width())
             .child(strip)
     }
 }
@@ -1414,7 +1383,7 @@ pub struct Shell {
 
 pub fn shell(ui: &Ui, fs: &Fs, win: &Window, s: Shell) -> El {
     let width = fs.width;
-    let wide = Memo::new(move || width.get() >= 720.0);
+    let wide = Memo::new(move || width.get() >= 960.0);
     let body = w::column(ui).grow(1.0).fill_width().layout(|l| l.min_height = Length::Px(0.0));
     let holder = body.clone();
     let (u, f, win) = (ui.clone(), fs.clone(), win.clone());
@@ -1467,18 +1436,6 @@ pub fn shell(ui: &Ui, fs: &Fs, win: &Window, s: Shell) -> El {
             let _ = holder.clone().child(top).child(share).child(mid).child(bar);
         });
     })
-}
-
-/// Keep the placement control inside the themed sidebar.
-pub fn node_sidebar(ui: &Ui, fs: &Fs, deco: Deco, body: El, wide: bool) -> El {
-    let body = if wide {
-        w::column(ui).gap(ui.theme().spacing.unit).layout(|l| l.min_height = Length::Px(0.0))
-            .child(w::row(ui).justify(Justify::End).child(crate::views::Sidebar::Nodes.move_button(ui, fs)))
-            .child(body.grow(1.0))
-    } else {
-        body
-    };
-    panel(ui, deco, body)
 }
 
 /// A side panel of the shell: dark wood (or deck) with padding.

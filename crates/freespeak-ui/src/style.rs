@@ -87,6 +87,7 @@ pub fn sheet(t: &Theme) -> StyleSheet {
     s.rule("label", Some("small"), States::NONE, StylePatch::new().foreground(c.muted).text_size(small));
     s.rule("label", Some("ok"), States::NONE, StylePatch::new().foreground(c.ok).text_size(small));
     s.rule("label", Some("warn"), States::NONE, StylePatch::new().foreground(c.warn).text_size(small));
+    s.rule("icon_button", Some("needs-you"), States::NONE, StylePatch::new().foreground(ensure_contrast(c.warn, c.card, AA)).border(c.warn));
     s.rule("label", Some("danger"), States::NONE, StylePatch::new().foreground(c.danger).text_size(small));
     s.rule("label", Some("bot-text"), States::NONE, StylePatch::new().foreground(c.text));
     let panel = mix(c.bg, c.card, 0.62);
@@ -147,7 +148,11 @@ pub fn sheet(t: &Theme) -> StyleSheet {
     s.rule("row", Some("icon-button"), States::NONE, StylePatch::new().background(raised).border(d.line).border_width(1.0).radius(r));
     s.rule("row", Some("icon-button"), States::HOVER, StylePatch::new().background(d.hover));
     s.rule("column", Some("stage"), States::NONE, StylePatch::new().background(rail));
-    s.rule("column", Some("share-side"), States::NONE, StylePatch::new().background(rail));
+    s.rule("share_tile", None, States::NONE, StylePatch::new().background(c.card).border(d.line).border_width(1.0).radius(t.radii.medium));
+    s.rule("share_tile", None, States::HOVER, StylePatch::new().background(d.hover));
+    s.rule("share_tile", None, States::SELECTED, StylePatch::new().background(mix(c.card, c.accent, 0.14)).border(ensure_contrast(c.accent, c.card, 3.0)).border_width(2.0));
+    s.rule("share_tile", None, States::FOCUS_VISIBLE, StylePatch::new().outline(d.focus).outline_width(2.0));
+    s.rule("row", Some("share-picture"), States::NONE, StylePatch::new().background(rail).radius(t.radii.small));
     // The first run's step bars: the steps done lit.
     s.rule("step_bar", None, States::NONE, StylePatch::new().background(raised).radius(2.0));
     s.rule("step_bar", None, States::CHECKED, StylePatch::new().background(c.accent));
@@ -317,9 +322,57 @@ pub fn sheet(t: &Theme) -> StyleSheet {
             .radius(t.radii.medium.max(6.0))
             .shadow(shadow(8.0, 28.0, 0.5)),
     );
+    if effects && c.custom.contains_key(GLASS) {
+        glass(&mut s, t);
+    }
     s
 }
 
+/// A theme that sets this custom colour (Clean) is drawn as frosted glass.
+pub(crate) const GLASS: &str = "freespeak-glass";
+
+/// Black glass: polished slabs over pure black. No haze behind them; the depth is in each
+/// slab's own light: a bright rim along its top edge, a short reflection under it, and a deep
+/// shadow. Off under Lightweight graphics and Stronger contrast, which keep solid surfaces.
+fn glass(s: &mut StyleSheet, t: &Theme) {
+    use remedy_ui::style::{Gradient, GradientStop, Shadow};
+    let c = &t.colors;
+    let white = |alpha: f32| Color::WHITE.with_alpha(alpha);
+    s.rule("row", Some("workspace"), States::NONE, StylePatch::new().background(c.bg).background_layers([]));
+    // The reflection ends well inside the slab, so no wide fade shows bands on black.
+    let shine = Gradient::linear(180.0, [GradientStop::new(white(0.10)), GradientStop::new(white(0.025)).at(0.16), GradientStop::new(Color::TRANSPARENT).at(0.5)]);
+    let rim = BorderSide::new(1.0, white(0.5));
+    let slab = |radius: f32, lift: f32| StylePatch::new().background(Color::rgb8(9, 9, 10)).background_layers([shine.clone()])
+        .border(white(0.17)).border_width(1.0).border_side(BorderEdge::Top, rim).radius(radius)
+        .shadow(Shadow::new(0.0, lift, lift * 2.5, Color::BLACK.with_alpha(0.9)));
+    for (kind, variant) in [("column", Some("rail")), ("column", Some("sidebar")), ("row", Some("conversation-header")),
+        ("column", Some("voice-dock")), ("column", Some("stage")), ("column", Some("composer")),
+        ("card", None), ("row", Some("toolbar")), ("section", Some("settings-panel")), ("wrap", Some("home-toolbar")),
+        ("wrap", Some("settings-toolbar")), ("board_area", None)] {
+        s.rule(kind, variant, States::NONE, slab(t.radii.large, 8.0));
+    }
+    // Blur only where a pane floats over moving content: each blurred element costs a GPU
+    // layer and a pass while a game runs.
+    for kind in ["popover", "dialog"] {
+        s.rule(kind, None, States::NONE, slab(t.radii.large, 18.0).background(Color::rgb8(12, 12, 13).with_alpha(0.86)).backdrop_blur(24.0));
+    }
+    s.rule("menu", None, States::NONE, StylePatch::new().border(white(0.16)).border_side(BorderEdge::Top, rim).radius(t.radii.medium));
+    s.rule("seat", None, States::NONE, slab(t.radii.medium, 6.0));
+    for kind in ["button", "icon_button", "rail_tile"] {
+        s.rule(kind, None, States::NONE, StylePatch::new().background(white(0.06)).background_layers([shine.clone()])
+            .border(white(0.13)).border_width(1.0).border_side(BorderEdge::Top, BorderSide::new(1.0, white(0.28))));
+        s.rule(kind, None, States::HOVER, StylePatch::new().background(white(0.14)).border(white(0.45)));
+        // Quiet controls are bare glyphs until pointed at.
+        s.rule(kind, Some("quiet"), States::NONE, StylePatch::new().background(Color::TRANSPARENT).background_layers([])
+            .border(Color::TRANSPARENT).border_side(BorderEdge::Top, BorderSide::new(1.0, Color::TRANSPARENT)));
+    }
+    // The ring floats on the black itself.
+    s.rule("ring", Some("ring"), States::NONE, StylePatch::new().background(Color::TRANSPARENT));
+    // Status chips keep their colour only in their words: no filled pills.
+    for v in ["ok", "warn"] {
+        s.rule("chip", Some(v), States::NONE, StylePatch::new().background(Color::TRANSPARENT));
+    }
+}
 
 #[cfg(test)]
 mod tests {

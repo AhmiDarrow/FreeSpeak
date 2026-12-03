@@ -91,7 +91,7 @@ impl ShareViewer {
         #[cfg(windows)]
         {
             self.inner.latest().map(|r| {
-                r.map(|p| Picture::packed(p.width, p.height, PixelFormat::Rgba, std::sync::Arc::<[u8]>::from(p.rgba))).map_err(|e| crate::lang::error(&e))
+                r.map(|p| Picture::packed(p.width, p.height, PixelFormat::Rgba, p.rgba)).map_err(|e| crate::lang::error(&e))
             })
         }
         #[cfg(target_os = "linux")]

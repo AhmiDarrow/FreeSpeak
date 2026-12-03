@@ -4,7 +4,7 @@
 use remedy_ui::a11y::{Role, Semantics};
 use remedy_ui::core::Insets;
 use remedy_ui::layout::{Align, Justify};
-use remedy_ui::reactive::{untrack, Memo, Signal};
+use remedy_ui::reactive::{Memo, Signal};
 use remedy_ui::style::States;
 use remedy_ui::widgets::{self as w};
 use remedy_ui::{El, Ui};
@@ -30,10 +30,17 @@ struct Tile {
 
 const OPEN_WIDTH: f32 = 60.0;
 const CLOSED_WIDTH: f32 = 36.0;
+const CLEAN_CLOSED_WIDTH: f32 = 30.0;
 
 pub(crate) fn width(fs: &Fs) -> Memo<f32> {
     let collapsed = super::Sidebar::Navigation.collapsed(fs);
-    Memo::new(move || if collapsed.get() { CLOSED_WIDTH } else { OPEN_WIDTH })
+    let f = fs.clone();
+    // Clean folds the rail to a sliver: just its expand chevron.
+    Memo::new(move || match (collapsed.get(), crate::themes::clean::on_now(&f)) {
+        (true, true) => CLEAN_CLOSED_WIDTH,
+        (true, false) => CLOSED_WIDTH,
+        _ => OPEN_WIDTH,
+    })
 }
 
 /// The rail.
@@ -136,83 +143,19 @@ pub fn rail(ui: &Ui, fs: &Fs) -> El {
         })
     });
     let line = w::divider(ui, false).width(unit * 9.0);
-    let f_jump = fs.clone();
-    let jump = tile(ui, w::icon(ui, w::Icon::ListBullet, 20.0),
-        || t("Quick switcher (Ctrl+K)").to_owned(),
-        move || overlay.get() == Overlay::QuickSwitch, false, None,
-        move || crate::views::navigation::toggle(&f_jump, Overlay::QuickSwitch));
-    let f_catch = fs.clone();
-    let catch_up = tile(ui, w::icon(ui, w::Icon::ListTask, 20.0),
-        || t("Catch up (Ctrl+Shift+K)").to_owned(),
-        move || overlay.get() == Overlay::CatchUp, false, None,
-        move || crate::views::navigation::toggle(&f_catch, Overlay::CatchUp));
     let places = w::column(ui).gap(unit * 2.0).align(Align::Center)
-        .child(home).child(jump).child(catch_up).child(line).child(list);
+        .child(home).child(line).child(list);
     let places = crate::settings::hide_when(places, move || first_run.get());
     let scroller = w::scroll(ui).grow(1.0).fill_width().variant("rail-scroll").child(places);
-    let help = tile(ui, crate::views::glyphs::glyph(ui, crate::views::glyphs::Glyph::Help, 20.0), || t("Help and guide (F1)").to_owned(), move || overlay.get() == Overlay::Help, false, None, move || {
-        overlay.update(|o| *o = if *o == Overlay::Help { Overlay::None } else { Overlay::Help });
-    });
     let settings = tile(ui, crate::views::glyphs::glyph(ui, crate::views::glyphs::Glyph::Sliders, 20.0), || t("Settings").to_owned(), move || overlay.get() == Overlay::Settings, false, None, move || {
         overlay.update(|o| *o = if *o == Overlay::Settings { Overlay::None } else { Overlay::Settings });
-    });
-    // Finding messages, while in a hub.
-    let find = tile(ui, w::icon(ui, w::Icon::Search, 20.0), || t("Find messages (Ctrl+F)").to_owned(), move || overlay.get() == Overlay::Find, false, None, move || {
-        overlay.update(|o| *o = if *o == Overlay::Find { Overlay::None } else { Overlay::Find });
-    });
-    let (screen, f_find) = (fs.revs.screen, fs.clone());
-    let find = crate::settings::hide_when(find, move || {
-        screen.get();
-        f_find.with(crate::model::Model::screen_kind) != 3
-    });
-    let (screen, f_nodes) = (fs.revs.screen, fs.clone());
-    let detached = fs.nodes_detached;
-    let drawer = fs.rooms_open;
-    let nodes = tile(ui, w::icon(ui, w::Icon::External, 20.0),
-        move || if detached.get() { t("Dock node sidebar") } else { t("Pop out node sidebar") }.to_owned(),
-        move || detached.get(), false, None, move || {
-            drawer.set_if_changed(false);
-            detached.update(|v| *v = !*v);
-        });
-    let settings_rev = fs.revs.settings;
-    let nodes = crate::settings::hide_when(nodes, move || {
-        screen.get();
-        settings_rev.get();
-        !super::session::can_detach_nodes() || !f_nodes.with(|m| m.session_ref().is_some_and(|s| !s.is_dm)
-            && (detached.get() || crate::themes::current(m).id != crate::themes::TRADITIONAL))
-    });
-    // A tile for each plugin panel.
-    let panels = w::column(ui).gap(unit * 2.0).align(Align::Center);
-    let (p2, u, f_pl, rev) = (panels.clone(), ui.clone(), fs.clone(), fs.revs.plugins);
-    let panels = panels.bind(move || {
-        rev.get();
-        untrack(|| {
-            p2.clear();
-            for (id, title) in f_pl.with(|m| m.plugins.panels()) {
-                let (f_a, id_a, f_b, id_b) = (f_pl.clone(), id.clone(), f_pl.clone(), id.clone());
-                let active = move || overlay.get() == Overlay::Plugin && f_a.with(|m| m.plugins.open.as_deref() == Some(id_a.as_str()));
-                let tip = title.clone();
-                let el = tile(&u, w::icon(&u, w::Icon::Code, 20.0), move || tip.clone(), active, false, None, move || {
-                    let (id, open) = (id_b.clone(), overlay.get_untracked().ok() == Some(Overlay::Plugin) && f_b.with(|m| m.plugins.open.as_deref() == Some(id_b.as_str())));
-                    if open {
-                        overlay.set(Overlay::None);
-                    } else {
-                        f_b.act_on(crate::model::dirty::PLUGINS, move |m| m.plugins.open = Some(id));
-                        overlay.set(Overlay::Plugin);
-                    }
-                });
-                let _ = p2.clone().child(el);
-            }
-        });
     });
     let mascot = tile(ui, crate::nook::widget(ui, fs), || t("Visit the Nook").to_owned(),
         move || overlay.get() == Overlay::Nook, false, None,
         move || overlay.update(|o| *o = if *o == Overlay::Nook { Overlay::None } else { Overlay::Nook }));
-    let move_rail = super::Sidebar::Navigation.move_button(ui, fs);
-    let workspaces = super::workspaces::rail_button(ui, fs);
     let foot = w::column(ui).gap(unit * 2.0).align(Align::Center)
         .child(w::column(ui).align(Align::Center).child(mascot).child(crate::nook::interaction::rail(ui, fs)))
-        .child(panels).child(nodes).child(move_rail).child(workspaces).child(find).child(help).child(settings);
+        .child(more_menu(ui, fs)).child(settings);
     let collapsed = super::Sidebar::Navigation.collapsed(fs);
     let at_end = super::Sidebar::Navigation.at_end(fs);
     let label = move || if collapsed.get() { t("Expand navigation rail") } else { t("Collapse navigation rail") }.to_owned();
@@ -223,7 +166,7 @@ pub fn rail(ui: &Ui, fs: &Fs) -> El {
         .align(Align::Center).justify(Justify::Center)
         .child(crate::settings::hide_when(w::icon(ui, w::Icon::ChevronLeft, icon_size), points_end))
         .child(crate::settings::hide_when(w::icon(ui, w::Icon::ChevronRight, icon_size), move || !points_end()))
-        .on_click(move || f.act(|m| m.change_settings(|s| s.navigation_collapsed = !s.navigation_collapsed)))
+        .on_click(move || super::Sidebar::toggle_rail(&f))
         .semantics(move || Semantics::new(Role::Button).label(label()).expanded(!collapsed.get()).action(remedy_ui::a11y::Action::Click));
     w::tooltip(&toggle, label);
 
@@ -287,4 +230,46 @@ fn tile(
         }
         None => el,
     }
+}
+
+/// The rail's one menu, for the app as a whole: switching, catching up, help, plugin panels,
+/// workspaces and the rail's side.
+fn more_menu(ui: &Ui, fs: &Fs) -> El {
+    let (f, u) = (fs.clone(), ui.clone());
+    let anchor = ui.el("rail_more");
+    let a2 = anchor.clone();
+    let button = w::icon_button(ui, w::Icon::Menu, t("App menu"), move || {
+        let overlay = f.overlay;
+        let mut items = Vec::new();
+        if !f.with(|m| matches!(m.screen, Screen::FirstRun(_))) {
+            for (label, to, icon, keys) in [
+                (t("Quick switcher"), Overlay::QuickSwitch, w::Icon::ListBullet, "Ctrl+K"),
+                (t("Catch up"), Overlay::CatchUp, w::Icon::ListTask, "Ctrl+Shift+K"),
+            ] {
+                let f = f.clone();
+                items.push(w::MenuItem::new(label, move || crate::views::navigation::toggle(&f, to)).icon(icon).shortcut(keys));
+            }
+        }
+        items.push(w::MenuItem::new(t("Help"), move || overlay.set(Overlay::Help)).icon(w::Icon::Info).shortcut("F1"));
+        let panels = f.with(|m| m.plugins.panels());
+        if !panels.is_empty() {
+            items.push(w::MenuItem::separator());
+        }
+        for (id, title) in panels {
+            let f = f.clone();
+            items.push(w::MenuItem::new(title, move || {
+                let id = id.clone();
+                f.act_on(crate::model::dirty::PLUGINS, move |m| m.plugins.open = Some(id));
+                overlay.set(Overlay::Plugin);
+            }).icon(w::Icon::Code));
+        }
+        items.push(w::MenuItem::separator());
+        let layouts = super::workspaces::items(&f);
+        if !layouts.is_empty() {
+            items.push(w::MenuItem::submenu(t("Workspaces"), layouts).icon(w::Icon::Theater));
+        }
+        items.push(super::Sidebar::Navigation.move_item(&f));
+        let _ = w::menu(&u, &a2, items);
+    }).variant("quiet");
+    anchor.child(button)
 }

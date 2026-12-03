@@ -63,14 +63,16 @@ fn node_menus_rename_over_mouse_and_keyboard() {
     w.app.key(KeyEvent::press(Key::Enter));
     assert!(until(&mut w, 20, |m| m.session_ref().unwrap().rooms.room(text).unwrap().name == "Project notes"));
     assert_eq!(session(&w.fs, |s| s.current_text_room), open);
-    let arrow = w.app.find(Role::Button, "Move node sidebar left").expect("right sidebar arrow");
-    assert!(arrow.bounds().unwrap().min.x > 900.0);
-    assert!(w.app.press(Role::Button, "Move node sidebar left"));
-    w.app.frames(2);
-    let arrow = w.app.find(Role::Button, "Move node sidebar right").expect("left sidebar arrow");
-    assert!(arrow.bounds().unwrap().max.x < 350.0);
-    assert!(w.app.press(Role::Button, "Move node sidebar right"));
-    w.app.frames(2);
+    // The side list changes sides from the hub menu.
+    let side = |app: &remedy_ui::testing::TestApp| app.find(Role::Button, "Project notes, text node").and_then(|e| e.bounds()).expect("the node's row").min.x;
+    assert!(side(&w.app) > 900.0);
+    for (entry, left) in [("Move node sidebar left", true), ("Move node sidebar right", false)] {
+        for (role, name) in [(Role::Button, "Hub menu"), (Role::MenuItem, "Node sidebar options"), (Role::MenuItem, entry)] {
+            assert!(w.app.press(role, name), "{name}");
+            settle(&mut w.app, 2);
+        }
+        assert_eq!(side(&w.app) < 350.0, left, "{entry}");
+    }
 
     let voice = ids[0];
     let row = w.app.find(Role::Button, "General, voice node, empty (climb in)").expect("voice node row");
@@ -177,7 +179,7 @@ fn a_phone_tree() {
     populate(&mut w);
     speak(&w.fs, "River Crow");
     shot(&mut w, "treehouse-phone");
-    for part in ["general, voice node", "lounge, text node", "mic", "deafen", "talk by", "theme"] {
+    for part in ["general, voice node", "lounge, text node", "mic", "deafen", "talk by", "hub menu"] {
         assert!(has(&w.app, part), "{part:?} on a phone");
     }
     let problems = audit(&w);

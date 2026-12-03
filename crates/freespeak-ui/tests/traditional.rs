@@ -19,7 +19,8 @@ fn traditional_navigation_on_desktop_and_phone() {
         let time = parent.child_elements().into_iter().find(|e| e.text_content().is_some_and(|v| v.contains(':')))
             .and_then(|e| e.bounds()).expect("message time");
         assert!((time.min.x - author_box.max.x).abs() <= 16.0, "time should sit beside author: {time:?}, {author_box:?}");
-        assert!(run.app.find(Role::Button, "Find messages").is_some());
+        // On a phone it is in the hub menu.
+        assert_eq!(run.app.find(Role::Button, "Find messages").is_some(), !narrow);
         assert_eq!(run.app.find(Role::Button, "Nodes").is_some(), narrow);
         run.shot(&shots_dir().join(if narrow { "traditional-phone.png" } else { "traditional-desktop.png" }));
         if narrow { assert!(run.press("Nodes")); }
@@ -42,14 +43,14 @@ fn sidebar_positions_detach_and_text_node_drafts() {
     let lounge = bounds(&run, "Lounge");
     let settings = bounds(&run, "Settings");
     assert!(lounge.min.x > 850.0 && settings.min.x > lounge.max.x, "{lounge:?} / {settings:?}");
-    assert!(run.app.press(Role::Button, "Move node sidebar left"));
-    assert!(run.app.press(Role::Button, "Move navigation rail left"));
+    assert!(run.menu(&["Hub menu", "Node sidebar options", "Move node sidebar left"]));
+    assert!(run.menu(&["App menu", "Move navigation rail left"]));
     run.settle(5);
     let lounge = bounds(&run, "Lounge");
     let settings = bounds(&run, "Settings");
     assert!(lounge.max.x < 400.0 && settings.max.x < lounge.min.x, "{lounge:?} / {settings:?}");
-    assert!(run.app.press(Role::Button, "Move node sidebar right"));
-    assert!(run.app.press(Role::Button, "Move navigation rail right"));
+    assert!(run.menu(&["Hub menu", "Node sidebar options", "Move node sidebar right"]));
+    assert!(run.menu(&["App menu", "Move navigation rail right"]));
     run.settle(5);
 
     let (original, lounge) = run.session(|s| {
@@ -84,10 +85,7 @@ fn sidebar_positions_detach_and_text_node_drafts() {
     freespeak_ui::stage::open_text(&run.fs, lounge);
 
     let action = |run: &mut Run, label| {
-        assert!(run.app.press(Role::Button, "Chat panel options"), "{:?}", run.names());
-        assert!(run.app.press(Role::MenuItem, "Text nodes"));
-        assert!(run.app.press(Role::MenuItem, label));
-        run.settle(3);
+        assert!(run.menu(&["Hub menu", "Text nodes", label]), "{:?}", run.names());
     };
     action(&mut run, "Clear draft");
     assert!(run.session(|s| s.draft.is_empty()));
@@ -95,7 +93,7 @@ fn sidebar_positions_detach_and_text_node_drafts() {
     assert_eq!(run.session(|s| s.draft.clone()), "lounge draft");
 
     if cfg!(any(windows, target_os = "linux", target_os = "macos")) {
-        assert!(run.press("Pop out node sidebar"));
+        assert!(run.menu(&["Hub menu", "Node sidebar options", "Pop out node sidebar"]));
         run.settle(5);
         let extra = run.app.runner().app().windows().into_iter().find(|w| w.title() == "Nodes and people")
             .expect("separate node window");
@@ -279,10 +277,7 @@ fn text_node_pins_survive_reopening_and_cycle_in_hub_order() {
     let lounge = run.room_id("Lounge").unwrap();
     let other = run.room_id("Off-topic").unwrap();
     let action = |run: &mut Run, name: &str| {
-        assert!(run.app.press(Role::Button, "Chat panel options"));
-        assert!(run.app.press(Role::MenuItem, "Text nodes"));
-        assert!(run.app.press(Role::MenuItem, name));
-        run.settle(3);
+        assert!(run.menu(&["Hub menu", "Text nodes", name]));
     };
     let first = |run: &Run| run.fs.with(|m| freespeak_ui::views::session::side_view(m).unwrap().text[0].room.id);
     assert!(run.app.press(Role::Button, "Options for text node Off-topic"));
@@ -296,9 +291,7 @@ fn text_node_pins_survive_reopening_and_cycle_in_hub_order() {
     run.fs.act(|m| { m.leave_session(); m.open_space(hub); });
     run.settle(10);
     assert_eq!(first(&run), lounge);
-    assert!(run.app.press(Role::Button, "Chat panel options"));
-    assert!(run.app.press(Role::MenuItem, "Text nodes"));
-    assert!(run.app.press(Role::MenuItem, "Go to text node"));
+    assert!(run.menu(&["Hub menu", "Text nodes", "Go to text node"]));
     let choices: Vec<_> = run.names().into_iter().filter_map(|(role, name)| (role == Role::MenuItem).then_some(name)).collect();
     let lounge_choice = choices.iter().find(|name| name.starts_with("Lounge · Pinned")).unwrap_or_else(|| panic!("{choices:?}"));
     assert!(run.app.press(Role::MenuItem, lounge_choice));
@@ -347,15 +340,17 @@ fn chat_and_sharing_panel_placement() {
         assert!(run.app.press(Role::MenuItem, item), "{:?}", run.names());
         run.settle(4);
     };
-    assert!(run.app.press(Role::Button, "Move panel right"));
+    assert!(run.menu(&["Hub menu", "Chat panel options", "Move panel right"]));
     run.settle(4);
     assert_eq!(run.fs.with(|m| m.settings.chat_panel.dock), PanelDock::Right);
     let options = run.app.find(Role::Button, "Chat panel options").and_then(|el| el.bounds()).expect("docked chat");
     let rail = run.app.find(Role::Group, "Places").and_then(|el| el.bounds()).expect("navigation rail");
     assert!(options.min.x >= rail.min.x - 300.0 && options.max.x <= rail.min.x, "{options:?} / {rail:?}");
 
-    run.edit(|s| s.share.open_panel());
-    run.settle(3);
+    // A share being watched carries its panel's menu.
+    let sharer = run.session(|s| s.members.iter().find(|m| m.leaf != s.own_leaf).map(|m| m.leaf)).expect("someone else");
+    run.edit(move |s| s.share.tour_picture(sharer, 16, 9, [24, 60, 96, 255].repeat(16 * 9)));
+    run.settle(5);
     choose(&mut run, "Screen sharing panel options", "Move panel left");
     assert_eq!(run.fs.with(|m| m.settings.share_panel.dock), PanelDock::Left);
     let options = run.app.find(Role::Button, "Screen sharing panel options").and_then(|el| el.bounds()).expect("docked share");
@@ -489,9 +484,7 @@ fn saved_workspaces_switch_panel_layout_from_the_rail_without_leaving_the_node()
     run.edit(|s| s.draft = "An unsent note".to_owned());
     run.settle(4);
     let pick = |run: &mut Run, name| {
-        assert!(run.app.press(Role::Button, "Workspaces"), "{:?}", run.names());
-        assert!(run.app.press(Role::MenuItem, name), "{:?}", run.names());
-        run.settle(3);
+        assert!(run.menu(&["App menu", "Workspaces", name]), "{:?}", run.names());
     };
     pick(&mut run, "Calls");
     assert_eq!(run.fs.with(|m| WorkspaceLayout::capture(&m.settings)), calls);

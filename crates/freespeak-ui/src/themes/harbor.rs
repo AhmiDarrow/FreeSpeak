@@ -80,7 +80,7 @@ fn stage(ui: &Ui, fs: &Fs, win: &Window) -> El {
     let build: Rc<dyn Fn(&Ui, &Fs, bool) -> (El, Option<El>, El)> = Rc::new(|ui, fs, wide| {
         let now = stage::now(fs);
         let art = kit::rebuilt(ui, fs, harbour_scene);
-        let nodes = kit::node_sidebar(ui, fs, DECO, shore(ui, fs, wide), wide);
+        let nodes = kit::panel(ui, DECO, shore(ui, fs, wide));
         let board = kit::panel(ui, DECO, kit::notes(ui, fs, DECO, now, false));
         (art, Some(nodes), board)
     });

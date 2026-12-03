@@ -164,27 +164,13 @@ fn welcome(ui: &Ui, fs: &Fs) -> El {
 pub fn entry(ui: &Ui, fs: &Fs) -> El {
     let on = showing_home(fs);
     let f2 = fs.clone();
-    let b = w::button(ui, t("Home"), move || f2.act(|m| on_session(m, |s| home::set_shown(s, true)))).variant("quiet").fill_width();
+    let go = move || f2.act(|m| on_session(m, |s| home::set_shown(s, true)));
+    let b = w::icon_button(ui, w::Icon::Home, t("Home"), go).variant("quiet");
     let b2 = b.clone();
     b.bind(move || {
         b2.state(States::SELECTED, on.get());
     })
     .semantics(move || Semantics::new(Role::Button).label(t("Home").to_owned()).selected(on.get()).action(Action::Click))
-}
-
-/// The session's rooms column with the Home entry over it (a space's; a direct call has
-/// no Home).
-pub fn with_entry(ui: &Ui, fs: &Fs, side: El) -> El {
-    if fs.with(|m| crate::views::session::with_session(m, |s| s.is_dm)) {
-        return side;
-    }
-    let unit = ui.theme().spacing.unit;
-    w::column(ui)
-        .gap(0.0)
-        .variant("sidebar")
-        .child(w::column(ui).fill_width().padding(Insets::symmetric(unit * 2.0, unit * 3.0)).child(entry(ui, fs)))
-        .layout(|l| l.min_height = Length::Px(0.0))
-        .child(side.grow(1.0))
 }
 
 fn showing_home(fs: &Fs) -> Memo<bool> {
@@ -196,21 +182,26 @@ fn showing_home(fs: &Fs) -> Memo<bool> {
     })
 }
 
-/// Give a themed hub the shared Home board and a route back to its room layout.
+/// Home and back to the room, in a themed hub's strip. A direct call has no Home.
+pub fn switch(ui: &Ui, fs: &Fs) -> El {
+    if fs.with(|m| crate::views::session::with_session(m, |s| s.is_dm)) {
+        return ui.el("no_home").hidden(true);
+    }
+    let (on, f) = (showing_home(fs), fs.clone());
+    let label = move || if on.get() { t("Chat") } else { t("Home") }.to_owned();
+    super::icon_switch(ui, w::Icon::Home, w::Icon::Note, move || on.get(), label, move || f.act(|m| {
+        let to_home = !home::shown(m);
+        on_session(m, |s| home::set_shown(s, to_home));
+    }))
+}
+
+/// Give a themed hub the shared Home board in place of its room layout (its strip's Home
+/// goes back and forth).
 pub fn with_themed_stage(ui: &Ui, fs: &Fs, stage: impl Fn() -> El + 'static) -> El {
     if fs.with(|m| crate::views::session::with_session(m, |s| s.is_dm)) {
         return stage();
     }
     let on = showing_home(fs);
-    let f = fs.clone();
-    let switch = w::button(ui, move || if on.get() { t("Chat") } else { t("Home") }, move || {
-        f.act(|m| {
-            let to_home = !home::shown(m);
-            on_session(m, |s| home::set_shown(s, to_home));
-        });
-    })
-    .variant("quiet");
-    let unit = ui.theme().spacing.unit;
     let (u, f) = (ui.clone(), fs.clone());
     let body = w::column(ui).grow(1.0).fill_width().layout(|l| l.min_height = Length::Px(0.0));
     let holder = body.clone();
@@ -229,10 +220,7 @@ pub fn with_themed_stage(ui: &Ui, fs: &Fs, stage: impl Fn() -> El + 'static) -> 
             let _ = holder.clone().child(body.grow(1.0));
         });
     });
-    w::column(ui).fill_width()
-        .layout(|l| l.min_height = Length::Px(0.0))
-        .child(w::row(ui).fill_width().padding(Insets::symmetric(unit, unit * 3.0)).child(switch))
-        .child(body.grow(1.0))
+    w::column(ui).fill_width().layout(|l| l.min_height = Length::Px(0.0)).child(body.grow(1.0))
 }
 
 /// Home in place of `chat` while it is on screen (a space opens on it); the room's chat

@@ -741,12 +741,43 @@ mod keys {
 
 // ----------------------------------------------------------- start with OS
 
+/// The program to start again: the AppImage file itself when running from one (the running
+/// binary sits in a temporary mount that is gone once FreeSpeak closes).
+pub fn relaunch_exe() -> std::io::Result<std::path::PathBuf> {
+    match std::env::var_os("APPIMAGE").map(std::path::PathBuf::from).filter(|p| p.is_file()) {
+        Some(appimage) => Ok(appimage),
+        None => std::env::current_exe(),
+    }
+}
+
+/// The `--data DIR` this process was started with, so a relaunch opens the same data folder
+/// (a portable install's own), as the updater's relaunch does.
+pub fn relaunch_data_arg() -> Option<String> {
+    // Absolute: at sign-in the working folder differs, and a relative `--data data` would
+    // open an empty folder and a new identity.
+    data_arg_from(std::env::args().skip(1)).map(|v| {
+        std::path::absolute(&v).map(|p| p.to_string_lossy().into_owned()).unwrap_or(v)
+    })
+}
+
+fn data_arg_from(args: impl IntoIterator<Item = String>) -> Option<String> {
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        let v = if a == "--data" { it.next() } else { a.strip_prefix("--data=").map(str::to_owned) };
+        if let Some(v) = v {
+            return Some(v).filter(|v| !v.is_empty() && !v.chars().any(char::is_control));
+        }
+    }
+    None
+}
+
 /// Turn start-at-sign-in on or off for this user.
 pub fn set_start_with_os(on: bool) -> std::io::Result<()> {
-    let exe = std::env::current_exe()?;
+    let exe = relaunch_exe()?;
+    let data = relaunch_data_arg();
     #[cfg(windows)]
     {
-        win::set_run_key(on, &exe)
+        win::set_run_key(on, &exe, data.as_deref())
     }
     #[cfg(target_os = "linux")]
     {
@@ -762,11 +793,16 @@ pub fn set_start_with_os(on: bool) -> std::io::Result<()> {
             let exe = desktop_exec_arg(&exe.to_string_lossy()).ok_or_else(|| {
                 std::io::Error::other("the program's path cannot be written into an autostart file")
             })?;
+            let data = match data.as_deref().map(desktop_exec_arg) {
+                Some(Some(d)) => format!(" --data {d}"),
+                Some(None) => return Err(std::io::Error::other("the data folder's path cannot be written into an autostart file")),
+                None => String::new(),
+            };
             std::fs::create_dir_all(&dir)?;
             std::fs::write(
                 &file,
                 format!(
-                    "[Desktop Entry]\nType=Application\nName=FreeSpeak\nExec={exe} --minimized\nX-GNOME-Autostart-enabled=true\n"
+                    "[Desktop Entry]\nType=Application\nName=FreeSpeak\nExec={exe}{data} --minimized\nX-GNOME-Autostart-enabled=true\n"
                 ),
             )?;
         } else if file.exists() {
@@ -776,7 +812,7 @@ pub fn set_start_with_os(on: bool) -> std::io::Result<()> {
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
-        let _ = (on, exe);
+        let _ = (on, exe, data);
         Err(std::io::Error::other(
             "start at sign-in is not supported on this OS yet",
         ))
@@ -806,13 +842,19 @@ mod win {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    pub fn set_run_key(on: bool, exe: &std::path::Path) -> std::io::Result<()> {
+    pub fn set_run_key(on: bool, exe: &std::path::Path, data: Option<&str>) -> std::io::Result<()> {
         let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
         let name = wide("FreeSpeak");
+        // A Windows path cannot hold `"`, so quoting keeps it one argument; trailing
+        // backslashes are doubled so they do not escape the closing quote.
+        let data = data
+            .filter(|d| !d.contains('"'))
+            .map(|d| format!(" --data \"{d}{}\"", "\\".repeat(d.len() - d.trim_end_matches('\\').len())))
+            .unwrap_or_default();
         // SAFETY: NUL-terminated wide strings; data length in bytes.
         let rc = unsafe {
             if on {
-                let val = wide(&format!("\"{}\" --minimized", exe.display()));
+                let val = wide(&format!("\"{}\"{data} --minimized", exe.display()));
                 RegSetKeyValueW(
                     HKEY_CURRENT_USER,
                     key.as_ptr(),
@@ -881,6 +923,15 @@ mod tests {
         assert_eq!(desktop_exec_arg("/100%/f").unwrap(), "\"/100%%/f\"");
         // A line break would start a new key in the file.
         assert_eq!(desktop_exec_arg("/a\nExec=evil"), None);
+    }
+
+    #[test]
+    fn a_relaunch_keeps_the_data_folder() {
+        let s = |v: &[&str]| v.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        assert_eq!(data_arg_from(s(&["--minimized", "--data", "D:\\fs"])).as_deref(), Some("D:\\fs"));
+        assert_eq!(data_arg_from(s(&["--data=/p/data"])).as_deref(), Some("/p/data"));
+        assert_eq!(data_arg_from(s(&["--minimized"])), None);
+        assert_eq!(data_arg_from(s(&["--data", "/a\nExec=evil"])), None);
     }
 
     #[test]

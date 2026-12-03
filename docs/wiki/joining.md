@@ -17,7 +17,7 @@ Links that start with `freespeak://join/` or `freespeak:` work too. FreeSpeak tu
 
 ## Share an invite link
 
-Open a hub you host and choose **Invite**. Set **Invite link expiration** to your hub
+Open a hub you host and choose **Invite** in its **Hub menu**. Set **Invite link expiration** to your hub
 default, 1 hour, 1 day, 7 days, 30 days, or **Never**. Choose **Copy invite link** or
 **Share invite link**. Older builds show **Copy permanent invite link** for a link
 with no expiry.

@@ -7,26 +7,26 @@ on the wire are described in [wire-format.md](wire-format.md#screen-share).
 
 ## Using it
 
-- In a session, press **Share screen** in the voice bar. A panel opens at the
-  right of the node, under the ring. Pick who it is for (your voice node, or
-  one person), what to show (a display, or **One window…** and a window from
-  the list), whether to **Share sound**, the picture size and the frame rate,
-  then **Start sharing**. While you share, the same panel shows what is
-  shared, the size, the rate, the data used and what is encoding it. **Stop
-  sharing** ends it. Your own share is not shown back to you.
+- In a session, press **Share screen** in the voice bar. A dialog opens with a
+  tile for each display and each open window. Pick one, who it is for (your
+  voice node, or one person), whether to **Share sound**, the picture size and
+  the frame rate, then **Start sharing**. While you share, a line over the chat
+  shows what is shared, the size, the rate and the data used (and, on its
+  tooltip, what is encoding it). **Stop sharing** ends it. Your own share is not
+  shown back to you unless you open its preview.
 - The window list shows the open windows of other programs by title and
   program. FreeSpeak's own windows, hidden windows, tool windows and dialog
-  boxes are left out. The **Refresh** button beside the list looks for windows again.
+  boxes are left out. The **Refresh** icon at the top looks for windows again.
 - **Share sound** is off until you turn it on, each time. It sends what your
   computer plays (a video, a game, music) except FreeSpeak's own sound: the
   voices you hear in FreeSpeak are never sent back out.
 - A share from someone else takes the larger part of the node, above the
-  chat, and the ring moves beside it, small. With more than one share, the
+  chat, in the ring's place. With more than one share, the
   names along the top pick which one is shown. **Pop out** puts a share in a
-  window of its own and **Back beside the ring** returns it. **Stop
+  window of its own and **Back to the node** returns it. **Stop
   watching** stops decoding on your device; **Watch** in the voice bar starts
   it again.
-- A share with sound has a **Sound** button along the top (and in its
+- A share with sound has a speaker (**Sound**) along the top (and in its
   popped-out window) that mutes it on your device, and a slider beside it
   for its level, up to twice as loud. The level is kept for that person's
   later shares in the same session. Deafening yourself silences it too.

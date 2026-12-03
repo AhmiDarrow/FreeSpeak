@@ -37,7 +37,6 @@ use crate::fs::Fs;
 use crate::lang::t;
 use crate::stage::{self, Now, Person, Room};
 use crate::tf;
-use crate::themes::common;
 use crate::themes::studio::kit;
 use crate::themes::ThemeInfo;
 use crate::views::chat::Line;
@@ -99,7 +98,9 @@ fn tune(t: &mut Theme) {
 
 fn stage(ui: &Ui, fs: &Fs, win: &Window) -> El {
     let width = fs.width;
-    let wide = Memo::new(move || width.get() >= 720.0);
+    let height = fs.height;
+    // The cabinet side by side needs the room; a smaller window scrolls it as one page.
+    let wide = Memo::new(move || width.get() >= 960.0 && height.get() >= 640.0);
     let holder = ui.el("arcade_holder").column().grow(1.0).fill_width().layout(|l| l.min_height = Length::Px(0.0));
     let (u, f, wn) = (ui.clone(), fs.clone(), win.clone());
     kit::rebuild(holder, wide, move |h, wide| {
@@ -154,7 +155,7 @@ fn cabinet(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
             .child(players).child(screen(ui, fs).width(360.0).layout(|l| l.shrink = 0.0));
         let row = w::row(ui).fill_width().grow(1.0).gap(gap).align(Align::Stretch)
             .layout(|l| l.min_height = Length::Px(0.0))
-            .child(menu(ui, fs, rooms, true).width(240.0).layout(|l| l.shrink = 0.0)).child(content);
+            .child(menu(ui, fs, rooms).width(240.0).layout(|l| l.shrink = 0.0)).child(content);
         root.child(marquee(ui, fs, now, true))
             .child(nodes.layout(fs, row))
             .child(deck(ui, fs, people, now, selected, true))
@@ -165,7 +166,7 @@ fn cabinet(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
             .child(marquee(ui, fs, now, false))
             .child(stage::share_stage(ui, fs, win))
             .child(players(ui, fs, people, leaves, selected, false).height(300.0))
-            .child(menu(ui, fs, rooms, false))
+            .child(menu(ui, fs, rooms))
             .child(screen(ui, fs).height(420.0))
             .child(deck(ui, fs, people, now, selected, false));
         root.child(w::scroll(ui).fill_width().child(col))
@@ -267,7 +268,7 @@ fn panel_box(ui: &Ui, seed: &'static str, edge: Color) -> El {
 
 // ----- The ROOMS menu -----
 
-fn menu(ui: &Ui, fs: &Fs, rooms: Memo<Vec<Room>>, wide: bool) -> El {
+fn menu(ui: &Ui, fs: &Fs, rooms: Memo<Vec<Room>>) -> El {
     use palette::*;
     let unit = ui.theme().spacing.unit;
     let keys = Memo::new(move || rooms.with(|v| v.iter().map(|r| r.id).collect::<Vec<_>>()));
@@ -280,12 +281,6 @@ fn menu(ui: &Ui, fs: &Fs, rooms: Memo<Vec<Room>>, wide: bool) -> El {
     });
     let list = stage::node_list_keys(list);
     let heading = w::text(ui, t("NODES")).style(StylePatch::new().foreground(YELLOW).text_size(28.0).weight(800.0).mono(true));
-    let heading = if wide {
-        w::row(ui).align(Align::Center).justify(Justify::SpaceBetween)
-            .child(heading).child(crate::views::Sidebar::Nodes.move_button(ui, fs))
-    } else {
-        heading
-    };
     ui.el("arcade_menu")
         .column()
         .gap(unit * 2.0)
@@ -748,7 +743,6 @@ fn deck(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, now: Memo<Option<Now>>, sel
     use palette::*;
     let unit = ui.theme().spacing.unit;
     let size = if wide { 72.0 } else { 60.0 };
-    let caption = |text: String| w::text(ui, text).style(StylePatch::new().foreground(TEXT).weight(700.0));
     let f1 = fs.clone();
     let mic = big_button(
         ui,
@@ -756,6 +750,7 @@ fn deck(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, now: Memo<Option<Now>>, sel
         move || stage::toggle_mic(&f1),
         BigButtonOptions::default().look(ButtonLook::Round).size(size).variant("danger").hide_label(true).lit(move || now.with(|n| n.as_ref().is_some_and(|n| !n.muted))),
     );
+    let mic = super::studio::cap_icon(mic, w::Icon::Mic, size * 0.4, Color::WHITE, size * 0.5, move || now.with(|n| n.as_ref().is_some_and(|n| n.muted)));
     w::tooltip(&mic, crate::stage::mic_tip(fs));
     let f2 = fs.clone();
     let deafen = big_button(
@@ -764,6 +759,7 @@ fn deck(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, now: Memo<Option<Now>>, sel
         move || stage::toggle_deafen(&f2),
         BigButtonOptions::default().look(ButtonLook::Round).size(size).variant("accent").hide_label(true).lit(move || now.with(|n| n.as_ref().is_some_and(|n| n.deafened))),
     );
+    let deafen = super::studio::cap_icon(deafen, w::Icon::Headphones, size * 0.4, Color::WHITE, size * 0.5, move || now.with(|n| n.as_ref().is_some_and(|n| n.deafened)));
     w::tooltip(&deafen, t("Stop hearing everyone. Your microphone is not changed."));
     let held = Signal::new(false);
     let f3 = fs.clone();
@@ -777,34 +773,16 @@ fn deck(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, now: Memo<Option<Now>>, sel
         w::column(&u).gap(unit).align(Align::Center).child(ptt).child(w::text(&u, "PTT").style(StylePatch::new().foreground(TEXT).weight(700.0)))
     })
     .el();
-    let labelled = |b: El, text: El| w::column(ui).gap(unit).align(Align::Center).child(b).child(text);
-    let mic_caption = w::text(ui, move || kit::mic_name(&now.get())).style(StylePatch::new().foreground(TEXT).weight(700.0));
-    // The talk mode: three coin-slot keys.
-    let mut modes = w::column(ui).gap(unit).semantics(Semantics::new(Role::Group).label(t("Talk by").to_owned()));
-    for m in kit::MODES {
-        let key = ui.el("arcade_mode").row().height(28.0).width(96.0).justify(Justify::Center).align(Align::Center).child(w::text(ui, kit::mode_short(m)).style(StylePatch::new().weight(700.0).mono(true)));
-        let me = key.clone();
-        let key = key.bind(move || {
-            let on = now.with(|n| n.as_ref().is_some_and(|n| n.mode == m));
-            let bg = if on { YELLOW } else { CARD };
-            let _ = me.clone().style(StylePatch::new().background(bg).foreground(if on { BG } else { TEXT }).radius(3.0).border(if on { YELLOW } else { LINE }).border_width(1.0));
-        });
-        let f = fs.clone();
-        let key = kit::press(key, move || kit::mode_name(m), move || Some(now.with(|n| n.as_ref().is_some_and(|n| n.mode == m))), move || stage::set_mode(&f, m));
-        modes = modes.child(key);
-    }
     let buttons = w::wrap(ui)
         .gap(unit * if wide { 8.0 } else { 4.0 })
         .align(Align::Center)
         .justify(Justify::Center)
         .grow(1.0)
-        .child(labelled(mic, mic_caption))
-        .child(labelled(deafen, caption(t("Deafen").to_owned())))
+        .child(mic)
+        .child(deafen)
         .child(ptt_slot)
-        .child(modes)
+        .child(crate::views::voice::talk_mode(ui, fs))
         .child(stage::share_controls(ui, fs));
-    // The theme switch is in the marquee's strip; only settings and leaving are here.
-    let tools = w::wrap(ui).gap(unit).child(common::settings_button(ui, fs)).child(common::leave_button(ui, fs));
     let left = panel_box(ui, "arcade-deck", NEON)
         .column()
         .gap(unit * 2.0)
@@ -814,8 +792,7 @@ fn deck(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, now: Memo<Option<Now>>, sel
             l.width = Length::Auto;
             l.min_width = Length::Px(0.0);
         })
-        .child(buttons)
-        .child(tools);
+        .child(buttons);
     let stick = panel_box(ui, "arcade-stick", NEON).column().align(Align::Center).gap(unit).width(if wide { 220.0 } else { 180.0 }).child(joystick(ui, fs, people, selected));
     w::row(ui).fill_width().gap(unit * 3.0).align(Align::Stretch).layout(|l| l.shrink = 0.0).child(left).child(stick)
 }

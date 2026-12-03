@@ -6,7 +6,7 @@ until you turn it on.
 
 ## Local library
 
-The GIF picker (the GIFs button under the message box) shows your own
+The GIF picker (**+** beside the message box, then **GIFs**) shows your own
 library and any pack the host of the hub has curated. Import a file, or
 paste or drag one into the chat. An import must be a real GIF of at most
 8 MiB that FreeSpeak can decode; a renamed or broken file is refused. You can

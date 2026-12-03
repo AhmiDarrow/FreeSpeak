@@ -4,8 +4,13 @@ use std::io::Cursor;
 
 #[test]
 fn every_bundled_theme_has_three_distinct_looping_animations() {
-    assert_eq!(RESIDENTS.len(), crate::themes::all().len());
-    for theme in crate::themes::all() {
+    // Clean ships without a mascot; the person can still pick one for it.
+    assert_eq!(Book::default().companion(crate::themes::clean::ID), "");
+    let mut book = Book::default();
+    book.theme_pets.insert(crate::themes::clean::ID.into(), "echo".into());
+    assert_eq!(book.companion(crate::themes::clean::ID), "echo");
+    assert_eq!(RESIDENTS.len(), crate::themes::all().len() - 1);
+    for theme in crate::themes::all().iter().filter(|t| t.id != crate::themes::clean::ID) {
         let r = RESIDENTS.iter().find(|r| r.theme == theme.id).unwrap();
         assert_eq!(Book::default().companion(theme.id), r.id);
         for clip in r.clips {

@@ -72,7 +72,6 @@ pub fn screen(ui: &Ui, fs: &Fs, win: &Window) -> El {
     .el();
     let rooms_open = fs.rooms_open;
     let (u2, f2) = (ui.clone(), fs.clone());
-    let rev = fs.revs.settings;
     let right = super::Sidebar::Nodes.at_end(fs);
     let drawer = |edge, at_end| {
         let (u, f) = (u2.clone(), f2.clone());
@@ -83,7 +82,9 @@ pub fn screen(ui: &Ui, fs: &Fs, win: &Window) -> El {
     let start = drawer(remedy_ui::nav::Edge::Start, false);
     let end = drawer(remedy_ui::nav::Edge::End, true);
     let (u, f, window) = (ui.clone(), fs.clone(), win.clone());
-    let share_stage = crate::panels::only_inline(ui, fs, crate::panels::Panel::Share, move || crate::views::share::stage(&u, &f, &window));
+    let share_stage = crate::panels::only_inline(ui, fs, crate::panels::Panel::Share, move || {
+        w::column(&u).fill_width().child(crate::views::share::panel(&u, &f)).child(crate::views::share::stage(&u, &f, &window))
+    }).layout(|l| l.shrink = 0.0);
     let center = w::column(ui)
         .grow(1.0)
         .fill_width()
@@ -91,12 +92,12 @@ pub fn screen(ui: &Ui, fs: &Fs, win: &Window) -> El {
         // Home scrolls inside the window rather than growing the screen past it.
         .layout(|l| l.min_height = Length::Px(0.0))
         .child(conversation_header(ui, fs))
-        .child(strip(ui, fs))
         .child(crate::views::voice::ring_area(ui, fs))
         .child(share_stage)
         // Home (docs/design/home.md): the space opens on it, in the room's place.
         .child(crate::stage::chat(ui, fs).grow(1.0))
         .child(w::column(ui).fill_width().variant("voice-dock").child(crate::views::voice::bar(ui, fs)));
+    let center = if crate::themes::clean::on(fs) { center.gap(unit * 2.0) } else { center };
     // The ring and the stage take their part of this column's height.
     let room = fs.room_height;
     let center = center.on_resize(move |s| {
@@ -104,16 +105,7 @@ pub fn screen(ui: &Ui, fs: &Fs, win: &Window) -> El {
             room.set(s.height);
         }
     });
-    let share_side = crate::views::share::side(ui, fs);
-    let main = w::row(ui).grow(1.0).align(Align::Stretch).layout(|l| l.min_width = Length::Px(0.0))
-        .child(center).child(share_side);
-    let main_layout = main.clone();
-    let f_share = fs.clone();
-    let main = main.bind(move || {
-        rev.get();
-        let reverse = f_share.with(|m| m.settings.share_left) != crate::lang::is_rtl();
-        let _ = main_layout.clone().layout(|l| l.reverse = reverse);
-    });
+    let main = center;
     // Files dropped onto the window are sent to the room, as egui's window did.
     let f_drop = fs.clone();
     let screen = w::row(ui)
@@ -136,13 +128,14 @@ pub fn screen(ui: &Ui, fs: &Fs, win: &Window) -> El {
         .child(side)
         .child(main)
         .child(start).child(end);
+    // Clean's panes are separate slabs of glass with the black between them.
+    let screen = if crate::themes::clean::on(fs) { screen.gap(unit * 2.0) } else { screen };
     super::Sidebar::Nodes.layout(fs, screen)
 }
 
 /// The same controls are used docked, in the mobile drawer, and in the node window.
 pub(crate) fn node_panel(ui: &Ui, fs: &Fs) -> El {
-    let sidebar = crate::views::home_board::with_entry(ui, fs, sidebar(ui, fs));
-    sidebar.layout(|l| l.min_height = Length::Px(0.0))
+    sidebar(ui, fs)
 }
 
 pub(crate) fn can_detach_nodes() -> bool {
@@ -180,6 +173,8 @@ fn conversation_header(ui: &Ui, fs: &Fs) -> El {
     });
     let f = fs.clone();
     let find = w::icon_button(ui, w::Icon::Search, t("Find messages"), move || f.overlay.set(crate::fs::Overlay::Find)).variant("quiet");
+    // On a phone it is in the hub menu only.
+    let find = crate::settings::hide_when(find, move || width.get() < 720.0);
     let unread_fs = fs.clone();
     let chat = fs.revs.chat;
     let ready = Memo::new(move || {
@@ -191,39 +186,72 @@ fn conversation_header(ui: &Ui, fs: &Fs) -> El {
     let f = fs.clone();
     let unread = w::icon_button(ui, w::Icon::ChevronDown, t("Next unread text node"), move || {
         crate::text_workspace::run(&f, crate::text_workspace::TextAction::NextUnread);
-    }).variant("quiet").disabled(move || !ready.get());
-    w::row(ui).fill_width().align(Align::Center).gap(unit * 2.5).variant("conversation-header")
+    }).variant("quiet");
+    let unread = crate::settings::hide_when(unread, move || !ready.get() || width.get() < 720.0);
+    let trust = trust(ui, fs, Signal::new(false), true);
+    let title = w::column(ui).grow(1.0).gap(0.0).layout(|l| l.min_width = Length::Px(0.0))
+        .child(w::heading(ui, 2, move || title.get()).nowrap().truncate())
+        .child(w::wrap(ui).gap(unit * 2.0).align(Align::Center).child(trust.conn).child(trust.readers));
+    let row = w::row(ui).fill_width().align(Align::Center).gap(unit).variant("conversation-header")
         .padding(Insets::symmetric(unit * 2.0, unit * 4.0))
         .child(drawer)
         .child(super::node_style::stripe(ui, fs, |m| {
             let s = m.session_ref()?;
             (!s.is_dm && !crate::home::shown(m)).then_some(s.current_text_room)
         }))
-        .child(w::heading(ui, 2, move || title.get()).nowrap().grow(1.0))
+        .child(title)
+        .child(trust.health.layout(|l| l.shrink = 0.0))
+        .child(trust.lock)
+        .child(trust.actions)
         .child(unread)
         .child(find)
+        .child(trust.menu);
+    w::column(ui).fill_width().layout(|l| l.shrink = 0.0).child(row).child(trust.panels)
 }
 
-/// The strip over Traditional's room, with the Rooms button that opens its drawer on a phone.
-pub fn strip(ui: &Ui, fs: &Fs) -> El {
-    strip_with(ui, fs, Signal::new(false), true, true)
+/// What FreeSpeak says about a room whatever the theme, in pieces.
+struct Trust {
+    /// Encrypted, and the safety numbers on a press.
+    lock: El,
+    /// The connection after a drop.
+    conn: El,
+    /// Who besides the members reads the room.
+    readers: El,
+    /// What is wrong with the call.
+    health: El,
+    /// Show the ring again, leave voice.
+    actions: El,
+    menu: El,
+    /// The safety numbers and the invite, when open.
+    panels: El,
 }
 
-/// The strip over the room, its safety numbers opened by `show_safety`; without `chips` the
-/// encryption and safety number chips are left to the theme, which shows them in its picture.
-/// `drawer`: on a phone, a Rooms button opens Traditional's drawer of rooms (a theme that draws
-/// its own phone screen shows its rooms itself, and has no such drawer). Only Traditional's
-/// strip has it, and with it the Show ring button.
-pub fn strip_with(ui: &Ui, fs: &Fs, show_safety: Signal<bool>, chips: bool, drawer: bool) -> El {
+/// The strip over a themed room, its safety numbers opened by `show_safety`; without `lock`
+/// the theme shows that in its picture.
+pub fn strip_with(ui: &Ui, fs: &Fs, show_safety: Signal<bool>, lock: bool) -> El {
+    let unit = ui.theme().spacing.unit;
+    let trust = trust(ui, fs, show_safety, false);
+    let mut bar = w::wrap(ui)
+        .fill_width()
+        .gap(unit * 1.5)
+        .align(Align::Center)
+        .padding(Insets::symmetric(unit, unit * 3.0))
+        .child(crate::views::home_board::switch(ui, fs));
+    if lock {
+        bar = bar.child(trust.lock);
+    }
+    let bar = bar.child(trust.conn).child(trust.readers).child(trust.health)
+        .child(ui.el("strip_gap").grow(1.0)).child(trust.actions.gap(unit * 1.5).child(trust.menu));
+    w::column(ui).fill_width().child(bar).child(trust.panels)
+}
+
+/// `ring`: the strip sits over Traditional's ring and can bring it back.
+fn trust(ui: &Ui, fs: &Fs, show_safety: Signal<bool>, ring: bool) -> Trust {
     let unit = ui.theme().spacing.unit;
     let rev = fs.revs.voice;
     let rooms = fs.revs.rooms;
-    let enc = w::chip(ui, t("End-to-end encrypted"), Signal::new(true)).variant("ok");
-    w::tooltip(&enc, t("Messages, files, voice and screen shares are encrypted on your device with keys only the people who read each room hold. A hub run from the FreeSpeak app reads every room as a member, and says so beside this."));
     let f1 = fs.clone();
     let safety_text = fs.with(|m| with_session(m, |s| s.safety.clone()));
-    let safety = w::chip(ui, tf!("Safety number {}", model::short_safety(&safety_text)), show_safety);
-    w::tooltip(&safety, t("Press to see the full number and the host's fingerprint. Compare them with the others outside FreeSpeak."));
     // The connection after a drop: a warning chip while it tries again, an ok one once back.
     let f2 = fs.clone();
     let conn_state = Memo::new(move || {
@@ -249,15 +277,11 @@ pub fn strip_with(ui: &Ui, fs: &Fs, show_safety: Signal<bool>, chips: bool, draw
     })
     .el();
     let (is_host, is_dm) = fs.with(|m| with_session(m, |s| (s.is_host, s.is_dm)));
-    let mut right = w::wrap(ui).gap(unit * 2.0).align(Align::Center)
-        .child(crate::views::voice::health(ui, fs));
-    let settings = fs.revs.settings;
-    let f4 = fs.clone();
-    let u = ui.clone();
+    let (settings, f4, u) = (fs.revs.settings, fs.clone(), ui.clone());
     let show_ring = show(ui, move || {
         settings.get();
         rev.get();
-        f4.with(|m| m.settings.ring_hidden && m.in_voice())
+        ring && f4.with(|m| m.settings.ring_hidden && m.in_voice())
     }, {
         let f = fs.clone();
         move || {
@@ -266,10 +290,6 @@ pub fn strip_with(ui: &Ui, fs: &Fs, show_safety: Signal<bool>, chips: bool, draw
         }
     })
     .el();
-    // Only Traditional's strip (the one with the drawer) sits over a ring to bring back.
-    if drawer {
-        right = right.child(show_ring);
-    }
     let (in_voice, u_voice, f_voice) = (fs.clone(), ui.clone(), fs.clone());
     let leave_voice = show(ui, move || {
         rooms.get();
@@ -280,59 +300,15 @@ pub fn strip_with(ui: &Ui, fs: &Fs, show_safety: Signal<bool>, chips: bool, draw
             f.act(|m| switch_voice(m, freespeak_core::rooms::NO_VOICE_ROOM_ID));
         }).variant("quiet")
     }).el();
-    let idle = fs.clone();
-    let u_idle = ui.clone();
-    let voice_idle = show(ui, move || {
-        rooms.get();
-        idle.with(|m| m.session_ref().is_some_and(|s| s.voice_room().is_none()
-            && s.rooms.rooms.iter().any(|r| r.kind == RoomKind::Voice
-                && (s.is_host || s.role_state.has(&s.own_fp, Some(r.id), PERM_VIEW)))))
-    }, move || w::text(&u_idle, t("Not in voice")).variant("small")).el();
-    right = right.child(voice_idle).child(leave_voice);
-    if !drawer && !is_dm {
-        let (f, u) = (fs.clone(), ui.clone());
-        let current = Memo::new(move || {
-            rooms.get();
-            f.revs.home.get();
-            f.with(|m| {
-                let s = m.session_ref()?;
-                if crate::home::shown(m) || !s.can_open_text(s.current_text_room) {
-                    return None;
-                }
-                let room = s.rooms.room(s.current_text_room)?;
-                Some((room.id, room.name.clone()))
-            })
-        });
-        let f = fs.clone();
-        let anchor = right.clone();
-        let options = show(ui, move || current.with(Option::is_some), move || {
-            let (f, anchor, menu_ui) = (f.clone(), anchor.clone(), u.clone());
-            w::icon_button(&u, w::Icon::Menu, move || current.with(|node| {
-                node.as_ref().map_or_else(String::new, |(_, name)| tf!("Options for text node {}", name))
-            }), move || {
-                if let Some(id) = current.with(|node| node.as_ref().map(|(id, _)| *id)) {
-                    let _ = w::menu(&menu_ui, &anchor, crate::stage::node_menu(&menu_ui, &f, id));
-                }
-            }).variant("quiet")
-        }).el();
-        right = right.child(options);
-    }
-    // The theme switch (docs/design/themes.md); hidden under a Required space theme.
-    right = right.child(crate::themes::common::theme_button(ui, fs));
-    if is_host && !is_dm {
-        let f5 = fs.clone();
-        right = right.child(w::icon_button(ui, w::Icon::Link, t("Invite"), move || f5.act(Model::toggle_invite)).variant("quiet"));
-    }
-    let mut bar = w::wrap(ui)
-        .fill_width()
-        .gap(unit * 1.5)
-        .align(Align::Center)
-        .padding(Insets::symmetric(unit * 1.5, unit * 4.0));
-    if chips {
-        bar = bar.child(enc).child(safety);
-    }
+    let actions = w::row(ui).align(Align::Center).layout(|l| l.shrink = 0.0).child(show_ring).child(leave_voice);
+    let menu = hub_menu(ui, fs, is_host && !is_dm, !ring);
+    // One lock: encrypted, and the safety numbers on a press. Its name keeps both facts for
+    // screen readers and the theme checks.
+    let name = format!("{} · {}", t("End-to-end encrypted"), tf!("Safety number {}", model::short_safety(&safety_text)));
+    let lock = w::icon_button(ui, w::Icon::Lock, name, move || show_safety.update(|v| *v = !*v)).variant("quiet");
     // Who besides the members reads this room: the host of a hub run from the desktop app,
-    // and bots it is opened to (protocol 3).
+    // and bots it is opened to (protocol 3). Shown in every theme: it is a safety fact, not
+    // decoration, and empty when only the members do.
     let (f9, chat) = (fs.clone(), fs.revs.chat);
     let readers = w::text(ui, move || {
         rooms.get();
@@ -340,7 +316,6 @@ pub fn strip_with(ui: &Ui, fs: &Fs, show_safety: Signal<bool>, chips: bool, draw
         f9.with(|m| with_session(m, |s| model::readers_line(s, s.current_text_room)))
     })
     .variant("small");
-    let bar = bar.child(conn).child(readers).child(ui.el("strip_gap").grow(1.0)).child(right);
     let (u1, u2) = (ui.clone(), ui.clone());
     let (f6, f7, f8) = (fs.clone(), f1.clone(), fs.clone());
     let safety_panel = show(ui, show_safety, move || {
@@ -420,7 +395,55 @@ pub fn strip_with(ui: &Ui, fs: &Fs, show_safety: Signal<bool>, chips: bool, draw
             l.max_height = Length::Px(cap);
         });
     });
-    w::column(ui).fill_width().child(bar).child(panels).child(w::divider(ui, false))
+    Trust { lock, conn, readers, health: crate::views::voice::health(ui, fs), actions, menu, panels }
+}
+
+/// The hub's one menu: bringing people in and finding things, its nodes, how it looks and is
+/// laid out, then Settings and leaving. `themed`: the theme draws the nodes, so the open text
+/// node's own menu is here too (Traditional has it on the node's row).
+fn hub_menu(ui: &Ui, fs: &Fs, invite: bool, themed: bool) -> El {
+    let (f, u) = (fs.clone(), ui.clone());
+    let anchor = ui.el("hub_menu").layout(|l| l.shrink = 0.0);
+    let a2 = anchor.clone();
+    let button = w::icon_button(ui, w::Icon::Menu, t("Hub menu"), move || {
+        let (dm, hub, node) = f.with(|m| m.session_ref().map_or((true, None, None), |s| {
+            (s.is_dm, s.roster_id, (!s.is_dm && !crate::home::shown(m) && s.can_open_text(s.current_text_room)).then_some(s.current_text_room))
+        }));
+        let mut items = Vec::new();
+        if invite {
+            let g = f.clone();
+            items.push(w::MenuItem::new(t("Invite"), move || g.act(Model::toggle_invite)).icon(w::Icon::Link));
+        }
+        let g = f.clone();
+        items.push(w::MenuItem::new(t("Find messages"), move || g.overlay.set(crate::fs::Overlay::Find)).icon(w::Icon::Search).shortcut("Ctrl+F"));
+        if let Some(id) = node.filter(|_| themed) {
+            let name = f.with(|m| m.session_ref().and_then(|s| s.rooms.room(id)).map(|r| r.name.clone()).unwrap_or_default());
+            items.push(w::MenuItem::submenu(tf!("# {}", name), crate::stage::node_menu(&u, &f, id)).icon(w::Icon::Note));
+        }
+        items.push(crate::text_workspace::menu(&f).icon(w::Icon::ListBullet));
+        if let Some(id) = hub.filter(|_| !dm) {
+            items.push(w::MenuItem::submenu(t("Hub"), super::home::hub_menu(&f, id)).icon(w::Icon::Users));
+        }
+        items.push(w::MenuItem::separator());
+        // Hidden under a Required hub theme (docs/design/themes.md).
+        if f.with(|m| crate::themes::current(m).can_switch) {
+            let g = f.clone();
+            items.push(w::MenuItem::new(t("Theme"), move || crate::stage::open_theme_picker(&g)).icon(w::Icon::Image));
+        }
+        items.push(w::MenuItem::submenu(t("Chat panel options"), crate::panels::items(&f, crate::panels::Panel::Chat)).icon(w::Icon::Theater));
+        items.push(w::MenuItem::submenu(t("Node sidebar options"), sidebar_items(&f, !themed)).icon(w::Icon::ListNumber));
+        items.push(w::MenuItem::separator());
+        let g = f.clone();
+        items.push(w::MenuItem::new(t("Settings"), move || crate::stage::open_settings(&g)).icon(w::Icon::Settings));
+        let g = f.clone();
+        items.push(w::MenuItem::new(t("Leave hub"), move || crate::stage::leave(&g)).icon(w::Icon::External).danger());
+        if let Some(line) = f.with(crate::views::voice::health_line) {
+            items.push(w::MenuItem::separator());
+            items.push(w::MenuItem::new(line, || {}).icon(w::Icon::Volume).disabled(true));
+        }
+        let _ = w::menu(&u, &a2, items);
+    }).variant("quiet");
+    anchor.child(button)
 }
 
 fn invite_card(ui: &Ui, fs: &Fs) -> El {
@@ -479,9 +502,12 @@ fn invite_card(ui: &Ui, fs: &Fs) -> El {
                 .child(copy)
         }).el()
     };
-    let f = fs.clone();
+    let (f, f_close) = (fs.clone(), fs.clone());
     w::card(ui).fill_width().gap(unit * 2.0)
         .padding(Insets::all(unit * 3.0))
+        .child(w::row(ui).fill_width().align(Align::Center).gap(unit * 2.0)
+            .child(w::heading(ui, 3, t("Invite")).grow(1.0))
+            .child(w::icon_button(ui, w::Icon::Close, t("Close"), move || f_close.act(Model::toggle_invite)).variant("quiet")))
         .child(w::text(ui, t("Anyone with the link can use it until it expires, runs out of uses, or is revoked.")).variant("muted"))
         .child(w::wrap(ui).fill_width().gap(unit * 2.0).align(Align::Center).child(expires).child(copy).child(share))
         .child(code)
@@ -637,30 +663,9 @@ pub(crate) fn sidebar(ui: &Ui, fs: &Fs) -> El {
     let hub_name = move || view.with(|v| v.as_ref().map(|v| v.title.clone()).unwrap_or_default());
     let title = w::heading(ui, 2, hub_name).nowrap().truncate();
     w::tooltip(&title, hub_name);
-    let close_fs = fs.clone();
-    let close = w::icon_button(ui, w::Icon::Close, t("Collapse node sidebar"), move || {
-        close_fs.rooms_open.set(false);
-        if close_fs.width.get() >= 720.0 {
-            close_fs.act(|m| m.change_settings(|s| s.nodes_collapsed = true));
-        }
-    }).variant("quiet");
-    let detached = fs.nodes_detached;
-    let close = crate::settings::hide_when(close, move || detached.get());
-    let (u_panel, f_panel, detached, drawer) = (ui.clone(), fs.clone(), fs.nodes_detached, fs.rooms_open);
-    let screen = fs.revs.screen;
-    let popout = show(ui, move || {
-        screen.get();
-        can_detach_nodes() && !detached.get() && f_panel.with(|m| m.session_ref().is_some_and(|s| !s.is_dm))
-    }, move || {
-        w::icon_button(&u_panel, w::Icon::External, t("Pop out node sidebar"), move || {
-            drawer.set_if_changed(false);
-            detached.set_if_changed(true);
-        }).variant("quiet")
-    }).el();
     let f = fs.clone();
     let title = w::context_menu(&title, move || f.with(|m| m.session_ref().filter(|s| !s.is_dm).and_then(|s| s.roster_id))
         .map(|id| super::home::hub_menu(&f, id)).unwrap_or_default());
-    let sub = w::text(ui, move || view.with(|v| v.as_ref().map(|v| v.sub.clone()).unwrap_or_default())).variant("muted");
     let list = w::column(ui).fill_width().gap(unit);
     let holder = list.clone();
     let (u, f) = (ui.clone(), fs.clone());
@@ -692,37 +697,62 @@ pub(crate) fn sidebar(ui: &Ui, fs: &Fs) -> El {
             .child(form)
     }).el();
     w::column(ui)
-        .padding(Insets::symmetric(unit * 4.0, unit * 3.0))
+        .padding(Insets::symmetric(unit * 3.0, unit * 3.0))
         .gap(unit * 2.0)
         .variant("sidebar")
-        // Under Home's entry the panel is shorter than its nodes: the list scrolls rather
-        // than pushing "Add a node" past the window's bottom edge.
+        // The list scrolls rather than pushing "Add a node" past the window's bottom edge.
         .layout(|l| l.min_height = Length::Px(0.0))
         .child(w::row(ui).fill_width().align(Align::Center).gap(unit * 2.0)
-            .child(w::row(ui).variant("hub-monogram").width(36.0).height(36.0)
-                .align(Align::Center).justify(remedy_ui::layout::Justify::Center)
-                .child(w::text(ui, move || view.with(|v| v.as_ref().map(|v| crate::views::initials(&v.title)).unwrap_or_default())).variant("rail-letters")))
-            .child(w::column(ui).grow(1.0).layout(|l| l.min_width = Length::Px(0.0)).child(title).child(sub.variant("small")))
-            .child(super::Sidebar::Nodes.move_button(ui, fs))
-            .child(popout)
-            .child(close))
-        .child(w::divider(ui, false))
+            .child(if fs.with(|m| with_session(m, |s| s.is_dm)) { ui.el("no_home").hidden(true) } else { crate::views::home_board::entry(ui, fs) })
+            .child(title.grow(1.0).layout(|l| l.min_width = Length::Px(0.0)))
+            .child({
+                // The hub's menu is over the conversation; here, only putting this away.
+                let (f, detached) = (fs.clone(), fs.nodes_detached);
+                crate::settings::hide_when(w::icon_button(ui, w::Icon::Close, t("Collapse node sidebar"), move || collapse_sidebar(&f)).variant("quiet"), move || detached.get())
+            }))
         .child(scroller)
         .child(add)
 }
 
+/// Where the node sidebar is. `folds`: it is Traditional's, which collapses.
+fn sidebar_items(fs: &Fs, folds: bool) -> Vec<w::MenuItem> {
+    let mut items = vec![super::Sidebar::Nodes.move_item(fs)];
+    let (detached, drawer) = (fs.nodes_detached, fs.rooms_open);
+    let out = detached.get_untracked().unwrap_or(false);
+    if can_detach_nodes() && fs.with(|m| m.session_ref().is_some_and(|s| !s.is_dm)) {
+        items.push(w::MenuItem::new(if out { t("Dock node sidebar") } else { t("Pop out node sidebar") }, move || {
+            drawer.set_if_changed(false);
+            detached.update(|v| *v = !*v);
+        }).icon(w::Icon::PictureInPicture));
+    }
+    if folds && !out {
+        let f = fs.clone();
+        items.push(w::MenuItem::new(t("Collapse node sidebar"), move || collapse_sidebar(&f)).icon(w::Icon::Close));
+    }
+    items
+}
+
+fn collapse_sidebar(fs: &Fs) {
+    fs.rooms_open.set(false);
+    if fs.width.get_untracked().unwrap_or(0.0) >= 720.0 {
+        fs.act(|m| m.change_settings(|s| s.nodes_collapsed = true));
+    }
+}
+
 fn rooms_list(ui: &Ui, fs: &Fs, v: &SideView) -> Vec<El> {
     let unit = ui.theme().spacing.unit;
+    // The rows' icons say voice or text: space between the groups, not captions.
+    let gap = || ui.el("group_gap").height(unit * 3.0);
     let mut out = Vec::new();
     if !v.voice.is_empty() {
-        out.push(caption(ui, t("Voice")));
         for r in &v.voice {
             let title = if r.room.private { tf!("{}, private", r.room.name) } else { r.room.name.clone() };
             let id = r.room.id;
             let f = fs.clone();
             let here = r.here;
-            let count = r.count.clone();
-            let row = room_row(ui, fs, &title, here, Some(!r.people.is_empty()), (!r.count.is_empty()).then_some((Badge::Fixed(count), false)), id, move || {
+            // How many are in it shows under it; the count only when it is full.
+            let count = r.count.split_once('/').is_some_and(|(n, max)| n.trim() == max.trim()).then(|| (Badge::Fixed(r.count.clone()), false));
+            let row = room_row(ui, fs, &title, here, true, count, id, move || {
                 if !here {
                     f.act(move |m| switch_voice(m, id));
                 }
@@ -736,7 +766,7 @@ fn rooms_list(ui: &Ui, fs: &Fs, v: &SideView) -> Vec<El> {
         }
     }
     if !v.text.is_empty() {
-        out.push(caption(ui, t("Text")));
+        out.push(gap());
         for r in &v.text {
             let title = if r.room.private { tf!("{}, private", r.room.name) } else { r.room.name.clone() };
             let id = r.room.id;
@@ -748,14 +778,14 @@ fn rooms_list(ui: &Ui, fs: &Fs, v: &SideView) -> Vec<El> {
                 rooms.get();
                 f_u.with(|m| with_session(m, |s| s.unread.get(&id).copied().unwrap_or(0)))
             });
-            out.push(room_row(ui, fs, &title, r.here, None, Some((Badge::Unread(unread), true)), id, move || {
+            out.push(room_row(ui, fs, &title, r.here, false, Some((Badge::Unread(unread), true)), id, move || {
                 crate::stage::open_text(&f, id);
                 f.rooms_open.set(false);
             }));
         }
     }
     if !v.idle.is_empty() {
-        out.push(caption(ui, t("Not in voice")));
+        out.push(gap());
         for p in &v.idle {
             out.push(member_row(ui, fs, p));
         }
@@ -834,7 +864,7 @@ fn room_row(
     fs: &Fs,
     name: &str,
     selected: bool,
-    dot: Option<bool>,
+    voice: bool,
     badge: Option<(Badge, bool)>,
     id: u32,
     on_press: impl Fn() + 'static,
@@ -851,17 +881,7 @@ fn room_row(
         .focusable(true)
         .on_click(on_press);
     row = row.child(super::node_style::stripe(ui, fs, move |_| Some(id)))
-        .child(w::icon(ui, if dot.is_some() { w::Icon::Volume } else { w::Icon::Note }, 16.0));
-    if let Some(occupied) = dot {
-        let v = if selected {
-            "here"
-        } else if occupied {
-            "occupied"
-        } else {
-            "empty"
-        };
-        row = row.child(ui.el("room_dot").width(8.0).height(8.0).variant(v));
-    }
+        .child(w::icon(ui, if voice { w::Icon::Volume } else { w::Icon::Note }, 16.0));
     let lit = match &badge {
         Some((Badge::Unread(n), _)) => Some(*n),
         _ => None,
@@ -883,11 +903,19 @@ fn room_row(
     let f = fs.clone();
     let row = crate::stage::node_context(&f, row, id);
     let (u, f, anchor) = (ui.clone(), fs.clone(), row.clone());
-    let label = if dot.is_some() { tf!("Options for voice node {}", name) } else { tf!("Options for text node {}", name) };
+    let label = if voice { tf!("Options for voice node {}", name) } else { tf!("Options for text node {}", name) };
     let options = w::icon_button(ui, w::Icon::Menu, label, move || {
         let _ = w::menu(&u, &anchor, crate::stage::node_menu(&u, &f, id));
     }).variant("quiet");
-    w::row(ui).fill_width().align(Align::Center).child(row.grow(1.0).layout(|l| l.min_width = Length::Px(0.0))).child(options)
+    // Beside the node you are in, and beside another while the pointer or the keyboard is on
+    // it; a phone or tablet has neither, so there it is always seen.
+    let (hover, focus, width, button) = (Signal::new(false), Signal::new(false), fs.width, options.clone());
+    let options = options.on_focus_change(move |on| focus.set_if_changed(on)).bind(move || {
+        let seen = selected || hover.get() || focus.get() || width.get() < 720.0 || cfg!(target_os = "android");
+        let _ = button.clone().style(remedy_ui::style::StylePatch::new().opacity(if seen { 1.0 } else { 0.0 }));
+    });
+    w::row(ui).fill_width().align(Align::Center).on_hover(move |on| hover.set_if_changed(on))
+        .child(row.grow(1.0).layout(|l| l.min_width = Length::Px(0.0))).child(options)
 }
 
 /// A member under a voice room or in "Not in voice": avatar (lit while they speak), name,
@@ -918,7 +946,6 @@ pub(super) fn member_row(ui: &Ui, fs: &Fs, p: &MemberView) -> El {
     if p.you {
         return row.semantics(remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::ListItem).label(label));
     }
-    let row = row.child(w::text(ui, "›").variant("muted"));
     let (u, f, p) = (ui.clone(), fs.clone(), p.clone());
     profile_popover(ui, row, label, move |open| member_menu(&u, &f, &p, open)).fill_width()
 }
@@ -931,8 +958,7 @@ pub(super) fn author_name(ui: &Ui, fs: &Fs, name: &str, fp: &str) -> El {
     let (u, f, who, fingerprint) = (ui.clone(), fs.clone(), name.to_owned(), fp.to_owned());
     let row = w::row(ui).gap(ui.theme().spacing.unit).align(Align::Center)
         .layout(|l| l.min_height = Length::Px(24.0))
-        .child(label)
-        .child(w::text(ui, "›").variant("muted"));
+        .child(label);
     profile_popover(ui, row, tf!("View profile: {}", name), move |open| profile_details(&u, &f, &who, &fingerprint, open))
 }
 

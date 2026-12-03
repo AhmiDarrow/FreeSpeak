@@ -111,16 +111,6 @@ pub fn switch(el: El, label: impl Fn() -> String + 'static, on: impl Fn() -> boo
         .semantics(move || Semantics::new(Role::Switch).label(label()).checked(o2()).action(Action::Click))
 }
 
-/// One of a group of choices, checked while `on()`.
-pub fn radio(el: El, label: String, on: impl Fn() -> bool + 'static, pick: impl Fn() + 'static) -> El {
-    let on = Rc::new(on);
-    let (o1, o2) = (on.clone(), on);
-    let el = w::min_target(el).on_click(pick);
-    let e2 = el.clone();
-    el.bind(move || e2.state(remedy_ui::style::States::SELECTED, o1()))
-        .semantics(move || Semantics::new(Role::Radio).label(label.clone()).checked(o2()).action(Action::Click))
-}
-
 /// Hold to talk: talks while the pointer or Space is held on `el`, and a screen reader's
 /// click talks until the next one.
 pub fn hold(el: El, fs: &Fs, held: remedy_ui::reactive::Signal<bool>) -> El {

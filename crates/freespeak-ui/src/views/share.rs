@@ -1,5 +1,5 @@
-//! Screen sharing on screen: the controls in the voice bar, the column beside the room
-//! (the share running from this device, and the form that starts one), the stage that
+//! Screen sharing on screen: the controls in the voice bar, the dialog that starts a share, the
+//! line over the room for the one running from this device, the stage that
 //! shows someone else's share as large as the room allows, and the share popped out into a
 //! real window of its own.
 
@@ -11,7 +11,7 @@ use remedy_ui::a11y::{Action, Role, Semantics};
 use remedy_ui::core::{Insets, Rect};
 use remedy_ui::input::{Buttons, Cursor, Key, PointerPhase};
 use remedy_ui::paint::Brush;
-use remedy_ui::layout::{Align, Length};
+use remedy_ui::layout::{Align, Justify, Length};
 use remedy_ui::reactive::{Memo, Signal};
 use remedy_ui::style::States;
 use remedy_ui::video::{video_surface, VideoFit};
@@ -21,7 +21,7 @@ use remedy_ui::{show, El, Ui, Window, WindowSpec};
 use crate::fs::Fs;
 use crate::lang::t;
 use crate::model::{dirty, Live, Model, Screen};
-use crate::share::{self as sh, height_label, name_of, window_label, HEIGHTS, MAX_SHARE_VOLUME, RATES};
+use crate::share::{self as sh, height_label, name_of, HEIGHTS, MAX_SHARE_VOLUME, RATES};
 use crate::tf;
 use crate::views::session::{member_names, with_session};
 
@@ -128,14 +128,6 @@ fn act_share(fs: &Fs, f: impl FnOnce(&mut sh::Share) + 'static) {
 
 /// Share screen or Stop sharing, Watch for each closed share, and the latest notice.
 pub fn bar_controls(ui: &Ui, fs: &Fs) -> El {
-    sharing_controls(ui, fs, false)
-}
-
-pub(super) fn compact_bar_controls(ui: &Ui, fs: &Fs) -> El {
-    sharing_controls(ui, fs, true)
-}
-
-fn sharing_controls(ui: &Ui, fs: &Fs, compact: bool) -> El {
     let unit = ui.theme().spacing.unit;
     let v = view(fs);
     // Only what the bar shows: the picture rate and bitrate of a running share change every
@@ -164,26 +156,34 @@ fn sharing_controls(ui: &Ui, fs: &Fs, compact: bool) -> El {
                     else if dialog { s.close_panel(); }
                     else { s.open_panel(); }
                 });
-                let b = if compact {
-                    let icon = if sharing { w::Icon::Stop } else { w::Icon::Monitor };
-                    w::icon_button(&u, icon, label, toggle)
-                        .variant(if sharing { "voice-alert" } else { "voice-control" })
-                } else {
-                    w::button(&u, label, toggle)
-                };
+                let icon = if sharing { w::Icon::Stop } else { w::Icon::Monitor };
+                let b = w::icon_button(&u, icon, label, toggle).variant(if sharing { "voice-alert" } else { "voice-control" });
                 b.state(States::CHECKED, sharing || dialog);
                 let _ = holder.clone().child(b);
             }
-            if compact && !unwatched.is_empty() {
-                let items = unwatched.into_iter().map(|(key, who)| {
-                    let f = f.clone();
-                    w::MenuItem::new(tf!("Watch {}", who), move || act_share(&f, move |sh| sh.watch(key)))
-                }).collect();
-                let _ = holder.clone().child(w::menu_button(&u, t("Screen sharing"), items).variant("voice-control"));
-            } else {
-                for (key, who) in unwatched {
-                    let f3 = f.clone();
-                    let _ = holder.clone().child(w::button(&u, tf!("Watch {}", who), move || act_share(&f3, move |sh| sh.watch(key))).variant("quiet"));
+            // Lit: someone is showing something you are not watching.
+            let watch = |label: String, go: Box<dyn Fn(&El)>| {
+                let at = u.el("watch_share");
+                let a = at.clone();
+                let b = w::icon_button(&u, w::Icon::Eye, label, move || go(&a)).variant("voice-control");
+                b.state(States::CHECKED, true);
+                let _ = holder.clone().child(at.child(b));
+            };
+            match unwatched.as_slice() {
+                [] => {}
+                [(key, who)] => {
+                    let (f, key) = (f.clone(), *key);
+                    watch(tf!("Watch {}", who), Box::new(move |_| act_share(&f, move |sh| sh.watch(key))));
+                }
+                many => {
+                    let (f, u, many) = (f.clone(), u.clone(), many.to_vec());
+                    watch(t("Screen sharing").to_owned(), Box::new(move |at| {
+                        let items = many.iter().map(|(key, who)| {
+                            let (f, key) = (f.clone(), *key);
+                            w::MenuItem::new(tf!("Watch {}", who), move || act_share(&f, move |sh| sh.watch(key))).icon(w::Icon::Eye)
+                        }).collect();
+                        let _ = w::menu(&u, at, items);
+                    }));
                 }
             }
             if let Some(n) = &notice {
@@ -191,56 +191,6 @@ fn sharing_controls(ui: &Ui, fs: &Fs, compact: bool) -> El {
             }
         });
     })
-}
-
-/// The column's width: 264 px, or 232 when the room beside it is under 620 px.
-fn side_width(window: f32, rail: f32, nodes_docked: bool) -> f32 {
-    let members = if window >= 720.0 && nodes_docked { if window - rail < 720.0 { 208.0 } else { 240.0 } } else { 0.0 };
-    if window - rail - members < 620.0 { 232.0 } else { 264.0 }
-}
-
-/// The column beside the room while this device is setting up or sending a share.
-/// The attached viewer has its own controls and can use the full conversation width.
-pub fn side(ui: &Ui, fs: &Fs) -> El {
-    let v = view(fs);
-    let (u, f) = (ui.clone(), fs.clone());
-    let f0 = fs.clone();
-    let rev = fs.revs.share;
-    let wanted = Memo::new(move || {
-        rev.get();
-        f0.with(|m| with_session(m, |s| s.share.dialog.is_some() || s.share.out.is_some()))
-    });
-    let width = fs.width;
-    let rail = super::rail::width(fs);
-    let nodes = super::Sidebar::Nodes.collapsed(fs);
-    let detached = fs.nodes_detached;
-    let position = fs.clone();
-    show(ui, move || wanted.get() && crate::panels::Panel::Share.inline(&position), move || {
-        let (voice, settings) = (f.revs.voice, f.revs.settings);
-        let f4 = f.clone();
-        let ring_on = Memo::new(move || {
-            voice.get();
-            settings.get();
-            f4.with(|m| m.in_voice() && !m.settings.ring_hidden)
-        });
-        let (u4, f5) = (u.clone(), f.clone());
-        let ring = show(&u, move || ring_on.get(), move || crate::views::voice::ring(&u4, &f5, true)).el();
-        let side = w::column(&u)
-            .layout(|l| {
-                l.shrink = 0.0;
-                l.min_height = Length::Px(0.0);
-                l.height = Length::Percent(1.0);
-            })
-            .variant("share-side")
-            .child(ring)
-            .child(w::scroll(&u).grow(1.0).fill_width().layout(|l| l.min_height = Length::Px(0.0)).child(setup(&u, &f, v)));
-        let s2 = side.clone();
-        side.bind(move || {
-            let wd = side_width(width.get(), rail.get(), !nodes.get() && !detached.get());
-            let _ = s2.clone().width(wd);
-        })
-    })
-    .el()
 }
 
 /// Screen sharing controls and the active stage outside the theme.
@@ -252,86 +202,44 @@ pub(crate) fn workspace_panel(ui: &Ui, fs: &Fs, win: &Window) -> El {
             .child(panel(ui, fs)).child(stage(ui, fs, win)))
 }
 
-/// The share running from this device, and the form that starts one while it is open.
-fn setup(ui: &Ui, fs: &Fs, v: Memo<Option<ShareView>>) -> El {
-    let unit = ui.theme().spacing.unit;
-    let col = w::column(ui).fill_width().gap(unit * 2.0).padding(Insets::all(unit * 3.5));
-    let holder = col.clone();
-    let (u2, f2) = (ui.clone(), fs.clone());
-    // Rebuilt when what is shared changes, not with each second's rate (that line follows
-    // on its own).
-    let running = Memo::new(move || v.with(|v| v.as_ref().and_then(|v| v.sharing.clone()).map(|r| Running { fps: 0, mbps10: 0, ..r })));
-    let col = col.bind(move || {
-        let running = running.get();
-        remedy_ui::reactive::untrack(|| {
-            holder.clear();
-            if let Some(r) = running {
-                for el in running_els(&u2, &f2, &r, v) {
-                    let _ = holder.clone().child(el);
-                }
-            }
-        });
-    });
-    let (u3, f3) = (ui.clone(), fs.clone());
-    let form = show(ui, move || v.with(|v| v.as_ref().is_some_and(|v| v.dialog)), move || form(&u3, &f3)).el();
-    let mut panel = w::column(ui).fill_width();
-    if remedy_ui::reactive::untrack(|| crate::panels::Panel::Share.inline(fs)) {
-        let (u, f) = (ui.clone(), fs.clone());
-        let options = show(ui, move || v.with(|v| v.as_ref().is_some_and(|v| v.staged.is_none() && (v.dialog || v.sharing.is_some()))), move || {
-            w::row(&u).padding(Insets::all(unit * 2.0)).child(crate::panels::options(&u, &f, crate::panels::Panel::Share, || false))
-        }).el();
-        panel = panel.child(options);
-    }
-    let (u4, f4) = (ui.clone(), fs.clone());
-    let preview = show(ui, move || v.with(|v| v.as_ref().is_some_and(|v| v.sharing.is_some())), move || {
-        local_preview(&u4, &f4)
-    }).el();
-    panel.child(col).child(preview).child(form)
-}
-
-/// [`setup`] for a theme to place over its room (themes have no share column): shown while
-/// the form is open or a share runs from here.
+/// The share running from this device, as one line: what is shared, how it is going, a
+/// preview, and Stop. Nothing while none runs.
 pub fn panel(ui: &Ui, fs: &Fs) -> El {
     let v = view(fs);
-    let (u, f) = (ui.clone(), fs.clone());
-    show(ui, move || v.with(|v| v.as_ref().is_some_and(|v| v.dialog || v.sharing.is_some())), move || {
-        w::scroll(&u).fill_width().layout(|l| l.max_height = Length::Px(360.0)).variant("share-side").child(setup(&u, &f, v))
+    // Rebuilt when what is shared changes, not with each second's rate (that follows on its own).
+    let running = Memo::new(move || v.with(|v| v.as_ref().and_then(|v| v.sharing.clone()).map(|r| Running { fps: 0, mbps10: 0, ..r })));
+    let holder = w::column(ui).fill_width().layout(|l| l.shrink = 0.0);
+    let (h, u, f) = (holder.clone(), ui.clone(), fs.clone());
+    holder.bind(move || {
+        let running = running.get();
+        remedy_ui::reactive::untrack(|| {
+            h.clear();
+            if let Some(r) = running {
+                let _ = h.clone().child(running_bar(&u, &f, &r, v));
+            }
+        });
     })
-    .el()
 }
 
-fn running_els(ui: &Ui, fs: &Fs, r: &Running, v: Memo<Option<ShareView>>) -> Vec<El> {
-    let mut out = vec![w::text(ui, t("You are sharing")).variant("caption")];
-    match r.size {
+fn running_bar(ui: &Ui, fs: &Fs, r: &Running, v: Memo<Option<ShareView>>) -> El {
+    let unit = ui.theme().spacing.unit;
+    let figures = match r.size {
         Some((wd, ht)) => {
-            out.push(w::text(ui, r.what.clone()).variant("small").nowrap());
-            out.push(w::heading(ui, 2, format!("{wd}\u{00d7}{ht}")));
-            out.push(
-                w::text(ui, move || {
-                    let (fps, mbps10) = v.with(|v| v.as_ref().and_then(|v| v.sharing.as_ref()).map_or((0, 0), |r| (r.fps, r.mbps10)));
-                    tf!("{} pictures a second \u{00b7} {} Mbit/s", fps, format!("{:.1}", f64::from(mbps10) / 10.0))
-                })
-                .variant("small"),
-            );
+            let el = w::text(ui, move || {
+                let (fps, mbps10) = v.with(|v| v.as_ref().and_then(|v| v.sharing.as_ref()).map_or((0, 0), |r| (r.fps, r.mbps10)));
+                format!("{wd}\u{00d7}{ht} \u{00b7} {} \u{00b7} {}", tf!("{} fps", fps), tf!("{} Mbit/s", format!("{:.1}", f64::from(mbps10) / 10.0)))
+            });
             if let Some((enc, card)) = &r.encoder {
                 let by = if *card { String::new() } else { t(" on the processor").to_owned() };
-                out.push(w::text(ui, tf!("Encoded by {}{}", enc, by)).variant("small"));
+                w::tooltip(&el, tf!("Encoded by {}{}", enc, by));
             }
-            if r.sound {
-                out.push(w::text(ui, t("Your computer's sound is shared, without FreeSpeak's own.")).variant("small"));
-            }
-            if r.paused {
-                out.push(w::text(ui, t("The window is minimized. Sharing is paused until you restore it.")).variant("warn"));
-            }
+            el
         }
-        None => out.push(w::text(ui, t("Starting")).variant("small")),
-    }
-    let f = fs.clone();
-    out.push(w::button(ui, t("Stop sharing"), move || act_share(&f, sh::Share::stop)).variant("quiet").fill_width());
-    out
-}
-
-fn local_preview(ui: &Ui, fs: &Fs) -> El {
+        None => w::text(ui, t("Starting")),
+    };
+    let words = w::column(ui).grow(1.0).gap(0.0).layout(|l| l.min_width = Length::Px(0.0))
+        .child(w::text(ui, r.what.clone()).variant("strong").nowrap().truncate())
+        .child(figures.variant("small").nowrap().truncate());
     let rev = fs.revs.share;
     let f = fs.clone();
     let opened = Memo::new(move || {
@@ -339,18 +247,34 @@ fn local_preview(ui: &Ui, fs: &Fs) -> El {
         f.with(|m| with_session(m, |s| s.share.out.as_ref().is_some_and(|out| out.preview_open)))
     });
     let f = fs.clone();
-    let toggle = w::button(ui, move || {
-        if opened.get() { t("Hide my preview") } else { t("Preview my share") }.to_owned()
-    }, move || act_share(&f, |s| {
-        if let Some(out) = &mut s.out {
-            out.preview_open = !out.preview_open;
-            if !out.preview_open {
-                if let Ok(mut sink) = out.preview.lock() {
-                    *sink = None;
+    let preview = super::icon_switch(ui, w::Icon::Eye, w::Icon::EyeOff, move || opened.get(),
+        move || if opened.get() { t("Hide my preview") } else { t("Preview my share") }.to_owned(),
+        move || act_share(&f, |s| {
+            if let Some(out) = &mut s.out {
+                out.preview_open = !out.preview_open;
+                if !out.preview_open {
+                    if let Ok(mut sink) = out.preview.lock() {
+                        *sink = None;
+                    }
                 }
             }
-        }
-    })).variant("quiet");
+        }));
+    let f = fs.clone();
+    let stop = w::button(ui, t("Stop sharing"), move || act_share(&f, sh::Share::stop)).variant("danger");
+    let mut row = w::row(ui).fill_width().gap(unit * 2.0).align(Align::Center)
+        .child(w::icon(ui, w::Icon::Monitor, 20.0))
+        .child(words);
+    if r.sound {
+        let sound = w::row(ui).child(w::icon(ui, w::Icon::Volume, 18.0));
+        w::tooltip(&sound, t("Your computer's sound is shared, without FreeSpeak's own."));
+        row = row.child(sound);
+    }
+    let mut card = w::card(ui).fill_width().gap(unit * 2.0).padding(Insets::symmetric(unit * 2.0, unit * 3.0))
+        .semantics(Semantics::new(Role::Group).label(t("You are sharing")))
+        .child(row.child(preview).child(crate::panels::options(ui, fs, crate::panels::Panel::Share)).child(stop));
+    if r.paused {
+        card = card.child(w::text(ui, t("The window is minimized. Sharing is paused until you restore it.")).variant("warn"));
+    }
     let (u, f) = (ui.clone(), fs.clone());
     let video = show(ui, move || opened.get(), move || {
         let (surface, sink) = video_surface(&u, t("Preview of your shared screen"), VideoFit::Contain);
@@ -363,13 +287,62 @@ fn local_preview(ui: &Ui, fs: &Fs) -> El {
         }));
         surface.fill_width().height(150.0).clip()
     }).el();
-    let unit = ui.theme().spacing.unit;
-    w::column(ui).fill_width().gap(unit)
-        .padding(Insets::symmetric(unit * 2.0, unit * 3.5))
-        .child(toggle).child(video)
+    w::column(ui).fill_width().padding(Insets::symmetric(unit, unit * 4.0)).child(card.child(video))
 }
 
-/// The form that starts a share: who sees it, what to show, sound, picture, encoder.
+/// Opens the dialog that starts a share while the session asks for it, and closes it when it
+/// no longer does; closing the dialog any other way gives the form up. Lives with `on`.
+pub(crate) fn watch_form(ui: &Ui, fs: &Fs, win: &Window, on: El) -> El {
+    let (rev, screen, f) = (fs.revs.share, fs.revs.screen, fs.clone());
+    let wanted = Memo::new(move || {
+        rev.get();
+        screen.get();
+        f.with(|m| with_session(m, |s| s.share.dialog.is_some()))
+    });
+    let (u, f, win) = (ui.clone(), fs.clone(), win.clone());
+    on.bind(move || {
+        if !wanted.get() {
+            return;
+        }
+        let modal = remedy_ui::reactive::untrack(|| {
+            // Asked for from the sharing panel's own window: this one may be in the tray.
+            if f.with(|m| m.settings.share_panel.floating) {
+                win.set_visible(true);
+                win.focus();
+            }
+            let f2 = f.clone();
+            let body = form(&u, &f).on_removed(move || {
+                if f2.with(|m| with_session(m, |s| s.share.dialog.is_some())) {
+                    act_share(&f2, sh::Share::close_panel);
+                }
+            });
+            w::modal_fitted(&u, t("Share your screen"), body, true)
+        });
+        // On the window's overlay, not inside the hub: it goes when it is no longer wanted and
+        // when the hub does.
+        remedy_ui::reactive::on_cleanup(move || modal.close());
+    })
+}
+
+/// One thing that can be shared, as a tile.
+fn source(ui: &Ui, icon: w::Icon, name: &str, about: &str, on: impl Fn() -> bool + Copy + 'static, pick: impl Fn() + 'static) -> El {
+    let unit = ui.theme().spacing.unit;
+    let picture = w::row(ui).fill_width().height(64.0).align(Align::Center).justify(Justify::Center).variant("share-picture").child(w::icon(ui, icon, 28.0));
+    let tile = ui.el("share_tile").column().width(150.0).gap(unit).padding(Insets::all(unit * 1.5))
+        .layout(|l| { l.grow = 1.0; l.max_width = Length::Px(220.0); })
+        .focusable(true).cursor(Cursor::Pointer).on_click(pick)
+        .child(picture)
+        .child(w::text(ui, name.to_owned()).variant("strong").nowrap().truncate())
+        .child(w::text(ui, about.to_owned()).variant("small").nowrap().truncate());
+    let t2 = tile.clone();
+    let label = name.to_owned();
+    w::tooltip(&tile, format!("{name} \u{00b7} {about}"));
+    tile.bind(move || t2.state(States::SELECTED, on()))
+        .semantics(move || Semantics::new(Role::Radio).label(label.clone()).checked(on()).action(Action::Click))
+}
+
+/// The form that starts a share: what to show, as tiles that scroll, and under them who sees
+/// it, the sound and the picture, with Start always on screen.
 fn form(ui: &Ui, fs: &Fs) -> El {
     let unit = ui.theme().spacing.unit;
     let Some((gpus, to, own, system_picker)) = fs.with(|m| {
@@ -377,53 +350,14 @@ fn form(ui: &Ui, fs: &Fs) -> El {
     }) else {
         return w::column(ui);
     };
-    let names = fs.with(member_names);
-    let others: Vec<(u32, String)> = names.into_iter().filter(|m| m.0 != own).collect();
-    let mut col = w::column(ui).fill_width().gap(unit * 2.0).child(w::heading(ui, 3, t("Share your screen")));
-    // Who sees it.
-    let who = Signal::new(usize::from(to.is_some()));
-    let f1 = fs.clone();
-    let first_other = others.first().map(|o| o.0);
-    let _ = remedy_ui::reactive::Effect::new(move || {
-        let one = who.get() == 1;
-        remedy_ui::reactive::untrack(|| act_share(&f1, move |s| {
-            if let Some(d) = &mut s.dialog {
-                d.to = if one { d.to.or(first_other) } else { None };
-            }
-        }));
-    });
-    // With nobody else here, "One person" is shown but cannot be taken, and says why.
-    let unavailable: Vec<(usize, String)> = if others.is_empty() { vec![(1, t("Nobody else is here.").to_owned())] } else { Vec::new() };
-    let seg = w::segmented_unavailable(ui, t("Who sees it"), &[t("This node"), t("One person")], who, &unavailable);
-    col = col.child(w::field(ui, t("Who sees it"), seg));
-    if !others.is_empty() {
-        let pick = Signal::new(to.and_then(|to| others.iter().position(|o| o.0 == to)).unwrap_or(0));
-        let ids: Vec<u32> = others.iter().map(|o| o.0).collect();
-        let f2 = fs.clone();
-        let _ = remedy_ui::reactive::Effect::new(move || {
-            let i = pick.get();
-            let id = ids.get(i).copied();
-            remedy_ui::reactive::untrack(|| act_share(&f2, move |s| {
-                if let Some(d) = &mut s.dialog {
-                    if d.to.is_some() {
-                        d.to = id;
-                    }
-                }
-            }));
-        });
-        let u = ui.clone();
-        let names: Vec<String> = others.iter().map(|o| o.1.clone()).collect();
-        col = col.child(show(ui, move || who.get() == 1, move || w::select(&u, t("One person"), names.clone(), pick)).el());
-    }
-    col = col.child(w::divider(ui, false));
-    // What to show: one of the screens, or one window.
     let mut screens: Vec<(String, String, String)> = Vec::new();
     for g in &gpus {
         for d in &g.displays {
             screens.push((tf!("Screen {}", screens.len() + 1), d.name.clone(), tf!("{}\u{00d7}{} on {}", d.width, d.height, g.name)));
         }
     }
-    let windows_ok = !system_picker && freespeak_video::window_sharing_supported();
+    let listed = fs.with(|m| with_session(m, |s| s.share.dialog.as_ref().is_some_and(|d| !d.windows.is_empty())));
+    let windows_ok = !system_picker && (listed || freespeak_video::window_sharing_supported());
     // The screen picked (by place in the list) and the window picked (by id); a window wins.
     let scr = Signal::new(0usize);
     let win_id: Signal<Option<u64>> = Signal::new(None);
@@ -439,82 +373,77 @@ fn form(ui: &Ui, fs: &Fs) -> El {
             }
         }));
     });
-    let mut picks = w::wrap(ui).gap(unit * 2.0);
-    for (i, (label, _, about)) in screens.iter().enumerate() {
-        let b = w::button(ui, label.clone(), move || {
-            scr.set(i);
-            win_id.set(None);
-        })
-        .variant(move || if win_id.get().is_none() && scr.get() == i { "primary" } else { "quiet" });
-        w::tooltip(&b, about.clone());
-        picks = picks.child(b);
-    }
-    if system_picker {
-        // The desktop's own dialog (Wayland's portal) chooses, when sharing starts.
-        col = col.child(w::field(ui, t("What to show"), w::text(ui, t("When you start, your desktop asks which screen or window to share.")).variant("small")));
-    } else {
-        col = col.child(w::field(ui, t("What to show"), picks));
-    }
+    let again = Signal::new(0u32);
+    let mut head = w::row(ui).fill_width().gap(unit).align(Align::Center).layout(|l| l.shrink = 0.0)
+        .child(w::heading(ui, 2, t("Share your screen")).grow(1.0));
     if windows_ok {
-        // The windows list is read again when Refresh is pressed.
-        let again = Signal::new(0u32);
-        let holder = ui.el("share_windows").row().fill_width().gap(unit * 2.0).align(Align::Center);
-        let (h2, u2, f4) = (holder.clone(), ui.clone(), fs.clone());
-        col = col.child(holder.bind(move || {
+        let f = fs.clone();
+        head = head.child(super::icon_key(ui, w::Icon::Refresh, || t("Refresh").to_owned(), || t("Look for windows again.").to_owned(), move || {
+            act_share(&f, |s| {
+                if let Some(d) = &mut s.dialog {
+                    d.windows = freespeak_video::list_windows();
+                }
+            });
+            let still = |id| f.with(|m| with_session(m, |s| s.share.dialog.as_ref().is_some_and(|d| d.windows.iter().any(|w| w.id == id))));
+            if win_id.get_untracked().ok().flatten().is_some_and(|id| !still(id)) {
+                win_id.set(None);
+            }
+            again.update(|n| *n += 1);
+        }).variant("quiet"));
+    }
+    let tiles = if system_picker {
+        // The desktop's own dialog (Wayland's portal) chooses, when sharing starts.
+        w::text(ui, t("When you start, your desktop asks which screen or window to share.")).variant("muted")
+    } else {
+        let tiles = w::wrap(ui).fill_width().gap(unit * 2.0).semantics(Semantics::new(Role::Group).label(t("What to show")));
+        let (h, u, f) = (tiles.clone(), ui.clone(), fs.clone());
+        tiles.bind(move || {
             again.get();
             remedy_ui::reactive::untrack(|| {
-                h2.clear();
-                let windows = f4.with(|m| with_session(m, |s| s.share.dialog.as_ref().map(|d| d.windows.clone()))).unwrap_or_default();
-                // The first entry is the prompt itself: nothing picked.
-                let mut names = vec![t("One window\u{2026}").to_owned()];
-                if windows.is_empty() {
-                    names.push(t("No other program has a window open.").to_owned());
-                }
-                names.extend(windows.iter().map(|w| if w.minimized { tf!("{} (minimized)", window_label(w)) } else { window_label(w) }));
-                let ids: Vec<Option<u64>> = std::iter::once(None).chain(windows.is_empty().then_some(None)).chain(windows.iter().map(|w| Some(w.id))).collect();
-                let at = win_id.get_untracked().ok().flatten().and_then(|id| ids.iter().position(|i| *i == Some(id))).unwrap_or(0);
-                let pick = Signal::new(at);
-                let ids2 = ids.clone();
-                let _ = remedy_ui::reactive::Effect::new(move || {
-                    let chosen = ids2.get(pick.get()).copied().flatten();
-                    remedy_ui::reactive::untrack(|| win_id.set(chosen));
-                });
-                let _ = h2.clone().child(w::select(&u2, t("One window\u{2026}"), names, pick).grow(1.0));
-                let f5 = f4.clone();
-                let refresh = w::button(&u2, t("Refresh"), move || {
-                    act_share(&f5, |s| {
-                        if let Some(d) = &mut s.dialog {
-                            d.windows = freespeak_video::list_windows();
-                            if d.window.is_some_and(|id| !d.windows.iter().any(|w| w.id == id)) {
-                                d.window = None;
-                            }
-                        }
-                    });
-                    if win_id.get_untracked().ok().flatten().is_some_and(|id| !f5.with(|m| with_session(m, |s| s.share.dialog.as_ref().is_some_and(|d| d.windows.iter().any(|w| w.id == id))))) {
+                h.clear();
+                for (i, (name, _, about)) in screens.iter().enumerate() {
+                    let _ = h.clone().child(source(&u, w::Icon::Monitor, name, about, move || win_id.get().is_none() && scr.get() == i, move || {
+                        scr.set(i);
                         win_id.set(None);
-                    }
-                    again.update(|n| *n += 1);
-                })
-                .variant("quiet");
-                w::tooltip(&refresh, t("Look for windows again."));
-                let _ = h2.clone().child(refresh);
+                    }));
+                }
+                let windows = f.with(|m| with_session(m, |s| s.share.dialog.as_ref().map(|d| d.windows.clone()))).unwrap_or_default();
+                for win in windows.iter().filter(|_| windows_ok) {
+                    let id = win.id;
+                    let (name, about) = if win.title.trim().is_empty() { (win.app.clone(), String::new()) } else { (win.title.clone(), win.app.clone()) };
+                    let about = if win.minimized { tf!("{} (minimized)", about) } else { about };
+                    let _ = h.clone().child(source(&u, w::Icon::Theater, &name, &about, move || win_id.get() == Some(id), move || win_id.set(Some(id))));
+                }
             });
+        })
+    };
+    let u3 = ui.clone();
+    let only = show(ui, move || win_id.get().is_some(), move || {
+        // Windows (the system) draws a border around a shared window; X11 does not.
+        let words = if cfg!(windows) {
+            t("Only that window is sent, never what is in front of it. Windows may mark it with a border while it is shared.")
+        } else {
+            t("Only that window is sent, never what is in front of it.")
+        };
+        w::text(&u3, words).variant("small")
+    }).el();
+    let middle = w::scroll(ui).fill_width().layout(|l| { l.min_height = Length::Px(96.0); l.shrink = 1.0; }).child(tiles);
+
+    // Who sees it: the node, or one person in it.
+    let others: Vec<(u32, String)> = fs.with(member_names).into_iter().filter(|m| m.0 != own).collect();
+    let mut names = vec![t("This node").to_owned()];
+    names.extend(others.iter().map(|o| o.1.clone()));
+    let who = Signal::new(to.and_then(|to| others.iter().position(|o| o.0 == to)).map_or(0, |i| i + 1));
+    let ids: Vec<u32> = others.iter().map(|o| o.0).collect();
+    let f1 = fs.clone();
+    let _ = remedy_ui::reactive::Effect::new(move || {
+        let to = who.get().checked_sub(1).and_then(|i| ids.get(i).copied());
+        remedy_ui::reactive::untrack(|| act_share(&f1, move |s| {
+            if let Some(d) = &mut s.dialog {
+                d.to = to;
+            }
         }));
-        let u3 = ui.clone();
-        col = col.child(
-            show(ui, move || win_id.get().is_some(), move || {
-                // Windows (the system) draws a border around a shared window; X11 does not.
-                let words = if cfg!(windows) {
-                    t("Only that window is sent, never what is in front of it. Windows may mark it with a border while it is shared.")
-                } else {
-                    t("Only that window is sent, never what is in front of it.")
-                };
-                w::text(&u3, words).variant("small")
-            })
-            .el(),
-        );
-    }
-    col = col.child(w::divider(ui, false));
+    });
     let sound = Signal::new(false);
     let f5 = fs.clone();
     let _ = remedy_ui::reactive::Effect::new(move || {
@@ -527,7 +456,6 @@ fn form(ui: &Ui, fs: &Fs) -> El {
     });
     let sw = w::switch(ui, t("Share sound"), sound);
     w::tooltip(&sw, t("Also send what this computer plays (a video, a game, music). FreeSpeak's own sound, the voices you hear, is left out."));
-    col = col.child(sw);
     let mut heights: Vec<(String, u32)> = HEIGHTS.iter().map(|(h, l)| (height_label(l).to_owned(), *h)).collect();
     // A height set another way (an old settings file) is shown, not dropped.
     let current = fs.with(|m| m.settings.share_height);
@@ -540,20 +468,20 @@ fn form(ui: &Ui, fs: &Fs) -> El {
     if !RATES.contains(&fps_now) {
         rates.push((tf!("{} fps", fps_now), fps_now));
     }
-    col = col.child(w::field(
-        ui,
-        t("Picture"),
-        w::row(ui)
-            .gap(unit * 2.0)
-            .child(crate::settings::choice(ui, fs, t("Picture"), heights, |s| s.share_height, |s, v| s.share_height = v).grow(1.0))
-            .child(crate::settings::choice(ui, fs, t("Frame rate"), rates, |s| s.share_fps, |s, v| s.share_fps = v).grow(1.0)),
-    ));
+    // Two to a line in a wide dialog, one on a phone.
+    let part = |label: &str, least: f32, el: El| w::field(ui, label.to_owned(), el.fill_width().clip()).layout(move |l| {
+        l.grow = 1.0;
+        l.basis = Length::Px(least);
+        l.min_width = Length::Px(0.0);
+    });
+    let options = w::wrap(ui).fill_width().gap(unit * 3.0).align(Align::End).layout(|l| l.shrink = 0.0)
+        .child(part(t("Who sees it"), 108.0, w::select(ui, t("Who sees it"), names, who)))
+        .child(part(t("Picture"), 88.0, crate::settings::choice(ui, fs, t("Picture"), heights, |s| s.share_height, |s, v| s.share_height = v)))
+        .child(part(t("Frame rate"), 88.0, crate::settings::choice(ui, fs, t("Frame rate"), rates, |s| s.share_fps, |s, v| s.share_fps = v)));
     // A choice of graphics card only where there are cards to choose.
-    if !gpus.is_empty() {
-        col = col.child(w::field(ui, t("Encode on"), crate::settings::encoder_choice(ui, fs, &gpus, t("Processor"))));
-    }
-    col = col
-        .child(w::text(ui, t("Encrypted on this device for the people it is shared with. The host passes it on and cannot see it.")).variant("small"));
+    let options = if gpus.is_empty() { options } else {
+        options.child(part(t("Encode on"), 260.0, crate::settings::encoder_choice(ui, fs, &gpus, t("Processor"))))
+    };
     let (f6, f7) = (fs.clone(), fs.clone());
     let start = w::button(ui, t("Start sharing"), move || {
         f6.act(|m| {
@@ -570,7 +498,13 @@ fn form(ui: &Ui, fs: &Fs) -> El {
     })
     .variant("primary");
     let cancel = w::button(ui, t("Cancel"), move || act_share(&f7, sh::Share::close_panel)).variant("quiet");
-    col.child(w::wrap(ui).gap(unit * 2.0).child(start).child(cancel))
+    let sealed = w::row(ui).child(w::icon(ui, w::Icon::Lock, 16.0));
+    w::tooltip(&sealed, t("Encrypted on this device for the people it is shared with. The host passes it on and cannot see it."));
+    let foot = w::wrap(ui).fill_width().gap(unit * 2.0).align(Align::Center).layout(|l| l.shrink = 0.0)
+        .child(sw).child(sealed)
+        .child(w::row(ui).grow(1.0).gap(unit * 2.0).justify(Justify::End).child(cancel).child(start));
+    w::column(ui).width(640.0).gap(unit * 3.0).layout(super::narrow_dialog)
+        .child(head).child(middle).child(only).child(options).child(foot)
 }
 
 /// The share with `key`, as the views compare it.
@@ -608,8 +542,7 @@ fn volume_controls(ui: &Ui, fs: &Fs, info: Memo<Option<Stream>>, sharer: u32, wi
         let (v, on) = (vol.get() as f32, sound.get());
         remedy_ui::reactive::untrack(|| act_share(&f, move |s| s.set_volume(sharer, v, !on)));
     });
-    let toggle = w::toggle_button(ui, move || if sound.get() { t("Sound").to_owned() } else { t("Sound off").to_owned() }, sound).variant("quiet");
-    w::tooltip(&toggle, t("The sound of this share. Click to mute or unmute it on this device."));
+    let toggle = super::icon_switch(ui, w::Icon::Volume, w::Icon::VolumeMuted, move || !sound.get(), move || if sound.get() { t("Sound") } else { t("Sound off") }.to_owned(), move || sound.update(|on| *on = !*on));
     let how_loud = t("How loud this share's sound plays on this device.");
     let slider = w::slider(ui, how_loud, vol, 0.0, f64::from(MAX_SHARE_VOLUME), 0.05).width(120.0);
     w::tooltip(&slider, how_loud);
@@ -633,7 +566,7 @@ fn stage_for(ui: &Ui, fs: &Fs, win: &Window, key: (u32, StreamId), info: Memo<Op
     // Who is sharing; with several shares to pick from, one button for each sharer.
     let v = view(fs);
     let (f0, u0) = (fs.clone(), ui.clone());
-    let who = w::wrap(ui).gap(unit * 2.0).align(Align::Center).grow(1.0);
+    let who = w::wrap(ui).gap(unit * 2.0).align(Align::Center).grow(1.0).layout(|l| l.min_width = Length::Px(0.0));
     let who2 = who.clone();
     let stage_keys = Memo::new(move || v.with(|v| v.as_ref().map(|v| (v.stage.clone(), v.staged)).unwrap_or_default()));
     let who = who.bind(move || {
@@ -699,7 +632,7 @@ fn stage_for(ui: &Ui, fs: &Fs, win: &Window, key: (u32, StreamId), info: Memo<Op
     let f1 = fs.clone();
     if window {
         bar = bar.child(
-            w::button(ui, t("Back beside the ring"), move || {
+            w::icon_button(ui, w::Icon::PictureInPicture, t("Back to the node"), move || {
                 act_share(&f1, move |s| {
                     if let Some(inc) = s.streams.get_mut(&key) {
                         inc.popped = false;
@@ -710,9 +643,8 @@ fn stage_for(ui: &Ui, fs: &Fs, win: &Window, key: (u32, StreamId), info: Memo<Op
         );
     } else {
         let (f2, f3) = (fs.clone(), fs.clone());
-        let pop = w::button(ui, t("Pop out"), move || pop_out(&f2, key, false)).variant("quiet");
-        w::tooltip(&pop, t("Show this share in a window of its own."));
-        let stop = w::button(ui, t("Stop watching"), move || {
+        let pop = super::icon_key(ui, w::Icon::PictureInPicture, || t("Pop out").to_owned(), || t("Show this share in a window of its own.").to_owned(), move || pop_out(&f2, key, false)).variant("quiet");
+        let stop = super::icon_key(ui, w::Icon::Close, || t("Stop watching").to_owned(), || t("Stops decoding on this device. Watch brings it back.").to_owned(), move || {
             act_share(&f3, move |s| {
                 if let Some(inc) = s.streams.get_mut(&key) {
                     inc.open = false;
@@ -720,9 +652,8 @@ fn stage_for(ui: &Ui, fs: &Fs, win: &Window, key: (u32, StreamId), info: Memo<Op
             });
         })
         .variant("quiet");
-        w::tooltip(&stop, t("Stops decoding on this device. Watch brings it back."));
         let (f, main) = (fs.clone(), win.clone());
-        let full = w::button(ui, t("Full screen"), move || {
+        let full = w::icon_button(ui, w::Icon::Fullscreen, t("Full screen"), move || {
             if crate::views::session::can_detach_nodes() {
                 pop_out(&f, key, true);
             } else {
@@ -731,16 +662,15 @@ fn stage_for(ui: &Ui, fs: &Fs, win: &Window, key: (u32, StreamId), info: Memo<Op
         }).variant("quiet");
         bar = bar.child(pop).child(full).child(stop);
         if remedy_ui::reactive::untrack(|| crate::panels::Panel::Share.inline(fs)) {
-            bar = bar.child(crate::panels::options(ui, fs, crate::panels::Panel::Share, || false));
+            bar = bar.child(crate::panels::options(ui, fs, crate::panels::Panel::Share));
         }
     }
     if window {
         let win = win.clone();
-        bar = bar.child(w::button(ui, t("Full screen"), move || win.set_fullscreen(!win.is_fullscreen())).variant("quiet"));
+        bar = bar.child(w::icon_button(ui, w::Icon::Fullscreen, t("Full screen"), move || win.set_fullscreen(!win.is_fullscreen())).variant("quiet"));
     }
     let line = ui.theme().derive().line;
-    let header = w::column(ui).fill_width().gap(unit).padding(Insets::all(unit * 2.0))
-        .child(w::heading(ui, 3, t("Shared screen")))
+    let header = w::column(ui).fill_width().padding(Insets::symmetric(unit, unit * 3.0))
         .child(bar).child(note);
     let mut col = w::column(ui)
         .fill_width()
@@ -750,7 +680,6 @@ fn stage_for(ui: &Ui, fs: &Fs, win: &Window, key: (u32, StreamId), info: Memo<Op
         .style(remedy_ui::style::StylePatch::new().border(line).border_width(1.0).radius(ui.theme().radii.medium))
         .clip()
         .child(header)
-        .child(w::divider(ui, false))
         .on_resize(move |s| {
             if (stage_w.get_untracked().unwrap_or(0.0) - s.width).abs() > 0.5 {
                 stage_w.set(s.width);

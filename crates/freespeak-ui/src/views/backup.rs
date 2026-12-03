@@ -24,7 +24,9 @@ impl Model {
     pub fn restart_after_restore(&mut self) {
         self.leave_session();
         crate::instance::release();
-        let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn().map(|_| ()));
+        // The same data folder this window has, as the updater's relaunch passes it.
+        let started = crate::background::relaunch_exe()
+            .and_then(|exe| std::process::Command::new(exe).arg("--data").arg(&self.data_dir).spawn().map(|_| ()));
         match started {
             Ok(()) => {
                 crate::background::bridge().set_quitting();

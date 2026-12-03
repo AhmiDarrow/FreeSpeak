@@ -83,11 +83,28 @@ impl Sidebar {
         let (fs, rev) = (fs.clone(), fs.revs.settings);
         remedy_ui::reactive::Memo::new(move || {
             rev.get();
+            if matches!(self, Self::Navigation) && Self::rail_folds(&fs) {
+                return !fs.rail_open.get();
+            }
             fs.with(|m| match self {
                 Self::Navigation => m.settings.navigation_collapsed,
                 Self::Nodes => m.settings.nodes_collapsed,
             })
         })
+    }
+
+    /// In a hub on a phone Clean's rail starts folded; opening it there is for now, and does
+    /// not change the rail of a wide window.
+    fn rail_folds(fs: &Fs) -> bool {
+        fs.width.get() < 720.0 && crate::themes::clean::on_now(fs) && fs.with(|m| matches!(m.screen, Screen::Session(_)))
+    }
+
+    pub(crate) fn toggle_rail(fs: &Fs) {
+        if remedy_ui::reactive::untrack(|| Self::rail_folds(fs)) {
+            fs.rail_open.update(|o| *o = !*o);
+        } else {
+            fs.act(|m| m.change_settings(|s| s.navigation_collapsed = !s.navigation_collapsed));
+        }
     }
 
     pub(crate) fn at_end(self, fs: &Fs) -> remedy_ui::reactive::Memo<bool> {
@@ -102,29 +119,59 @@ impl Sidebar {
         row.bind(move || { let _ = target.clone().layout(|l| l.reverse = at_end.get()); })
     }
 
-    pub(crate) fn move_button(self, ui: &Ui, fs: &Fs) -> El {
-        use remedy_ui::a11y::{Action, Role, Semantics};
-        let right = self.on_right(fs);
-        let label = move || match (self, right.get()) {
+    /// The menu entry that moves it to the window's other side.
+    pub(crate) fn move_item(self, fs: &Fs) -> w::MenuItem {
+        let right = fs.with(|m| *self.side(&mut m.settings.clone()));
+        let label = match (self, right) {
             (Self::Navigation, true) => t("Move navigation rail left"),
             (Self::Navigation, false) => t("Move navigation rail right"),
             (Self::Nodes, true) => t("Move node sidebar left"),
             (Self::Nodes, false) => t("Move node sidebar right"),
-        }.to_owned();
-        let size = ui.theme().type_scale.body + 3.0;
+        };
         let f = fs.clone();
-        let button = ui.el("icon_button").variant("quiet").align(Align::Center).justify(Justify::Center)
-            .layout(|l| l.direction = remedy_ui::layout::Direction::Ltr)
-            .child(crate::settings::hide_when(w::icon(ui, w::Icon::ArrowLeft, size), move || !right.get()))
-            .child(crate::settings::hide_when(w::icon(ui, w::Icon::ArrowRight, size), move || right.get()))
-            .on_click(move || f.act_on(0, |m| m.change_settings(|s| {
-                let side = self.side(s);
-                *side = !*side;
-            })))
-            .semantics(move || Semantics::new(Role::Button).label(label()).action(Action::Click));
-        w::tooltip(&button, label);
-        button
+        w::MenuItem::new(label, move || f.act_on(0, |m| m.change_settings(|s| {
+            let side = self.side(s);
+            *side = !*side;
+        }))).icon(if right { w::Icon::ArrowLeft } else { w::Icon::ArrowRight })
     }
+}
+
+/// A button that is only an icon: `label` is its name, `tip` what it says on hover
+/// (RemedyUI's own icon button can only show its name).
+pub(crate) fn icon_key(
+    ui: &Ui,
+    icon: w::Icon,
+    label: impl Fn() -> String + 'static,
+    tip: impl Fn() -> String + 'static,
+    on_press: impl Fn() + 'static,
+) -> El {
+    use remedy_ui::a11y::{Action, Role, Semantics};
+    let b = ui.el("icon_button").align(Align::Center).justify(Justify::Center)
+        .child(w::icon(ui, icon, ui.theme().type_scale.body + 3.0))
+        .on_click(on_press)
+        .semantics(move || Semantics::new(Role::Button).label(label()).action(Action::Click));
+    w::tooltip(&b, tip);
+    b
+}
+
+/// [`icon_key`] with two faces: `second` while `other()`, else `first`; its name is its tooltip.
+pub(crate) fn icon_switch(
+    ui: &Ui,
+    first: w::Icon,
+    second: w::Icon,
+    other: impl Fn() -> bool + Copy + 'static,
+    label: impl Fn() -> String + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> El {
+    use remedy_ui::a11y::{Action, Role, Semantics};
+    let icon = |i| w::icon(ui, i, ui.theme().type_scale.body + 3.0);
+    let b = ui.el("icon_button").variant("quiet").align(Align::Center).justify(Justify::Center)
+        .child(crate::settings::hide_when(icon(first), other))
+        .child(crate::settings::hide_when(icon(second), move || !other()))
+        .on_click(on_press)
+        .semantics(move || Semantics::new(Role::Button).label(label()).action(Action::Click));
+    w::tooltip(&b, label);
+    b
 }
 
 /// The connecting screen: what is happening, and that it stays on your machine.

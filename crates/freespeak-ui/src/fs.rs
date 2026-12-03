@@ -82,6 +82,8 @@ pub struct Fs {
     pub height: Signal<f32>,
     /// The rooms drawer of a narrow window is open.
     pub rooms_open: Signal<bool>,
+    /// The rail was opened in a phone's window, where Clean starts it folded.
+    pub rail_open: Signal<bool>,
     pub nodes_detached: Signal<bool>,
     /// The height of a session's middle column (strip, ring or stage, chat and voice bar):
     /// the ring and the stage take their part of it.
@@ -113,6 +115,7 @@ impl Fs {
             width: Signal::new(1080.0),
             height: Signal::new(760.0),
             rooms_open: Signal::new(false),
+            rail_open: Signal::new(false),
             nodes_detached: Signal::new(false),
             room_height: Signal::new(650.0),
             share_stage_percent,
