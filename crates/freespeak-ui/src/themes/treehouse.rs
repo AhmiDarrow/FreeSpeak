@@ -85,10 +85,8 @@ fn stage(ui: &Ui, fs: &Fs, win: &Window) -> El {
     let build: Rc<dyn Fn(&Ui, &Fs, bool) -> (El, Option<El>, El)> = Rc::new(|ui, fs, wide| {
         let now = stage::now(fs);
         let art = kit::rebuilt(ui, fs, tree_scene);
-        // On a phone the list keeps a fixed slice under the tree rather than being squeezed
-        // out by the messages.
+        // On a phone the whole page scrolls, so the list shows every node.
         let side = kit::panel(ui, DECO, rooms_panel(ui, fs, wide));
-        let side = if wide { side } else { side.height(150.0).layout(|l| l.shrink = 0.0) };
         (art, Some(side), kit::panel(ui, DECO, kit::notes(ui, fs, DECO, now, true)))
     });
     kit::shell(ui, fs, win, kit::Shell { deco: DECO, bg: 0x0b1424, build })
