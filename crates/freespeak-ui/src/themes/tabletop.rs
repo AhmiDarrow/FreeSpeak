@@ -314,10 +314,10 @@ fn decks(ui: &Ui, fs: &Fs, phone: bool) -> El {
     // The column's height, so the decks can be sized to fit it.
     let tall = Signal::new(0.0_f32);
     let key = Memo::new(move || DeckKey(rooms.with(|rs| rs.iter().map(|r| (r.id, r.name.clone(), r.voice, r.here, r.people.len(), r.unread, thickness(r))).collect()), tall.get() as i32));
-    let list = if phone { w::row(ui).gap(unit * 3.0).padding(ins(unit, 0.0, unit * 2.0, 0.0)) } else { w::column(ui).gap(unit * 3.0).padding(ins(unit, unit * 2.0, unit * 2.0, 0.0)) };
+    let list = if phone { w::row(ui).gap(unit * 3.0).padding(ins(unit * 3.0, 0.0, unit * 2.0, 0.0)) } else { w::column(ui).gap(unit * 3.0).padding(ins(unit * 3.0, unit * 2.0, unit * 2.0, 0.0)) };
     let (u, f) = (ui.clone(), fs.clone());
     let list = kit::rebuild(list, key, move |k| {
-        let ht = if phone { 92.0 } else { deck_height(k.0.len(), k.1 as f32 - unit * 3.0, unit * 3.0) };
+        let ht = if phone { 92.0 } else { deck_height(k.0.len(), k.1 as f32 - unit * 5.0, unit * 3.0) };
         k.0.iter().enumerate().map(|(i, r)| deck(&u, &f, i, r, phone, ht)).collect()
     });
     let group = Semantics::new(Role::Group).label(t("Nodes").to_owned());
@@ -652,7 +652,7 @@ fn tile(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, leaf: u32, name: &str, fp: 
             _ => String::new(),
         })
     });
-    let name_el = w::text(ui, name.to_owned()).nowrap().truncate().style(StylePatch::new().foreground(wood::ink()).weight(700.0).text_size(if small { 11.0 } else { 14.0 })).layout(move |l| l.max_width = Length::Px(if small { PLATE_SMALL - 12.0 } else { 150.0 }));
+    let name_el = w::text(ui, name.to_owned()).nowrap().truncate().style(StylePatch::new().foreground(wood::ink()).weight(700.0).text_size(if small { 11.0 } else { 14.0 })).layout(move |l| l.max_width = Length::Px(if small { PLATE_SMALL - 26.0 } else { 150.0 }));
     let note_el = show(ui, move || note.with(|n| !n.is_empty()), {
         let u = ui.clone();
         move || w::text(&u, move || note.get()).nowrap().style(StylePatch::new().foreground(rgb(0x7a2a1a)).text_size(11.0))
@@ -663,7 +663,7 @@ fn tile(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, leaf: u32, name: &str, fp: 
     let plate = w::column(ui)
         .gap(0.0)
         .align(Align::Center)
-        .padding(if small { ins(2.0, 6.0, 2.0, 6.0) } else { ins(4.0, 22.0, 4.0, 10.0) })
+        .padding(if small { ins(2.0, 20.0, 2.0, 6.0) } else { ins(4.0, 22.0, 4.0, 10.0) })
         .style(StylePatch::new().background(wood::plate()).radius(4.0))
         .child(name_el)
         .child(note_el)

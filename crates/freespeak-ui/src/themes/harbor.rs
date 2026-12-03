@@ -193,7 +193,8 @@ fn shore(ui: &Ui, fs: &Fs, wide: bool) -> El {
     if wide {
         w::scroll(ui).grow(1.0).fill_width().layout(|l| l.min_height = Length::Px(0.0)).child(body)
     } else {
-        w::scroll(ui).fill_width().layout(|l| l.max_height = Length::Px(220.0)).child(body)
+        // A phone scrolls the whole page; a list of its own inside it was cut short.
+        body
     }
 }
 

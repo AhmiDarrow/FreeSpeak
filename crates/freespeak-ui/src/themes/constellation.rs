@@ -430,7 +430,7 @@ fn ring_view(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, room: Option<u32>, lea
         cx.cached(key, |cx| draw_rings(cx, s));
     })
     .pass_through();
-    // "Sealed end to end" beside the padlock at the top of the chain.
+    // "Sealed end to end" beside the padlock at the top of the chain, clear of who sits under it.
     let size = Signal::new(Size::ZERO);
     let seal = sealed(ui, fs, show_safety);
     let s2 = seal.clone();
@@ -440,7 +440,7 @@ fn ring_view(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, room: Option<u32>, lea
         let top = (z.height / 2.0 - cy_r - 12.0).max(0.0);
         let _ = s2.clone().layout(move |l| {
             l.position = Position::Absolute;
-            l.inset = Insets { top, start: z.width / 2.0 + 16.0, end: AUTO, bottom: AUTO };
+            l.inset = Insets { top, start: z.width / 2.0 + 46.0, end: AUTO, bottom: AUTO };
         });
     });
     w::stack(ui, [frame, el, seal])

@@ -1361,7 +1361,7 @@ fn water_drop(cx: &mut PaintCx<'_>, r: Rect) {
     hl.move_to(kit::on_circle(cpt, rad * 0.82, PI * 1.08));
     hl.cubic_to(kit::on_circle(cpt, rad * 0.9, PI * 1.25), kit::on_circle(cpt, rad * 0.9, PI * 1.38), kit::on_circle(cpt, rad * 0.82, PI * 1.52));
     pen::stroke(cx, hl, 9.0, Color::WHITE.with_alpha(0.32));
-    pen::circle(cx, kit::on_circle(cpt, rad * 0.62, PI * 1.32), 5.0, Color::WHITE.with_alpha(0.75));
+    pen::circle(cx, kit::on_circle(cpt, rad * 0.86, PI * 1.6), 5.0, Color::WHITE.with_alpha(0.75));
     for i in 0..16u64 {
         let a = noise(91, i) * TAU;
         let d = rad * (0.62 + noise(92, i) * 0.3);

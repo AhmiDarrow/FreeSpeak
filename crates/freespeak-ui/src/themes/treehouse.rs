@@ -831,7 +831,10 @@ fn rooms_panel(ui: &Ui, fs: &Fs, wide: bool) -> El {
             }
         });
     });
-    let _ = wide;
+    // On a phone the whole page scrolls: a list of its own inside it was cut short.
+    if !wide {
+        return stage::node_list_keys(list);
+    }
     w::scroll(ui).fill_width().grow(1.0).layout(|l| l.min_height = remedy_ui::layout::Length::Px(0.0)).child(stage::node_list_keys(list))
 }
 

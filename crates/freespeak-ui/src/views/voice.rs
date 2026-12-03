@@ -647,7 +647,14 @@ pub fn health_line(m: &Model) -> Option<String> {
 /// Nothing while it is well.
 pub fn health(ui: &Ui, fs: &Fs) -> El {
     let (voice, rooms, f) = (fs.revs.voice, fs.revs.rooms, fs.clone());
-    // Whole steps, so clock jitter and packet counters do not lay the strip out again.
+    // A figure on screen stays until it has really moved: clock jitter and packet counters must
+    // not lay the strip out again while someone talks.
+    let shown = Cell::new((0u32, 0u32));
+    let steady = |was: u32, now: u32, least: u32, step: u32| match (was, now) {
+        (_, n) if n < least => 0,
+        (w, n) if w >= least && w.abs_diff(n) < step => w,
+        (_, n) => n,
+    };
     let state = Memo::new(move || {
         voice.get();
         rooms.get();
@@ -656,8 +663,10 @@ pub fn health(ui: &Ui, fs: &Fs) -> El {
             let stats = s.live.voice_stats()?;
             let total = stats.packets_recv as f64 + stats.concealed as f64;
             let lost = if stats.packets_recv == 0 { 0 } else { (stats.concealed as f64 * 100.0 / total).round() as u32 };
-            let delay = (stats.playout_delay_ms + 5) / 10 * 10;
-            Some((if delay >= 150 { delay } else { 0 }, if lost >= 5 { lost } else { 0 }, stats.no_audio_device))
+            let was = shown.get();
+            let now = (steady(was.0, u32::try_from(stats.playout_delay_ms).unwrap_or(u32::MAX - 5).saturating_add(5) / 10 * 10, 150, 100), steady(was.1, lost, 5, 5));
+            shown.set(now);
+            Some((now.0, now.1, stats.no_audio_device))
         }))
     });
     let part = w::wrap(ui).gap(ui.theme().spacing.unit * 2.0).align(Align::Center)

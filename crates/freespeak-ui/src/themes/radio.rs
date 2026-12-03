@@ -850,7 +850,8 @@ fn tape(ui: &Ui, fs: &Fs) -> El {
                 .semantics(Semantics::new(Role::Group).label(t("Receipt tape").to_owned()))
                 .child(scroll),
         )
-        .child(stage::composer(ui, fs))
+        // The paper gives way, never the message box.
+        .child(stage::composer(ui, fs).layout(|l| l.shrink = 0.0))
 }
 
 use kit::Msg;
@@ -973,7 +974,8 @@ fn console(ui: &Ui, fs: &Fs, now: Memo<Option<Now>>, wide: bool) -> El {
     let modes = crate::views::voice::talk_mode(ui, fs);
 
     // The big round push-to-talk, in that mode; otherwise an on-air lamp in its place.
-    let held = Signal::new(false);
+    // Lit by the talk key too, so it is seen to register.
+    let (held, down) = (Signal::new(false), stage::talk_key_down(fs));
     let f3 = fs.clone();
     let _ = Effect::new(move || {
         let down = held.get();
@@ -982,7 +984,7 @@ fn console(ui: &Ui, fs: &Fs, now: Memo<Option<Now>>, wide: bool) -> El {
     let size = if wide { 96.0 } else { 76.0 };
     let u = ui.clone();
     let ptt = show(ui, move || now.with(|n| n.as_ref().is_some_and(|n| n.mode == VoiceMode::Ptt)), move || {
-        big_button(&u, t("Hold to talk"), || {}, BigButtonOptions::default().look(ButtonLook::Round).size(size).variant("ok").held(held))
+        big_button(&u, t("Hold to talk"), || {}, BigButtonOptions::default().look(ButtonLook::Round).size(size).variant("ok").held(held).lit(move || held.get() || down.get()))
     })
     .el();
 

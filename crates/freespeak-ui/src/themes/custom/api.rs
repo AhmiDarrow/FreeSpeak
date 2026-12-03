@@ -1238,6 +1238,8 @@ pub static COVERED: &[(&str, &str)] = &[
     ("share_stage", "share_stage"),
     ("share_controls", "share_controls"),
     ("mic_tip", "mic_button"),
+    ("mic_open", "mic_button"),
+    ("talk_key_down", "hold_to_talk"),
     ("avatar", "avatar, seat"),
     ("clock", "clock, $clock"),
     ("scene", "scene"),

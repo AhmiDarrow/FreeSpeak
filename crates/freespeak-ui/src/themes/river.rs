@@ -233,7 +233,7 @@ fn header(ui: &Ui, fs: &Fs) -> El {
     let whole = |l: &mut remedy_ui::layout::LayoutStyle| l.shrink = 0.0;
     let title = w::heading(ui, 2, move || now.with(|n| n.as_ref().map(|n| n.title.clone()).unwrap_or_default())).nowrap().truncate().layout(|l| { l.shrink = 0.0; l.max_width = Length::Percent(0.3); });
     let room = w::text(ui, move || now.with(|n| n.as_ref().map(|n| tf!("# {}", n.text_room_name)).unwrap_or_default())).variant("strong").nowrap().truncate().layout(|l| {
-        l.min_width = Length::Px(0.0);
+        l.shrink = 0.0;
         l.max_width = Length::Percent(0.22);
     });
     let open = Signal::new(false);

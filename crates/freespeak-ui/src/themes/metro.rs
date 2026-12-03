@@ -714,7 +714,10 @@ fn board(ui: &Ui, fs: &Fs, full: Signal<bool>, max: usize) -> El {
     board_panel(ui)
         .gap(unit * 2.0)
         .padding(ins(unit * 3.0, unit * 3.0, unit * 3.0, unit * 3.0))
-        .layout(|l| l.min_height = Length::Px(0.0))
+        // Squeezed (under a shared picture), it keeps its name and columns; the passengers below
+        // scroll in what is left.
+        .layout(|l| l.min_height = Length::Px(150.0))
+        .clip()
         .semantics(Semantics::new(Role::Group).label(t("Departures board").to_owned()))
         .child(head)
         .child(flaps)
@@ -771,10 +774,14 @@ fn boarding(ui: &Ui, fs: &Fs) -> El {
     board_panel(ui)
         .gap(unit * 2.0)
         .padding(ins(unit * 3.0, unit * 3.0, unit * 3.0, unit * 3.0))
+        .layout(|l| l.min_height = Length::Px(0.0))
         .semantics(Semantics::new(Role::Group).label(t("Now boarding").to_owned()))
         .child(head)
         .child(room)
-        .child(w::scroll(ui).fill_width().layout(|l| l.max_height = Length::Px(300.0)).child(list))
+        .child(w::scroll(ui).fill_width().layout(|l| {
+            l.max_height = Length::Px(300.0);
+            l.min_height = Length::Px(40.0);
+        }).child(list))
 }
 
 /// How far a row is dragged to go from silent to full.

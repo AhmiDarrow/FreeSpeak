@@ -321,7 +321,7 @@ fn menu_item(ui: &Ui, fs: &Fs, rooms: Memo<Vec<Room>>, id: u32) -> El {
         .height(40.0)
         .gap(unit * 2.0)
         .align(Align::Center)
-        .padding(Insets { top: 0.0, bottom: 0.0, start: unit * 6.0, end: unit * 2.0 })
+        .padding(Insets { top: 0.0, bottom: 0.0, start: unit * 6.0, end: unit * 7.0 })
         .paint(move |cx| {
             let Some(r) = room.get() else { return };
             let focus = cx.states.contains(remedy_ui::style::States::FOCUS) || cx.states.contains(remedy_ui::style::States::HOVER);
@@ -340,9 +340,9 @@ fn menu_item(ui: &Ui, fs: &Fs, rooms: Memo<Vec<Room>>, id: u32) -> El {
                     cx.list.fill_rect(Rect::new(8.0, yy, 8.0 + wdt, yy + 2.0), Brush::Solid(c));
                 }
             }
-            // The kind: a little speaker for voice, a speech balloon for text.
+            // The kind: a little speaker for voice, a speech balloon for text, after the count.
             let x = cx.size.width - 16.0;
-            let y = 8.0;
+            let y = cx.size.height / 2.0 - 4.0;
             let ic = if r.voice { GREEN } else { MUTED };
             if r.voice {
                 cx.list.fill_rect(Rect::new(x, y + 2.0, x + 3.0, y + 6.0), Brush::Solid(ic.with_alpha(0.7)));
@@ -762,7 +762,8 @@ fn deck(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, now: Memo<Option<Now>>, sel
     );
     let deafen = super::studio::cap_icon(deafen, w::Icon::Headphones, size * 0.4, Color::WHITE, size * 0.5, move || now.with(|n| n.as_ref().is_some_and(|n| n.deafened)));
     w::tooltip(&deafen, t("Stop hearing everyone. Your microphone is not changed."));
-    let held = Signal::new(false);
+    // Lit by the talk key too, so it is seen to register.
+    let (held, down) = (Signal::new(false), stage::talk_key_down(fs));
     let f3 = fs.clone();
     let _ = Effect::new(move || {
         let down = held.get();
@@ -770,7 +771,7 @@ fn deck(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, now: Memo<Option<Now>>, sel
     });
     let u = ui.clone();
     let ptt_slot = show(ui, move || now.with(|n| n.as_ref().is_some_and(|n| n.mode == VoiceMode::Ptt)), move || {
-        let ptt = big_button(&u, t("Hold to talk"), || {}, BigButtonOptions::default().look(ButtonLook::Round).size(size).variant("danger").hide_label(true).held(held));
+        let ptt = big_button(&u, t("Hold to talk"), || {}, BigButtonOptions::default().look(ButtonLook::Round).size(size).variant("danger").hide_label(true).held(held).lit(move || held.get() || down.get()));
         w::column(&u).gap(unit).align(Align::Center).child(ptt).child(w::text(&u, "PTT").style(StylePatch::new().foreground(TEXT).weight(700.0)))
     })
     .el();

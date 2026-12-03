@@ -102,7 +102,14 @@ fn every_screen(size: &str) {
     }
     assert!(fs.with(|m| matches!(m.screen, Screen::Session(_))), "{size}: the hub started");
     audit(&mut app, &format!("{size} the hub's Home"));
-    // A hub opens on its Home, which has no message box.
+    // A hub opens on its Home, which has no message box; its nodes come a moment later.
+    for _ in 0..80 {
+        if fs.with(|m| freespeak_ui::stage::rooms_of(m).iter().any(|r| !r.voice)) {
+            break;
+        }
+        app.frames(2);
+        std::thread::sleep(Duration::from_millis(50));
+    }
     freespeak_ui::stage::open_text(&fs, freespeak_core::rooms::GENERAL_TEXT_ROOM_ID);
     app.frames(6);
     audit(&mut app, &format!("{size} session with the ring"));
@@ -134,7 +141,7 @@ fn every_screen(size: &str) {
         app.frames(4);
     }
     for (button, what) in [("Emoji and stickers", "emoji picker"), ("Attach", "message menu"), ("Hub menu", "hub menu")] {
-        assert!(press(&mut app, button), "{size}: {button}");
+        assert!(press(&mut app, button), "{size}: {button}; on screen: {:?}", app.reader_view().into_iter().filter_map(|n| n.name.map(|s| (n.role, s))).collect::<Vec<_>>());
         audit(&mut app, &format!("{size} {what}"));
         app.key(remedy_ui::input::KeyEvent::press(remedy_ui::input::Key::Escape));
         app.frames(4);

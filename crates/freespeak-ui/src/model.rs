@@ -2515,7 +2515,8 @@ pub fn waiting_for_key() -> &'static str {
 pub fn readers_line(s: &SessionState, room: u32) -> String {
     let Some(readers) = s.readers.get(&room) else { return String::new() };
     let mut parts = Vec::new();
-    if readers.iter().any(|(_, host, _)| *host) {
+    // A direct conversation is hosted by one of its two people: nobody besides them reads it.
+    if !s.is_dm && readers.iter().any(|(_, host, _)| *host) {
         parts.push(t("The host reads this room.").to_owned());
     }
     for (id, _, bot) in readers {

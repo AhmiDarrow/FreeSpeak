@@ -977,7 +977,8 @@ fn master(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, now: Memo<Option<Now>>, s
     }));
     let talk = w::row(ui).gap(unit * 3.0).align(Align::Center).child(rotary).child(mode_marks);
 
-    let held = Signal::new(false);
+    // Lit by the talk key too, so it is seen to register.
+    let (held, down) = (Signal::new(false), stage::talk_key_down(fs));
     let f4 = fs.clone();
     let _ = Effect::new(move || {
         let down = held.get();
@@ -985,7 +986,7 @@ fn master(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, now: Memo<Option<Now>>, s
     });
     let u = ui.clone();
     let hold = show(ui, move || now.with(|n| n.as_ref().is_some_and(|n| n.mode == VoiceMode::Ptt)), move || {
-        big_button(&u, t("Hold to talk"), || {}, BigButtonOptions::default().look(ButtonLook::Plate).size(36.0).variant("warn").held(held))
+        big_button(&u, t("Hold to talk"), || {}, BigButtonOptions::default().look(ButtonLook::Plate).size(36.0).variant("warn").held(held).lit(move || held.get() || down.get()))
     })
     .el();
 
