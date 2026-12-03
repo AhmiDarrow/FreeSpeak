@@ -607,7 +607,9 @@ fn pier(ui: &Ui, fs: &Fs) -> El {
         (room, leaves)
     });
     let (u, f) = (ui.clone(), fs.clone());
-    let deck = kit::rebuild(w::column(ui).fill_width(), key, move |(room, leaves)| {
+    // The deck and what is on it give way on a short river, so the people scroll on the pier
+    // instead of running below the window.
+    let deck = kit::rebuild(w::column(ui).fill_width().layout(|l| l.min_height = Length::Px(0.0)), key, move |(room, leaves)| {
         let sign = match room {
             Some((_, name)) => tf!("{} (voice)", name),
             None => t("Not in a voice node").to_owned(),
@@ -629,7 +631,7 @@ fn pier(ui: &Ui, fs: &Fs) -> El {
             let more = more.semantics(move || remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Group).label(tf!("{} more: {}", n, names.get())));
             grid = grid.child(more);
         }
-        let mut col = w::column(&u).fill_width().align(Align::Center).gap(unit * 2.0).child(sign);
+        let mut col = w::column(&u).fill_width().align(Align::Center).gap(unit * 2.0).layout(|l| l.min_height = Length::Px(0.0)).child(sign);
         if room.is_none() {
             col = col.child(w::text(&u, t("Follow a branch to a voice node to step onto the pier.")).variant("small"));
         }

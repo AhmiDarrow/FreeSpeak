@@ -354,7 +354,11 @@ fn chat_and_sharing_panel_placement() {
     let rail = run.app.find(Role::Group, "Places").and_then(|el| el.bounds()).expect("navigation rail");
     assert!(options.min.x >= rail.min.x - 300.0 && options.max.x <= rail.min.x, "{options:?} / {rail:?}");
 
-    run.edit(|s| s.share.open_panel());
+    // The form as it opens, without asking this computer for its displays: a build machine
+    // may have none, and then only a notice shows.
+    run.edit(|s| {
+        s.share.dialog = Some(freespeak_ui::share::Dialog { gpus: Vec::new(), display: None, windows: Vec::new(), window: None, sound: false, to: None, system_picker: true });
+    });
     run.settle(3);
     choose(&mut run, "Screen sharing panel options", "Move panel left");
     assert_eq!(run.fs.with(|m| m.settings.share_panel.dock), PanelDock::Left);

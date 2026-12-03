@@ -110,15 +110,22 @@ fn stage(ui: &Ui, fs: &Fs, win: &Window) -> El {
     // laptop) its dial and console leave the open invite below the window, so it takes the
     // phone's set, whose body scrolls.
     let wide = Memo::new(move || width.get() >= 720.0 && height.get() >= 640.0);
+    // The phone's set keeps its dial and console in place only where they leave the tape room
+    // to be read; in a shorter window the whole set is one page that scrolls.
+    let set = Memo::new(move || (wide.get(), height.get() < PINNED));
     let holder = ui.el("radio_holder").column().grow(1.0).fill_width().layout(|l| l.min_height = Length::Px(0.0));
     let (u, f, wn) = (ui.clone(), fs.clone(), win.clone());
     
-    kit::rebuild(holder, wide, move |h, wide| {
-        let _ = h.clone().child(radio(&u, &f, &wn, *wide));
+    kit::rebuild(holder, set, move |h, (wide, short)| {
+        let _ = h.clone().child(radio(&u, &f, &wn, *wide, *short && !*wide));
     })
 }
 
-fn radio(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
+/// The least window height where the phone's set keeps its dial and console in place: they
+/// and the Home switch take about 640 of it.
+const PINNED: f32 = 780.0;
+
+fn radio(ui: &Ui, fs: &Fs, win: &Window, wide: bool, short: bool) -> El {
     let unit = ui.theme().spacing.unit;
     let people = stage::people(fs);
     let now = stage::now(fs);
@@ -144,16 +151,23 @@ fn radio(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
             .child(presets(ui, fs, true)).child(content);
         crate::views::Sidebar::Navigation.layout(fs, row)
     } else {
+        w::column(ui)
+            .fill_width()
+            .gap(gap)
+            .child(presets(ui, fs, false))
+            .child(stage::share_stage(ui, fs, win))
+            .child(meters(ui, fs, people, now, false))
+            .child(tape(ui, fs).height(360.0))
+    };
+    let console = console(ui, fs, now, wide);
+    let page = |el: El| w::scroll(ui).fill_width().grow(1.0).layout(|l| l.min_height = Length::Px(0.0)).child(el);
+    let parts = if short {
+        vec![page(w::column(ui).fill_width().gap(gap).child(top).child(body).child(console))]
+    } else if wide {
+        vec![top, body, console]
+    } else {
         // On a phone what does not fit scrolls, so the tape never runs on under the console.
-        w::scroll(ui).fill_width().grow(1.0).layout(|l| l.min_height = Length::Px(0.0)).child(
-            w::column(ui)
-                .fill_width()
-                .gap(gap)
-                .child(presets(ui, fs, false))
-                .child(stage::share_stage(ui, fs, win))
-                .child(meters(ui, fs, people, now, false))
-                .child(tape(ui, fs).height(360.0)),
-        )
+        vec![top, page(body), console]
     };
     let room = fs.room_height;
     w::column(ui)
@@ -175,9 +189,7 @@ fn radio(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
             }
         })
         .semantics(Semantics::new(Role::Group).label(t("Radio").to_owned()))
-        .child(top)
-        .child(body)
-        .child(console(ui, fs, now, wide))
+        .children(parts)
 }
 
 /// The radio's body: a moulded case with a soft top light, fine speckle and a speaker

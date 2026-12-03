@@ -51,6 +51,8 @@ impl Session {
         let dir = std::env::temp_dir().join(format!("fs-{theme}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         std::fs::write(dir.join("settings.txt"), format!("onboarded=yes\nui_theme={theme}\ndisplay_name=Amber Walrus\n")).expect("settings");
+        // The window takes the asked size only in quiet test runs.
+        std::env::set_var("FREESPEAK_CI_QUIET", "1");
         std::env::set_var("FREESPEAK_TEST_SIZE", size);
         let launch = GuiLaunch { data_dir: dir.clone(), smoke: true, shot_tour: false, shot_out: dir.join("shots"), invite: None, start_minimized: false, auto_join: false, theme: None };
         let fs = Fs::new(Model::new(launch));

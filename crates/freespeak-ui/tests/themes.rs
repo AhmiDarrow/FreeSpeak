@@ -205,6 +205,8 @@ fn check_theme(app: &mut TestApp, fs: &Fs, id: &str, size: &str) {
 
 fn every_theme(size: &str) {
     let tmp = temp(size);
+    // The window takes the asked size only in quiet test runs.
+    std::env::set_var("FREESPEAK_CI_QUIET", "1");
     std::env::set_var("FREESPEAK_TEST_SIZE", size);
     let launch = GuiLaunch { data_dir: tmp.0.clone(), smoke: true, shot_tour: false, shot_out: tmp.0.join("shots"), invite: None, start_minimized: false, auto_join: false, theme: None };
     let fs = Fs::new(Model::new(launch));

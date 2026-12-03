@@ -75,7 +75,17 @@ fn river_interactions() {
 
 #[test]
 fn river_crowds_empties_and_right_to_left() {
-    let mut s = Session::open(ID, "1280x800");
+    crowds_empties_and_right_to_left("1280x800");
+}
+
+/// The size the app opens at: the river is shorter, and the pier's people scroll on it.
+#[test]
+fn river_crowds_at_the_default_window_size() {
+    crowds_empties_and_right_to_left("1080x760");
+}
+
+fn crowds_empties_and_right_to_left(size: &str) {
+    let mut s = Session::open(ID, size);
     s.audit_clean("river empty");
     s.populate(40, 16);
     assert!(s.press_named("Stage, voice node"));

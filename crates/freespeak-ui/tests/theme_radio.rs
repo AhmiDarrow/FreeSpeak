@@ -83,6 +83,9 @@ fn radio_tuning() {
 #[test]
 fn radio_crowded_rtl_and_phone() {
     let mut rig = Rig::new("1280x800", "radio");
+    // A hub opens on its Home; the theme is on screen once a node is.
+    freespeak_ui::stage::open_text(&rig.fs, freespeak_core::rooms::GENERAL_TEXT_ROOM_ID);
+    rig.settle(4);
     let general = rig.fs.with(|m| freespeak_ui::stage::rooms_of(m).into_iter().find(|r| r.voice).map(|r| r.name)).unwrap_or_default();
     // Empty: nothing on the air until a voice room is joined.
     if voice_room(&rig).is_none() {
