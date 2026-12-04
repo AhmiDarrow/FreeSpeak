@@ -763,6 +763,22 @@ pub fn message(ui: &Ui, fs: &Fs, line: &crate::views::chat::TextLine) -> El {
     crate::views::chat::text_body(ui, fs, line)
 }
 
+/// A file's line with its controls (Accept, Save, Cancel) and picture: every theme shows
+/// this, or opens it with [`file_opens`], or its people could not take a file.
+pub fn file(ui: &Ui, fs: &Fs, line: &crate::views::chat::Line) -> Option<El> {
+    crate::views::chat::file_card(ui, fs, line)
+}
+
+/// A file's picture no larger than `w` by `h`; `None` when it is not one, or not here.
+pub fn file_thumb(ui: &Ui, fs: &Fs, line: &crate::views::chat::Line, w: f32, h: f32) -> Option<El> {
+    crate::views::chat::file_thumb(ui, fs, line, w, h)
+}
+
+/// Pressing `el`, a file's line drawn small, opens [`file`].
+pub fn file_opens(fs: &Fs, el: El, line: &crate::views::chat::Line, label: String) -> El {
+    crate::views::chat::file_opens(fs, el, line, label)
+}
+
 /// The strip with encryption, the safety number (and its panel), the connection and the
 /// invite. Themes put it where they like; what it says is FreeSpeak's.
 pub fn trust_strip(ui: &Ui, fs: &Fs) -> El {

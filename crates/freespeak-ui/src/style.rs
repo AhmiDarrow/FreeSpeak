@@ -213,6 +213,15 @@ pub fn sheet(t: &Theme) -> StyleSheet {
             .border(edge).border_width(1.0).radius(t.radii.medium.max(8.0)).shadow(lifted));
     }
     s.rule("column", Some("composer"), States::FOCUS_WITHIN, StylePatch::new().border(focus));
+    // Something drawn that is pressed: the drawing is the button, lit a little under the pointer.
+    s.rule("button", Some("bare"), States::NONE, crate::themes::common::bare());
+    for (state, k) in [(States::HOVER, 0.07), (States::PRESSED, 0.12)] {
+        s.rule("button", Some("bare"), state, crate::themes::common::bare().background(c.text.with_alpha(k)));
+    }
+    // A file on a theme's paper: its own ink, not the paper's.
+    s.rule("card", Some("file"), States::NONE, StylePatch::new().foreground(ensure_contrast(c.text, c.card, AA)));
+    // The theme and the colors in use, among their tiles.
+    s.rule("card", None, States::SELECTED, StylePatch::new().border(c.accent).border_width(3.0));
     for kind in ["menu", "popover", "dialog"] {
         s.rule(kind, None, States::NONE, StylePatch::new().background_layers(sheen.clone())
             .border(edge).border_width(1.0).radius(t.radii.medium.max(8.0))

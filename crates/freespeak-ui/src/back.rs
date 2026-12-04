@@ -1,6 +1,7 @@
 //! The back button and gesture (Android's, and the Back key some mice and keyboards have):
 //! it closes what is on top, one step at a time — Settings or the guide, the rooms drawer,
-//! a dialog over Home, the share form, then the session (back to Home); in the first run it
+//! a dialog over Home, the share form, then the session (back to Home, or on a phone that
+//! stays connected FreeSpeak is put away with the hub kept); in the first run it
 //! goes to the step before, as its Back button does. On Home nothing takes it, so the
 //! window leaves as the platform's back does. Escape closes Settings, the guide, Find and a
 //! plugin's panel the same way, and nothing more (it never leaves a hub).
@@ -64,6 +65,10 @@ pub fn step(fs: &Fs) -> bool {
                 s.share.close_panel();
             }
         });
+        return true;
+    }
+    // Leaving a hub by mistake would silently end its messages: there it is a button's job.
+    if fs.with(|m| matches!(m.screen, Screen::Session(_)) && m.settings.stay_connected) && crate::background::put_away() {
         return true;
     }
     if fs.with(|m| matches!(m.screen, Screen::Session(_) | Screen::Connecting { .. })) {

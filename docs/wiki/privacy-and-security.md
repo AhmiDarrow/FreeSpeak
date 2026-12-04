@@ -20,7 +20,7 @@ This page explains, in plain words, what FreeSpeak protects and what it does not
 - Voice
 - Screen shares, picture and sound
 
-Messages, files and pictures in a hub are encrypted end to end to the people who may read each node, and signed by their author, so nobody can forge or change them. A hub run from the FreeSpeak app reads every node as a member, and every member is shown "The host reads this room"; a hub run with `freespeak-server` reads none. Names and avatars are signed but not encrypted. The host still sees who writes when, in which node, and whom a message mentions, and can drop messages. When a hub was upgraded to this, its old chat history was erased from the host; copies on members' devices stay there. Choose hosts you trust.
+Messages, files and pictures in a hub are encrypted end to end to the people who may read each node, and signed by their author, so nobody can forge or change them. In nodes that show older messages the host keeps them all, encrypted, and whoever is let into the node later can read what was there before: see [Node history](rooms-and-roles.md). A hub run from the FreeSpeak app reads every node as a member, and every member is shown "The host reads this room"; a hub run with `freespeak-server` reads none. Names and avatars are signed but not encrypted. The host still sees who writes when, in which node, and whom a message mentions, and can drop messages. When a hub was upgraded to this, its old chat history was erased from the host; copies on members' devices stay there. Choose hosts you trust.
 
 A **friend** chat (one-to-one) runs on one of your two computers, so only the two of you can read it.
 

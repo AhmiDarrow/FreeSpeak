@@ -1099,19 +1099,26 @@ struct Said {
     key: u64,
     who: String,
     text: String,
+    /// A file, which opens its controls when pressed.
+    file: Option<crate::views::chat::Line>,
 }
 
 fn timeline(ui: &Ui, cx: &Cx, p: &dyn Props) -> El {
     let lines = sg::lines(&cx.fs);
     let items = Signal::new(Vec::<Said>::new());
+    let secs = |at: std::time::SystemTime| at.duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
     let _ = Effect::new(move || {
         let list: Vec<Said> = lines.with(|v| {
             v.iter()
                 .filter_map(|l| match l {
                     crate::views::chat::Line::Text(x) if !x.deleted => {
-                        let at = x.head.at.duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
                         let key = x.id.iter().fold(0u64, |h, b| h.rotate_left(8) ^ u64::from(*b));
-                        Some(Said { at, key, who: x.head.name.clone(), text: x.text.clone() })
+                        Some(Said { at: secs(x.head.at), key, who: x.head.name.clone(), text: x.text.clone(), file: None })
+                    }
+                    crate::views::chat::Line::Transfer(x) => {
+                        // One whose picture arrived is another: an item is built once.
+                        let key = x.id.0.iter().fold(u64::from(l.is_here()), |h, b| h.rotate_left(8) ^ u64::from(*b));
+                        Some(Said { at: secs(x.head.at), key, who: x.head.name.clone(), text: x.filename.clone(), file: Some(l.clone()) })
                     }
                     _ => None,
                 })
@@ -1120,7 +1127,7 @@ fn timeline(ui: &Ui, cx: &Cx, p: &dyn Props) -> El {
         items.set(list);
     });
     let newest = if p.word("newest").as_deref() == Some("left") { st::NewestAt::Left } else { st::NewestAt::Right };
-    let u = ui.clone();
+    let (u, f) = (ui.clone(), cx.fs.clone());
     let tl = st::timeline(
         ui,
         p.word("label").unwrap_or_default(),
@@ -1129,11 +1136,16 @@ fn timeline(ui: &Ui, cx: &Cx, p: &dyn Props) -> El {
         |s: &Said| s.key,
         move |s: &Said| {
             let unit = u.theme().spacing.unit;
-            w::card(&u)
+            let thumb = s.file.as_ref().and_then(|l| sg::file_thumb(&u, &f, l, 200.0, 120.0));
+            let card = w::card(&u)
                 .padding(remedy_ui::core::Insets::all(unit))
                 .width(220.0)
                 .child(w::text(&u, s.who.clone()).variant("small"))
-                .child(w::text(&u, crate::markdown::plain(&s.text)))
+                .child(thumb.unwrap_or_else(|| w::text(&u, crate::markdown::plain(&s.text))));
+            match &s.file {
+                Some(l) => sg::file_opens(&f, card, l, format!("{}: {}", s.who, s.text)),
+                None => card,
+            }
         },
         st::TimelineOptions::default().newest_at(newest),
     );
@@ -1234,6 +1246,9 @@ pub static COVERED: &[(&str, &str)] = &[
     ("trust_strip", "frame"),
     ("composer", "composer"),
     ("chat", "chat"),
+    ("file", "chat"),
+    ("file_thumb", "timeline"),
+    ("file_opens", "timeline"),
     ("voice_bar", "voice_bar"),
     ("share_stage", "share_stage"),
     ("share_controls", "share_controls"),

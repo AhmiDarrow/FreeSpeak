@@ -13,7 +13,7 @@ A backup is one file ending in `.fsbackup`. It holds:
 - Your friends list
 - Your hubs list
 
-It does **not** hold your message history or files you downloaded.
+It does **not** hold your message history or files you downloaded, nor the files a hub you host keeps for its members.
 
 The file is encrypted with a **passphrase** you choose. Without the passphrase, the file is useless.
 

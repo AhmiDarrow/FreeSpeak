@@ -424,7 +424,7 @@ fn ground(camp: &Camp) -> Canvas {
             let k = i as f32 / n as f32;
             let wob = ((k * 9.0 + s as f32).sin() * 5.0) as i32;
             let (x, y) = (a.0 + ((b.0 - a.0) as f32 * k) as i32 + wob, a.1 + ((b.1 - a.1) as f32 * k) as i32);
-            c.ellipse(x, y, 4, 3, DIRT[1]);
+            c.haze(x, y, 7, 5, DIRT[1], 0.4);
             if i % 3 == 0 {
                 c.set(x - 2 + (rnd(s, i as u64) % 5) as i32, y, DIRT[2]);
             }
@@ -522,11 +522,13 @@ fn clearing(c: &mut Canvas, x: i32, y: i32, rx: i32, ry: i32, seed: u64) {
     for yy in -ry - 4..=ry + 4 {
         for xx in -rx - 4..=rx + 4 {
             let d = (xx as f32 / rx as f32).powi(2) + (yy as f32 / ry as f32).powi(2);
-            let jitter = fr(seed, ((yy + 99) * 300 + xx + 99) as u64) * 0.25;
-            if d < 0.78 + jitter {
-                let tone = if d < 0.35 { DIRT[2] } else if d < 0.6 || (xx + yy) % 2 == 0 { DIRT[1] } else { DIRT[0] };
-                c.set(x + xx, y + yy, tone);
-            }
+            let grain = fr(seed, ((yy + 99) * 300 + xx + 99) as u64) - 0.5;
+            // Trodden pale in the middle, darker outwards, and worn into the grass at its edge:
+            // one slope with a little grain, so no shade ends in a line.
+            let worn = ((1.0 - d - grain * 0.12) / 0.45).clamp(0.0, 1.0);
+            let k = (d / 0.9 + grain * 0.1).clamp(0.0, 1.0);
+            let tone = if k < 0.5 { mix(DIRT[2], DIRT[1], k * 2.0) } else { mix(DIRT[1], DIRT[0], k * 2.0 - 1.0) };
+            c.tint(x + xx, y + yy, tone, worn * worn * (3.0 - 2.0 * worn));
         }
     }
     for i in 0..60u64 {
@@ -572,8 +574,7 @@ fn log(c: &mut Canvas, x: i32, y: i32, len: i32, seed: u64) {
 fn pond(c: &mut Canvas, x: i32, y: i32, rx: i32, ry: i32, seed: u64) {
     c.ellipse(x, y, rx + 4, ry + 4, 0x3a3226);
     c.ellipse(x, y, rx, ry, 0x10284a);
-    c.ellipse(x - 4, y - 3, rx - 10, ry - 8, 0x153462);
-    c.ellipse(x - 10, y - 6, rx - 30, ry - 18, 0x1b4278);
+    c.haze(x - 8, y - 5, rx - 10, ry - 7, 0x2a5c9c, 0.75);
     // Shore stones.
     for k in 0..28 {
         let a = k as f32 * std::f32::consts::TAU / 28.0 + fr(seed, k) * 0.1;

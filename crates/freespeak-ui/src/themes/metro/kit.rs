@@ -181,7 +181,7 @@ pub fn vgrad(r: Rect, top: Color, bottom: Color) -> Brush {
 
 /// A radial glow around `c`.
 pub fn glow(c: Point, radius: f32, inner: Color) -> Brush {
-    Brush::Radial { center: c, radius, stops: vec![Stop { offset: 0.0, color: inner }, Stop { offset: 1.0, color: inner.with_alpha(0.0) }] }
+    Brush::Radial { center: c, radius, stops: crate::themes::common::falloff(inner) }
 }
 
 /// Draws again while motion is allowed, at the rate Settings → Appearance → Animated

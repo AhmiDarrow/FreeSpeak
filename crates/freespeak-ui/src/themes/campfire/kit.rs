@@ -34,7 +34,7 @@ use crate::themes::common;
 pub type Rgb = u32;
 
 pub fn col(v: Rgb) -> Color {
-    Color::rgb8((v >> 16) as u8, (v >> 8) as u8, v as u8)
+    crate::themes::palette::tint(Color::rgb8((v >> 16) as u8, (v >> 8) as u8, v as u8))
 }
 
 fn parts(v: Rgb) -> (f32, f32, f32) {
@@ -142,7 +142,7 @@ impl Canvas {
         }
     }
 
-    /// A vertical gradient through `ramp`, dithered where tones meet.
+    /// A vertical gradient through `ramp`, with no line where one tone meets the next.
     pub fn gradient(&mut self, x: i32, y: i32, w: i32, h: i32, ramp: &[Rgb]) {
         if ramp.is_empty() || h <= 0 {
             return;
@@ -153,9 +153,10 @@ impl Canvas {
             let (i, k) = (f.floor() as usize, f.fract());
             let (a, b) = (ramp[i.min(ramp.len() - 1)], ramp[(i + 1).min(ramp.len() - 1)]);
             for xx in 0..w {
-                // Ordered (Bayer 2x2) dithering across the step.
-                let th = [0.2, 0.6, 0.8, 0.4][((xx & 1) + 2 * (yy & 1)) as usize];
-                self.set(x + xx, y + yy, if k > th { b } else { a });
+                let th = crate::themes::common::grain(xx, yy);
+                let ((ar, ag, ab), (br, bg, bb)) = (parts(a), parts(b));
+                let q = |a: f32, b: f32| ((a + (b - a) * k + th) as u32).min(255);
+                self.set(x + xx, y + yy, (q(ar, br) << 16) | (q(ag, bg) << 8) | q(ab, bb));
             }
         }
     }
@@ -177,6 +178,30 @@ impl Canvas {
                     self.set(cx + x, cy + y, c);
                 }
             }
+        }
+    }
+
+    /// Light or mist of `c` laid over what is drawn: `k` of it in the middle, fading to nothing
+    /// at the edge (a moon's halo, a cloud).
+    pub fn haze(&mut self, cx: i32, cy: i32, rx: i32, ry: i32, c: Rgb, k: f32) {
+        let (fx, fy) = (rx.max(1) as f32, ry.max(1) as f32);
+        for y in -ry..=ry {
+            for x in -rx..=rx {
+                let d = (x as f32 / fx).powi(2) + (y as f32 / fy).powi(2);
+                if let Some(old) = self.get(cx + x, cy + y).filter(|_| d < 1.0) {
+                    let ((ar, ag, ab), (br, bg, bb), k) = (parts(old), parts(c), k * (1.0 - d).powi(2));
+                    let th = crate::themes::common::grain(cx + x, cy + y);
+                    let q = |a: f32, b: f32| ((a + (b - a) * k + th) as u32).min(255);
+                    self.set(cx + x, cy + y, (q(ar, br) << 16) | (q(ag, bg) << 8) | q(ab, bb));
+                }
+            }
+        }
+    }
+
+    /// A low cloud `len` long with its left end at `x`: a few soft banks of `c`.
+    pub fn cloud(&mut self, x: i32, y: i32, len: i32, c: Rgb) {
+        for (at, w, h, up, k) in [(0.5, 0.55, 5, 0, 0.8), (0.3, 0.28, 5, 3, 0.7), (0.62, 0.32, 7, 4, 0.75), (0.8, 0.22, 4, 1, 0.5)] {
+            self.haze(x + (len as f32 * at) as i32, y - up, (len as f32 * w) as i32, h, c, k);
         }
     }
 
@@ -252,8 +277,9 @@ impl Canvas {
                 bytes.extend_from_slice(&[0, 0, 0, 0]);
             } else {
                 let k = a as f32 / 255.0;
-                let ch = |s: u32| (((p >> s) & 255) as f32 * k).round() as u8;
-                bytes.extend_from_slice(&[ch(24), ch(16), ch(8), a as u8]);
+                let c = col(p >> 8);
+                let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0 * k).round() as u8;
+                bytes.extend_from_slice(&[ch(c.r), ch(c.g), ch(c.b), a as u8]);
             }
         }
         Image::new(self.w as u32, self.h as u32, Arc::from(bytes))
@@ -282,6 +308,7 @@ thread_local! {
 
 /// The image kept under `key`, made by `make` the first time.
 pub fn cached(key: &str, make: impl FnOnce() -> Image) -> Image {
+    let key = &format!("{key}/{:x}", crate::themes::palette::salt());
     if let Some(i) = CACHE.with(|c| c.borrow().get(key).cloned()) {
         return i;
     }
@@ -362,12 +389,7 @@ pub fn glows(cx: &mut PaintCx<'_>, all: &[Glow]) {
             Brush::Radial {
                 center: at,
                 radius: rx,
-                stops: vec![
-                    Stop { offset: 0.0, color: c.with_alpha(a) },
-                    Stop { offset: 0.35, color: c.with_alpha(a * 0.55) },
-                    Stop { offset: 0.7, color: c.with_alpha(a * 0.15) },
-                    Stop { offset: 1.0, color: c.with_alpha(0.0) },
-                ],
+                stops: crate::themes::common::falloff(c.with_alpha(a)),
             },
         );
         cx.list.push(Item::PopTransform);
@@ -914,7 +936,7 @@ pub fn hotspot(ui: &Ui, name: impl remedy_ui::view::IntoProp<String>, visible: E
         .column()
         .align(Align::Center)
         .justify(Justify::Start)
-        .style(Style::new().background(Color::TRANSPARENT).border(Color::TRANSPARENT).padding(0.0))
+        .style(crate::themes::common::bare().padding(Insets::all(0.0)))
         .child(visible)
         .on_click(on_press)
         .on_hover(move |on| hover.set_if_changed(on))
@@ -1325,7 +1347,7 @@ pub fn notes(ui: &Ui, fs: &Fs, d: Deco, now: Memo<Option<Now>>, newest_first: bo
 }
 
 fn card(ui: &Ui, fs: &Fs, d: Deco, line: &crate::views::chat::Line, seed: u64) -> El {
-    use crate::views::chat::Line;
+    use crate::views::chat::{FileLine, Line, XferLine};
     let unit = ui.theme().spacing.unit;
     let head = |name: &str, fp: &str| {
         let lk = look(fp, false);
@@ -1336,8 +1358,13 @@ fn card(ui: &Ui, fs: &Fs, d: Deco, line: &crate::views::chat::Line, seed: u64) -
             // Every card names its writer, grouped or not: cards stand apart.
             w::column(ui).gap(unit).child(head(&l.head.name, &l.head.fp)).child(stage::message(ui, fs, l))
         }
-        Line::File(f) => w::column(ui).gap(unit).child(head(&f.head.name, &f.head.fp)).child(w::text(ui, tf!("File: {}", f.filename))),
-        Line::Transfer(x) => w::column(ui).gap(unit).child(head(&x.head.name, &x.head.fp)).child(w::text(ui, tf!("File: {}", x.filename))),
+        Line::File(FileLine { head: h, .. }) | Line::Transfer(XferLine { head: h, .. }) => {
+            let col = w::column(ui).gap(unit).child(head(&h.name, &h.fp));
+            match stage::file(ui, fs, line) {
+                Some(file) => col.child(file),
+                None => col,
+            }
+        }
         Line::System { text, .. } => w::column(ui).child(w::text(ui, text.clone()).variant("small")),
     };
     let pad = if d.fixing == Fixing::Rods { Insets::symmetric(unit * 2.0, unit * 3.0) } else { Insets::symmetric(unit * 3.0, unit * 4.0) };
@@ -1503,7 +1530,9 @@ mod tests {
         let mut c = Canvas::new(4, 8);
         c.gradient(0, 0, 4, 8, &[0x000000, 0xffffff]);
         assert_eq!(c.get(0, 0), Some(0x000000));
-        assert_eq!(c.get(0, 7), Some(0xffffff));
+        // A shade in between on every row, not black pixels among white ones.
+        let shade = |y: i32| c.get(0, y).unwrap_or_default() & 255;
+        assert!((1..8).all(|y| shade(y) > shade(y - 1)) && shade(4).abs_diff(128) < 20);
         let mut c = Canvas::new(5, 5);
         c.set(2, 2, 0xff0000);
         c.outline(0x111111, 0x222222);

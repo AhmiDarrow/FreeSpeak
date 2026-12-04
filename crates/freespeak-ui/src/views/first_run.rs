@@ -259,7 +259,7 @@ fn body(ui: &Ui, fs: &Fs, step: FirstStep) -> El {
         }
         FirstStep::Look => col
             .child(muted(t("Pick a skin and a size that are comfortable to read. Everything changes as you click.")))
-            .child(w::field(ui, t("Skin"), s::skin_tiles(ui, fs)))
+            .child(w::field(ui, t("Colors"), s::skin_tiles(ui, fs)))
             .child(w::field(ui, t("Interface size"), s::zoom_choice(ui, fs)))
             .child(row(ui).child(back(ui, fs, FirstStep::Name)).child(next(ui, fs, t("Continue"), FirstStep::Voice))),
         FirstStep::Voice => {

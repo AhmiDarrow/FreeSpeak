@@ -522,6 +522,15 @@ fn global_host_edits_save_the_defaults_for_new_hubs() {
     assert_eq!(h.invite_ttl_secs, ttl + 86400);
     assert_eq!(h.bind, "127.0.0.1:7777");
     assert_eq!(h.max_attachment_bytes, (HostSettings::default().max_attachment_bytes / (1024 * 1024) + 1) * 1024 * 1024);
+    // Each text node's own switch for its past, on at first, and the room its files may take.
+    let past = |h: &HostSettings| h.rooms.iter().filter(|r| r.history).map(|r| r.name.clone()).collect::<Vec<_>>();
+    assert_eq!(past(&h), vec!["General".to_owned()]);
+    flip(&mut app, "General");
+    assert!(past(&saved_host(&tmp)).is_empty(), "off, and saved");
+    flip(&mut app, "General");
+    assert_eq!(past(&saved_host(&tmp)), vec!["General".to_owned()]);
+    step_up(&mut app, "Files kept for people who were away");
+    assert_eq!(saved_host(&tmp).kept_files_max_bytes, 3 << 30);
     // A role's permission: the member's Kick (admin, moderator, member, guest in this order).
     let kick = checks(&app, "Kick");
     assert!(kick.len() >= 5, "four roles and the override: {}", kick.len());
@@ -739,4 +748,34 @@ fn animated_backgrounds_save_and_set_the_ambient_budget() {
     assert!(!layout.navigation_right && !layout.nodes_right);
     assert_eq!(layout.share_panel.dock, freespeak_core::settings::PanelDock::Left);
 
+}
+
+/// Colours are the person's in every theme: the Appearance tab keeps all its parts whichever
+/// theme is picked there, and a palette shows in each until its own colours are asked for.
+#[test]
+fn every_theme_keeps_the_color_choice_and_takes_the_colors_picked() {
+    let (_tmp, mut app, fs) = open_settings("colors", None);
+    go_tab(&mut app, "Appearance");
+    let parts = ["Theme", "Colors", "Animated backgrounds", "Interface size", "Panel layout", "Fonts", "Editor / preview"];
+    let own = "Use the theme's own colors";
+    let bg = |fs: &Fs| fs.with(freespeak_ui::app::theme_for).colors.bg;
+    let light = freespeak_ui::app::theme_for_dir(std::path::Path::new("."), "light").colors;
+    for info in freespeak_ui::themes::all() {
+        fs.act(|m| m.change_settings(|s| { s.ui_theme = info.id.into(); s.theme_colors = true; s.skin = "forest".into(); }));
+        app.frames(4);
+        let all = names(&app);
+        for part in parts {
+            assert!(all.iter().any(|n| n == part), "{}: {part} is gone: {all:?}", info.id);
+        }
+        assert_eq!(app.find(Role::Switch, own).is_some(), !info.accepts_skins, "{}", info.id);
+        let before = bg(&fs);
+        assert!(app.press(Role::Radio, "Light"), "{}: {all:?}", info.id);
+        app.frames(4);
+        assert_eq!(bg(&fs), light.bg, "{} takes the colours", info.id);
+        if !info.accepts_skins {
+            assert!(app.press(Role::Switch, own));
+            app.frames(4);
+            assert_eq!(bg(&fs), before, "{} has its own back", info.id);
+        }
+    }
 }

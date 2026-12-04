@@ -135,6 +135,10 @@ pub struct Model {
     /// A check found a signed installer for this device.
     pub update_available: bool,
     pub update_check_generation: u64,
+    /// The daily look for a newer version: when it is next due (`None`: never, as in tests),
+    /// and the one running.
+    pub update_check_at: Option<Instant>,
+    pub update_check: Option<std::sync::mpsc::Receiver<std::result::Result<Option<String>, String>>>,
     /// Background download, verification and installation.
     pub update_job: Option<std::sync::mpsc::Receiver<std::result::Result<String, String>>>,
     /// A typed silly code being looked up on the Wi-Fi: the invite it fetched, or why not;
@@ -153,6 +157,8 @@ pub struct Model {
     pub freshclam_job: Option<std::sync::mpsc::Receiver<std::result::Result<(), String>>>,
     /// Android: the last invite link that opened the app, so one scan is taken once.
     pub seen_launch_url: Option<String>,
+    /// Android: when a hub last looked for one.
+    pub launch_url_looked: Instant,
     /// An invite link that came while a dialog was open or something was typed, and whether
     /// it is a friend's: [`Model::open_paste`] uses it.
     pub pending_link: Option<(String, bool)>,
@@ -572,10 +578,38 @@ pub struct TransferLine {
     pub cancelled: bool,
     pub failed: Option<String>,
     pub path: Option<PathBuf>,
+    /// Sent from here: where the file is on this device, to show its picture.
+    pub source: Option<PathBuf>,
     pub flags: u32,
     /// Set once the completed file has been scanned, when scanning is on.
     pub scan: Option<ScanStatus>,
     pub room_id: u32,
+}
+
+impl TransferLine {
+    /// A file offered, or (`path`) already here.
+    fn new(man: transfer::Manifest, sender_leaf: u32, name: String, fp: String, own_leaf: u32, held: bool, path: Option<PathBuf>) -> Self {
+        Self {
+            held,
+            bytes: man.total_len,
+            id: man.id,
+            sender_leaf,
+            name,
+            fp,
+            filename: man.name,
+            received: if path.is_some() { man.chunk_count } else { 0 },
+            total: man.chunk_count,
+            outbound: sender_leaf == own_leaf,
+            paused: false,
+            cancelled: false,
+            failed: None,
+            path,
+            source: None,
+            flags: man.flags,
+            scan: None,
+            room_id: if man.room_id == 0 { GENERAL_TEXT_ROOM_ID } else { man.room_id },
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -709,6 +743,8 @@ impl Model {
             resume,
             update_available: false,
             update_check_generation: 0,
+            update_check_at: (!smoke && !cfg!(debug_assertions)).then(|| Instant::now() + Duration::from_secs(20)),
+            update_check: None,
             update_job: None,
             code_lookup: None,
             connect_jobs: Vec::new(),
@@ -717,6 +753,7 @@ impl Model {
             friend_host_retry: HashMap::new(),
             freshclam_job: None,
             seen_launch_url: None,
+            launch_url_looked: Instant::now(),
             pending_link: None,
             test_update_at: {
                 // One-shot file so the relaunched instance does not loop.
@@ -1316,6 +1353,36 @@ impl Model {
         self.update_available = false;
         self.update_check_generation += 1;
         self.update_check_generation
+    }
+
+    /// Once a day, where Settings allow it, looks for a newer version and says so. Failing to
+    /// (no network yet) is not worth a word: it is tried again in an hour.
+    pub fn tick_update_check(&mut self) {
+        if self.update_check.is_none() && self.update_check_at.is_some_and(|at| Instant::now() >= at) {
+            self.update_check_at = Some(Instant::now() + Duration::from_secs(24 * 3600));
+            if self.settings.check_updates && !self.update_available && self.update_job.is_none() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let dir = self.data_dir.clone();
+                std::thread::spawn(move || {
+                    use freespeak_core::update;
+                    let found = update::check_for_update(&dir, update::app_version());
+                    let _ = tx.send(found.map(|r| r.map(|r| r.release.tag)).map_err(|e| e.to_string()));
+                });
+                self.update_check = Some(rx);
+            }
+        }
+        let Some(res) = self.update_check.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
+        self.update_check = None;
+        match res {
+            // Turned off, or already installing, while it looked: nothing to say.
+            Ok(Some(tag)) if self.settings.check_updates && self.update_job.is_none() => {
+                self.update_available = true;
+                self.status = Some(tf!("Version {} is available (you have {}). Use Install update to apply it.", tag, freespeak_core::update::app_version()));
+                self.dirty |= dirty::BANDS | dirty::SETTINGS;
+            }
+            Ok(_) => {}
+            Err(_) => self.update_check_at = Some(Instant::now() + Duration::from_secs(3600)),
+        }
     }
 
     /// Download and verify in the background with FreeSpeak's own progress
@@ -2053,9 +2120,7 @@ impl Model {
             Live::Host(h) => h.offer_transfer_in(path, &name, flags, room),
             Live::Client(c) => c.offer_transfer_in(path, &name, flags, room),
         };
-        if let Err(e) = res {
-            self.error = Some(crate::lang::error(&e));
-        }
+        self.offered(res, Some(path));
     }
 
     pub fn send_bytes(&mut self, name: &str, bytes: &[u8]) {
@@ -2068,9 +2133,33 @@ impl Model {
             Live::Host(h) => h.offer_transfer_bytes_in(name, bytes, flags, room),
             Live::Client(c) => c.offer_transfer_bytes_in(name, bytes, flags, room),
         };
-        if let Err(e) = res {
-            self.error = Some(crate::lang::error(&e));
+        self.offered(res, None);
+    }
+
+    /// A file was offered, or could not be: its line shows at once, with its picture from
+    /// `path` (`None`: from the copy the transfers keep of it).
+    fn offered(&mut self, res: freespeak_core::Result<transfer::Manifest>, path: Option<&Path>) {
+        let man = match res {
+            Ok(man) => man,
+            Err(e) => {
+                self.error = Some(crate::lang::error(&e));
+                return;
+            }
+        };
+        let Screen::Session(s) = &mut self.screen else { return };
+        let id = man.id;
+        let source = path.map_or_else(
+            || freespeak_core::paths::DataDir::new(s.session_dir.clone()).transfers().join(format!("{}.source", id.hex())),
+            Path::to_path_buf,
+        );
+        let (leaf, fp) = (s.own_leaf, s.own_fp.clone());
+        let name = s.members.iter().find(|m| m.leaf == leaf).map(|m| m.name.clone()).unwrap_or_default();
+        // The same event from the connection, a moment later, finds it here.
+        apply_transfer(s, TransferEvent::Offered(man), leaf, name, fp, leaf);
+        if let Some(tr) = find_xfer_mut(s, id) {
+            tr.source = Some(source);
         }
+        self.dirty |= dirty::CHAT;
     }
 
     pub fn publish_game_path(&mut self, path: &Path) {
@@ -2178,6 +2267,24 @@ impl Model {
         }
     }
 
+
+    /// The open node's newest messages, once, where its history is shown: what came while this
+    /// device was away is there without asking for it, in every theme.
+    fn load_newest(&mut self) {
+        let Screen::Session(s) = &mut self.screen else { return };
+        let room = s.current_text_room;
+        let asked = s.history.oldest.contains_key(&room) || s.history.done.contains(&room) || s.history.pending.is_some_and(|(_, at)| at.elapsed() < HISTORY_WAIT);
+        if asked || !s.rooms.room(room).is_some_and(|r| r.history) {
+            return;
+        }
+        let sent = match &s.live {
+            Live::Client(c) => c.request_history(room, 0, 50).is_ok(),
+            Live::Host(h) => h.request_history(room, 0, 50).is_ok(),
+        };
+        if sent {
+            s.history.pending = Some((room, Instant::now()));
+        }
+    }
 
     pub fn poll_session(&mut self) {
         let focused = self.focused && !crate::background::bridge().is_hidden();
@@ -3107,29 +3214,7 @@ pub fn apply_transfer(
             if find_xfer(s, man.id).is_some() {
                 return;
             }
-            s.messages.push(stamp(ChatLine::Transfer(TransferLine {
-                held,
-                bytes: man.total_len,
-                id: man.id,
-                sender_leaf,
-                name,
-                fp,
-                filename: man.name,
-                received: 0,
-                total: man.chunk_count,
-                outbound: sender_leaf == own_leaf,
-                paused: false,
-                cancelled: false,
-                failed: None,
-                path: None,
-                flags: man.flags,
-                scan: None,
-                room_id: if man.room_id == 0 {
-                    GENERAL_TEXT_ROOM_ID
-                } else {
-                    man.room_id
-                },
-            })));
+            s.messages.push(stamp(ChatLine::Transfer(TransferLine::new(man, sender_leaf, name, fp, own_leaf, held, None))));
         }
         TransferEvent::ChunkStored {
             id,
@@ -3156,29 +3241,7 @@ pub fn apply_transfer(
                 tr.flags = manifest.flags;
                 tr.paused = false;
             } else {
-                s.messages.push(stamp(ChatLine::Transfer(TransferLine {
-                    held: false,
-                    bytes: manifest.total_len,
-                    id,
-                    sender_leaf,
-                    name,
-                    fp,
-                    filename: manifest.name,
-                    received: manifest.chunk_count,
-                    total: manifest.chunk_count,
-                    outbound: sender_leaf == own_leaf,
-                    paused: false,
-                    cancelled: false,
-                    failed: None,
-                    path: Some(path),
-                    flags: manifest.flags,
-                    scan: None,
-                    room_id: if manifest.room_id == 0 {
-                        GENERAL_TEXT_ROOM_ID
-                    } else {
-                        manifest.room_id
-                    },
-                })));
+                s.messages.push(stamp(ChatLine::Transfer(TransferLine::new(manifest, sender_leaf, name, fp, own_leaf, false, Some(path)))));
             }
         }
         TransferEvent::Paused { id } => {
@@ -4021,6 +4084,7 @@ impl Model {
         self.sync_background();
         self.tick_resume();
         self.tick_update();
+        self.tick_update_check();
         self.maybe_auto_join();
         self.tick_test_share();
         if let Screen::Session(s) = &mut self.screen {
@@ -4046,6 +4110,7 @@ impl Model {
                 }
             }
             self.poll_session();
+            self.load_newest();
             self.checkpoint_text_workspace(false);
             self.sync_voice();
             self.restore_mix();
@@ -4150,9 +4215,12 @@ impl Model {
     /// Add friend dialog. Nothing joins until the person presses its button.
     #[cfg(target_os = "android")]
     fn take_launch_url(&mut self) {
-        // Only where it can be shown; also keeps the JNI call off a session's fast ticks.
-        if !matches!(self.screen, Screen::Home | Screen::FirstRun(_)) {
-            return;
+        // In a hub, where a link only waits for Home, once a second: keeps the JNI call off
+        // the fast ticks.
+        match self.screen {
+            Screen::Home | Screen::FirstRun(_) => {}
+            Screen::Session(_) if self.launch_url_looked.elapsed() >= Duration::from_secs(1) => self.launch_url_looked = Instant::now(),
+            _ => return,
         }
         let Some(url) = remedy_ui::android::launch_url() else { return };
         if self.seen_launch_url.as_deref() == Some(url.as_str()) {
@@ -4166,7 +4234,7 @@ impl Model {
         }
         match &mut self.screen {
             Screen::FirstRun(fr) if !friend => fr.invite_draft = inv,
-            Screen::Home => self.take_link(inv, friend),
+            Screen::Home | Screen::Session(_) => self.take_link(inv, friend),
             // A friend invite on first run waits for Home: asked again next tick.
             _ => return,
         }
@@ -4180,8 +4248,10 @@ impl Model {
     /// until they open that dialog ([`Model::open_paste`]), and the band says so.
     pub fn take_link(&mut self, inv: String, friend: bool) {
         let target = if friend { HomeModal::PasteFriend } else { HomeModal::Join };
-        let typed = !self.home_draft.trim().is_empty() && self.home_draft.trim() != inv;
-        if typed || (self.home_modal != HomeModal::None && self.home_modal != target) {
+        // With the dialog closed, what is left in the box was already used or given up on.
+        let typed = self.home_modal == target && !self.home_draft.trim().is_empty() && self.home_draft.trim() != inv;
+        let elsewhere = matches!(self.screen, Screen::Session(_)) || (self.home_modal != HomeModal::None && self.home_modal != target);
+        if typed || elsewhere {
             self.status = Some(if friend {
                 t("A friend invite link arrived. Press Have a friend invite? to use it.").into()
             } else {
@@ -4193,6 +4263,10 @@ impl Model {
         }
         self.home_draft = inv;
         self.home_modal = target;
+        self.pending_link = None;
+        // What went wrong with the last one is over.
+        self.error = None;
+        self.dirty |= dirty::BANDS;
     }
 
     /// Opens the Join dialog, or Add friend's for a friend invite, with a link that waited.
@@ -4222,6 +4296,8 @@ impl Model {
     /// Keeps the tray and hotkey bridge in step with the session, both ways.
     pub fn sync_background(&mut self) {
         crate::background::platform_tick();
+        let in_hub = matches!(self.screen, Screen::Session(_)) || !self.bg_hosts.is_empty();
+        crate::background::platform_connected(in_hub && self.settings.stay_connected);
         let bg = crate::background::bridge();
         if bg.take_show() {
             self.wants_front = true;
@@ -4293,10 +4369,14 @@ impl Model {
                 // person; FreeSpeak keeps running until Android replaces it.
                 if let Some((apk, install)) = crate::background::system_update_installer() {
                     match install(&apk) {
-                        Ok(()) => self.status = Some(tf!("Version {} is downloaded. Android asks you to install it.", tag)),
+                        Ok(()) => {
+                            // Still offered, for who says no to Android or must allow it first.
+                            self.update_available = true;
+                            self.status = Some(tf!("Version {} is downloaded. Android asks you to install it.", tag));
+                        }
                         Err(e) => self.error = Some(tf!("update failed: {}", e)),
                     }
-                    self.dirty |= dirty::BANDS;
+                    self.dirty |= dirty::BANDS | dirty::SETTINGS;
                     return;
                 }
                 self.status = Some(tf!("Installing {}. FreeSpeak will restart by itself.", tag));
@@ -4487,6 +4567,20 @@ pub fn apply_history(s: &mut SessionState, room: u32, items: Vec<freespeak_core:
     for item in items {
         let oldest = s.history.oldest.entry(room).or_insert(item.seq);
         *oldest = (*oldest).min(item.seq);
+        let at = UNIX_EPOCH + Duration::from_secs(item.at);
+        if let Some(ev) = item.file {
+            let (held, man, path) = match ev {
+                TransferEvent::Held(man) => (true, man, None),
+                TransferEvent::Offered(man) => (false, man, None),
+                TransferEvent::Completed { manifest, path, .. } => (false, manifest, Some(path)),
+                _ => continue,
+            };
+            if find_xfer(s, man.id).is_none() {
+                let (name, fp) = s.members.iter().find(|m| m.leaf == item.author).map(|m| (m.name.clone(), m.fingerprint.clone())).unwrap_or_else(|| (tf!("member {}", item.author), String::new()));
+                earlier.push(ChatEntry { line: ChatLine::Transfer(TransferLine::new(man, item.author, name, fp, s.own_leaf, held, path)), at });
+            }
+            continue;
+        }
         let Some(mut msg) = item.chat else { continue };
         if msg.locked {
             msg.text = waiting_for_key().into();
@@ -4495,7 +4589,6 @@ pub fn apply_history(s: &mut SessionState, room: u32, items: Vec<freespeak_core:
             continue;
         }
         msg.room_id = room;
-        let at = UNIX_EPOCH + Duration::from_secs(item.at);
         earlier.push(ChatEntry { line: ChatLine::Text(msg), at });
     }
     if earlier.is_empty() {

@@ -109,6 +109,44 @@ fn a_link_that_comes_while_something_is_typed_waits_for_its_dialog() {
     m.home_modal = HomeModal::None;
     m.open_paste(true);
     assert_eq!((m.home_modal.clone(), m.home_draft.as_str()), (HomeModal::PasteFriend, "freespeak-friend:F"));
+    // A join that failed leaves its invite in the closed box: the next link still opens.
+    m.home_modal = HomeModal::None;
+    m.home_draft = "freespeak-invite:BAD".into();
+    m.error = Some("invite error".into());
+    m.take_link("freespeak-invite:GOOD".into(), false);
+    assert_eq!((m.home_modal.clone(), m.home_draft.as_str()), (HomeModal::Join, "freespeak-invite:GOOD"));
+    assert!(m.error.is_none());
+}
+
+#[test]
+fn the_daily_update_check_offers_what_it_finds_and_is_quiet_otherwise() {
+    use std::time::{Duration, Instant};
+    let tmp = temp("update-check");
+    let launch = GuiLaunch { data_dir: tmp.0.clone(), smoke: true, shot_tour: false, shot_out: tmp.0.join("shots"), invite: None, start_minimized: false, auto_join: false, theme: None };
+    let mut m = Model::new(launch);
+    assert!(m.settings.check_updates && m.update_check_at.is_none(), "on for people, never in tests");
+    let answer = |m: &mut Model, res| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(res).unwrap();
+        m.update_check = Some(rx);
+        m.tick_update_check();
+        assert!(m.update_check.is_none());
+    };
+    answer(&mut m, Ok(None));
+    assert!(!m.update_available && m.status.is_none());
+    // No network is not news, and is tried again soon.
+    answer(&mut m, Err("offline".into()));
+    assert!(m.error.is_none() && m.update_check_at.is_some_and(|at| at > Instant::now() && at < Instant::now() + Duration::from_secs(3700)));
+    // Switched off: nothing is asked when it comes due, and a late answer is dropped.
+    m.settings.check_updates = false;
+    m.update_check_at = Some(Instant::now());
+    m.tick_update_check();
+    assert!(m.update_check.is_none());
+    answer(&mut m, Ok(Some("v99.0.0".into())));
+    assert!(!m.update_available);
+    m.settings.check_updates = true;
+    answer(&mut m, Ok(Some("v99.0.0".into())));
+    assert!(m.update_available && m.status.as_ref().is_some_and(|s| s.contains("v99.0.0")));
 }
 
 /// Creating a hub asks who it is for: home network only (the default) or friends over the

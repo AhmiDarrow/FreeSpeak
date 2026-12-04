@@ -53,7 +53,7 @@ pub fn info() -> ThemeInfo {
 }
 
 fn rgb(hex: u32) -> Color {
-    Color::rgba8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8, 255)
+    crate::themes::palette::tint(Color::rgba8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8, 255))
 }
 
 /// The desk's colours.
@@ -191,7 +191,7 @@ fn desk_el(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
 fn desk_art(cx: &mut PaintCx<'_>) {
     let size = cx.size;
     let key = 0x6465_736b_0000 ^ ((size.width as u64) << 16) ^ ((size.height as u64) << 36);
-    cx.cached(key, |cx| {
+    cx.cached(crate::themes::palette::salt() ^ key, |cx| {
         let full = Rect::new(0.0, 0.0, size.width, size.height);
         if kit::draw_slot(cx, THEME, "desk", full) {
             lamp(cx, size);
@@ -234,7 +234,7 @@ fn desk_art(cx: &mut PaintCx<'_>) {
         // Lamplight: a warm pool under the lamp, falling off to the corners.
         let c = Point::new(size.width * 0.5, 30.0);
         let reach = size.width.max(size.height) * 0.75;
-        cx.list.fill_rect(full, Brush::Radial { center: c, radius: reach, stops: vec![Stop { offset: 0.0, color: wood::lamp().with_alpha(0.30) }, Stop { offset: 0.35, color: wood::lamp().with_alpha(0.10) }, Stop { offset: 1.0, color: Color::BLACK.with_alpha(0.0) }] });
+        cx.list.fill_rect(full, Brush::Radial { center: c, radius: reach, stops: crate::themes::common::falloff(wood::lamp().with_alpha(0.26)) });
         cx.list.fill_rect(full, Brush::Radial { center: Point::new(size.width * 0.5, size.height * 0.45), radius: reach * 1.05, stops: vec![Stop { offset: 0.55, color: Color::BLACK.with_alpha(0.0) }, Stop { offset: 1.0, color: Color::BLACK.with_alpha(0.55) }] });
         lamp(cx, size);
     });
@@ -251,6 +251,9 @@ fn lamp(cx: &mut PaintCx<'_>, size: Size) {
     if kit::draw_slot(cx, THEME, "lamp", Rect::new(c.x - 90.0, -40.0, c.x + 90.0, 70.0)) {
         return;
     }
+    // The bulb's light, behind the shade and all round: cut off nowhere.
+    let bulb = Point::new(c.x, c.y + 54.0);
+    cx.list.fill_rect(Rect::new(bulb.x - 170.0, bulb.y - 170.0, bulb.x + 170.0, bulb.y + 170.0), kit::glow(bulb, 170.0, wood::lamp().with_alpha(0.5)));
     let shade = Rect::new(c.x - 78.0, c.y - 30.0, c.x + 78.0, c.y + 52.0);
     kit::shadow(cx, shade, 40.0, Vec2::new(0.0, 6.0), 14.0, Color::BLACK.with_alpha(0.5));
     cx.list.fill_rounded(shade, CornerRadii::all(40.0), kit::vgrad(shade, rgb(0x5a3b1c), rgb(0x2a1a0c)));
@@ -258,8 +261,6 @@ fn lamp(cx: &mut PaintCx<'_>, size: Size) {
     let rim = Rect::new(c.x - 80.0, c.y + 40.0, c.x + 80.0, c.y + 54.0);
     cx.list.fill_rounded(rim, CornerRadii::all(7.0), Brush::Linear { start: Point::new(rim.min.x, 0.0), end: Point::new(rim.max.x, 0.0), stops: vec![Stop { offset: 0.0, color: rgb(0x7a5420) }, Stop { offset: 0.45, color: rgb(0xf0c879) }, Stop { offset: 1.0, color: rgb(0x6d4a1c) }] });
     // The glowing bulb under the rim.
-    let bulb = Point::new(c.x, c.y + 54.0);
-    cx.list.fill_rect(Rect::new(bulb.x - 120.0, bulb.y - 30.0, bulb.x + 120.0, bulb.y + 60.0), kit::glow(bulb, 110.0, wood::lamp().with_alpha(0.55)));
     let glass = Rect::new(bulb.x - 60.0, bulb.y - 4.0, bulb.x + 60.0, bulb.y + 10.0);
     cx.list.fill_rounded(glass, CornerRadii::all(7.0), kit::vgrad(glass, rgb(0xfff6e0), wood::lamp()));
 }
@@ -353,7 +354,7 @@ fn deck(ui: &Ui, fs: &Fs, i: usize, r: &(u32, String, bool, bool, usize, u32, us
     let wd = if phone { 112.0 } else { 164.0 };
     let words = w::text(ui, name.clone())
         .truncate()
-        .style(StylePatch::new().foreground(rgb(0xf4eee2)).weight(700.0).text_size(if phone { 14.0 } else { 17.0 }).background(back))
+        .style(StylePatch::new().foreground(rgb(0xf4eee2)).weight(700.0).text_size(if phone { 14.0 } else { 17.0 }))
         .layout(|l| l.max_width = Length::Px(wd - 34.0));
     let f = fs.clone();
     let el = ui.el("button")
@@ -363,7 +364,7 @@ fn deck(ui: &Ui, fs: &Fs, i: usize, r: &(u32, String, bool, bool, usize, u32, us
         .width(wd)
         .height(ht)
         .layout(|l| l.shrink = 0.0)
-        .style(StylePatch::new().padding(ins(0.0, 14.0, 10.0, 6.0)))
+        .style(crate::themes::common::bare().padding(ins(0.0, 14.0, 10.0, 6.0)))
         .child(words)
         .on_click(move || {
             if voice {
@@ -426,6 +427,13 @@ fn deck_art(cx: &mut PaintCx<'_>, back: Color, cards: usize, here: bool, voice: 
             kit::ink(cx, b, 0.8, pat);
             x += step;
         }
+        // The pattern fades out behind the name.
+        let (c, rx) = (field.center(), field.width() * 0.56);
+        let k = field.height() * 0.5 / rx;
+        cx.list.push(remedy_ui::paint::Item::PushTransform(remedy_ui::paint::Affine::scale(1.0, k).then(remedy_ui::paint::Affine::translate(Vec2::new(0.0, c.y - c.y * k)))));
+        let plain = |offset: f32, a: f32| Stop { offset, color: back.mix_oklab(Color::BLACK, 0.06).with_alpha(a) };
+        cx.list.fill_rect(Rect::new(c.x - rx, c.y - rx, c.x + rx, c.y + rx), Brush::Radial { center: c, radius: rx, stops: vec![plain(0.0, 0.96), plain(0.35, 0.92), plain(0.55, 0.72), plain(0.75, 0.34), plain(0.9, 0.08), plain(1.0, 0.0)] });
+        cx.list.push(remedy_ui::paint::Item::PopTransform);
         cx.list.pop_clip();
         let inner = Rect::new(field.min.x + 3.0, field.min.y + 3.0, field.max.x - 3.0, field.max.y - 3.0);
         cx.list.border(inner, CornerRadii::all(3.0), 1.0, pat.mix_oklab(Color::WHITE, 0.2));
@@ -806,11 +814,11 @@ fn note(ui: &Ui, fs: &Fs, l: &crate::views::chat::Line) -> Option<El> {
         .child(w::text(ui, kit::hhmm(at)).nowrap().style(StylePatch::new().foreground(rgb(0x5a4632)).text_size(12.0)));
     let body = match l {
         Line::Text(x) => stage::message(ui, fs, x),
-        _ => w::text(ui, words).style(StylePatch::new().foreground(wood::ink())),
+        _ => stage::file(ui, fs, l).unwrap_or_else(|| w::text(ui, words).style(StylePatch::new().foreground(wood::ink()))),
     };
     let mut col = w::column(ui).fill_width().gap(unit * 1.5);
-    if picture {
-        // A polaroid: the dark square of the photo above the name written on the frame.
+    if picture && !l.is_here() {
+        // A polaroid whose picture is not here yet: a dark square above the name on its frame.
         let photo = w::canvas(ui, move |cx| {
             let r = Rect::new(0.0, 0.0, cx.size.width, cx.size.height);
             cx.list.fill_rect(r, kit::vgrad(r, rgb(0x3b3430), rgb(0x1c1816)));

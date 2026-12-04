@@ -48,7 +48,7 @@ pub fn info() -> ThemeInfo {
 // ----- Palette -----
 
 fn c(hex: &str) -> Color {
-    Color::from_hex(hex).unwrap_or(Color::BLACK)
+    crate::themes::palette::tint(Color::from_hex(hex).unwrap_or(Color::BLACK))
 }
 
 /// Deep moss, dark wood, firefly green.
@@ -200,9 +200,11 @@ fn shelf(ui: &Ui, fs: &Fs) -> El {
 }
 
 fn boards() -> remedy_ui::paint::Image {
-    tex::make("terrarium-boards", 120, 360, |x, y| {
+    // The boards stand upright: their grain runs down them.
+    tex::make("terrarium-boards", 240, 360, |x, y| {
         let plank = (x * 3.0).floor();
-        let g = tex::fbm(7 + plank as u32, x * 6.0, y * 40.0, 4);
+        let bend = tex::fbm(17 + plank as u32, x * 3.0, y * 3.0, 2) * 5.0;
+        let g = tex::fbm(7 + plank as u32, x * 54.0 + bend, y * 3.0, 3);
         let seam = ((x * 3.0).fract() < 0.03) as u8 as f32;
         let base = mix(c("#16100b"), c("#2a1c12"), g * 0.9);
         let v = 1.0 - 0.35 * ((x - 0.5).abs() * 1.4);
@@ -234,7 +236,7 @@ fn place_jar(ui: &Ui, fs: &Fs, p: &Place) -> El {
         let r = Rect::from_origin_size(Point::ZERO, cx.size);
         let slot = if friend { "shelf-jar-friend" } else { "shelf-jar" };
         if !art::slot(cx, ID, slot, r) {
-            cx.cached(seed ^ u64::from(here) << 1 ^ u64::from(friend) << 2 ^ 0x7e11, |cx| {
+            cx.cached(crate::themes::palette::salt() ^ (seed ^ u64::from(here) << 1 ^ u64::from(friend) << 2 ^ 0x7e11), |cx| {
                 small_jar(cx, r, seed, if here { 1.0 } else { 0.0 }, if friend { Content::Heart } else { Content::Garden(seed) })
             });
         }
@@ -751,14 +753,13 @@ fn spots_last(_shown: usize) -> (f32, f32, f32) {
 }
 
 fn back_art(cx: &mut PaintCx<'_>) {
-    cx.cached(hash("terrarium-back"), back_art_once);
+    cx.cached(crate::themes::palette::salt() ^ hash("terrarium-back"), back_art_once);
 }
 
 fn back_art_once(cx: &mut PaintCx<'_>) {
     let full = Rect::from_origin_size(Point::ZERO, DESIGN);
-    if !art::slot(cx, ID, "background", full) {
-        art::draw(cx, &wall(), full, false);
-    }
+    // The wall is behind the whole stage: painted here again it would show this scene's edge.
+    let _ = art::slot(cx, ID, "background", full);
     // The shelf the jar stands on.
     draw_plank(cx, Rect::new(0.0, 606.0, 1000.0, 640.0));
     pen::rect(cx, Rect::new(0.0, 606.0, 1000.0, 608.0), 0.0, remedy_ui::paint::Brush::Solid(c("#d39a68").with_alpha(0.5)));
@@ -929,7 +930,7 @@ fn mic_sign(ui: &Ui, fs: &Fs) -> El {
 }
 
 fn front_art(cx: &mut PaintCx<'_>) {
-    cx.cached(hash("terrarium-front"), front_art_once);
+    cx.cached(crate::themes::palette::salt() ^ hash("terrarium-front"), front_art_once);
 }
 
 fn front_art_once(cx: &mut PaintCx<'_>) {
@@ -1005,7 +1006,7 @@ fn room_plant(ui: &Ui, fs: &Fs, first: &Room, rooms: Memo<Vec<Room>>) -> El {
         }
         let key = seed ^ (u64::from(r.here) << 1 | u64::from(r.unread > 0) << 2 | u64::from(!r.people.is_empty()) << 3 | u64::from(r.private) << 4) ^ 0x51a7;
         if !art::slot(cx, ID, slot, Rect::from_origin_size(Point::ZERO, cx.size)) {
-            cx.cached(key, |cx| plant(cx, &r, base, k, seed, voice));
+            cx.cached(crate::themes::palette::salt() ^ key, |cx| plant(cx, &r, base, k, seed, voice));
         }
     })
     .grow(1.0)
@@ -1351,7 +1352,6 @@ fn water_drop(cx: &mut PaintCx<'_>, r: Rect) {
     let rad = r.width().min(r.height()) / 2.0 - 6.0;
     let t = kit::time(cx);
     // The drop: clear water over the panel, darker at the rim, bright below (refraction).
-    pen::glow(cx, Point::new(cpt.x, cpt.y + rad * 0.9), rad * 0.8, Color::BLACK.with_alpha(0.5));
     pen::fill(cx, Path::circle(cpt, rad), pen::radial(Point::new(cpt.x - rad * 0.2, cpt.y - rad * 0.25), rad * 1.25, &[(0.0, c("#3f6f7f")), (0.55, c("#2a5363")), (0.85, c("#1d4352")), (1.0, c("#8fd0e6"))]));
     pen::fill(cx, Path::circle(Point::new(cpt.x, cpt.y + rad * 0.35), rad * 0.62), pen::radial(Point::new(cpt.x, cpt.y + rad * 0.55), rad * 0.62, &[(0.0, c("#9fe8ff").with_alpha(0.28)), (1.0, c("#9fe8ff").with_alpha(0.0))]));
     pen::stroke(cx, Path::circle(cpt, rad), 2.0, c("#d9f6ff").with_alpha(0.55));
@@ -1432,7 +1432,7 @@ fn control_jar(ui: &Ui, icon_kind: Icon, lit: impl Fn() -> bool + 'static, name:
         let r = Rect::from_origin_size(Point::ZERO, cx.size);
         let slot = format!("control-{}-{}", icon_name(icon_kind), if on { "on" } else { "off" });
         if !art::slot(cx, ID, &slot, r) {
-            cx.cached(hash(&slot), |cx| small_jar(cx, r, 3, if on { 1.0 } else { 0.0 }, Content::Icon(icon_kind)));
+            cx.cached(crate::themes::palette::salt() ^ hash(&slot), |cx| small_jar(cx, r, 3, if on { 1.0 } else { 0.0 }, Content::Icon(icon_kind)));
         }
     })
     .width(58.0)

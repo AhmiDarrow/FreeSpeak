@@ -90,6 +90,9 @@ pub struct HostSettings {
     /// Most bytes of members' files the host keeps, one member a quarter of
     /// it (0 = no limit). Past it, new files are refused until old ones go.
     pub received_files_max_bytes: u64,
+    /// Most bytes of nodes' files, sealed, the host keeps for people who were away or join
+    /// later, one member a quarter of it (0 = no limit). Past it, the oldest go.
+    pub kept_files_max_bytes: u64,
     /// Days the host keeps a file members sent (0 = until removed by hand).
     pub received_files_days: u32,
     /// Days of chat log to keep. 0 = keep everything.
@@ -247,6 +250,7 @@ impl Default for HostSettings {
             screen_max_kbps: 12_000,
             max_attachment_bytes: DEFAULT_HOST_MAX_BYTES,
             received_files_max_bytes: DEFAULT_KEEP_BYTES,
+            kept_files_max_bytes: DEFAULT_KEEP_BYTES,
             received_files_days: DEFAULT_KEEP_DAYS,
             retention_days: 0,
             voice_bitrate: 24_000,
@@ -423,6 +427,7 @@ impl HostSettings {
         let mut s = Self::default();
         // Files from before 0.3.0 have no version: their roles predate the
         // Delete messages permission.
+        let mut listed_rooms = false;
         let mut perm_version = 2u32;
         // Start empty so a file with no room keys gets defaults for the
         // parsed node type (chat vs speak vs combined), not Combined's pair.
@@ -461,6 +466,7 @@ impl HostSettings {
                     s.max_attachment_bytes = v.parse().unwrap_or(s.max_attachment_bytes)
                 }
                 "received_files_max_bytes" => s.received_files_max_bytes = v.parse().unwrap_or(s.received_files_max_bytes),
+                "kept_files_max_bytes" => s.kept_files_max_bytes = v.parse().unwrap_or(s.kept_files_max_bytes),
                 "received_files_days" => s.received_files_days = v.parse().unwrap_or(s.received_files_days),
                 "retention_days" => s.retention_days = v.parse().unwrap_or(0),
                 "voice_bitrate" => s.voice_bitrate = v.parse().unwrap_or(24_000),
@@ -575,6 +581,7 @@ impl HostSettings {
                     }
                 }
                 "room_order" => {
+                    listed_rooms = true;
                     // filled after the loop from room.* keys; remember order
                     s.rooms.clear();
                     for id in v.split(',') {
@@ -651,6 +658,10 @@ impl HostSettings {
         // Drop incomplete room rows, then fill built-in defaults if needed.
         s.rooms.retain(|r| !r.name.is_empty() && r.id != 0);
         s.ensure_rooms();
+        // A hub from before nodes were listed: what was said there was said with history off.
+        if !listed_rooms {
+            s.rooms.iter_mut().for_each(|r| r.history = false);
+        }
         if perm_version < 3 {
             upgrade_role_bits(&mut s.roles);
         }
@@ -695,6 +706,7 @@ impl HostSettings {
             &self.max_attachment_bytes.to_string(),
         );
         pair("received_files_max_bytes", &self.received_files_max_bytes.to_string());
+        pair("kept_files_max_bytes", &self.kept_files_max_bytes.to_string());
         pair("received_files_days", &self.received_files_days.to_string());
         pair("retention_days", &self.retention_days.to_string());
         pair("bot_web", if self.bot_web { "1" } else { "0" });
@@ -1049,6 +1061,20 @@ fn unquote(v: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// New hubs show a text node's past to whoever can open it; a saved hub keeps what it had,
+    /// also one from before its nodes were listed.
+    #[test]
+    fn history_is_on_in_new_hubs_and_as_it_was_in_saved_ones() {
+        let on = |s: &HostSettings| s.rooms.iter().filter(|r| r.history).map(|r| r.kind).collect::<Vec<_>>();
+        let mut new = HostSettings::default();
+        new.ensure_rooms();
+        assert_eq!(on(&new), vec![RoomKind::Text]);
+        assert_eq!(on(&HostSettings::parse(&new.to_text())), vec![RoomKind::Text]);
+        new.rooms.iter_mut().for_each(|r| r.history = false);
+        assert!(on(&HostSettings::parse(&new.to_text())).is_empty(), "switched off stays off");
+        assert!(on(&HostSettings::parse("bind=0.0.0.0:7420\nretention_days=3\n")).is_empty(), "an old file without its nodes");
+    }
 
     #[test]
     fn a_hubs_policy_keeps_the_role_and_room_limits() {

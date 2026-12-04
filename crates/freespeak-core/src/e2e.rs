@@ -573,6 +573,11 @@ impl Keys {
         self.retry(room, who)
     }
 
+    /// Messages wait for a key or for who reads their node: [`Self::tick`] is due soon.
+    pub fn waiting(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// Ask again for missing keys, rotate as a moderator, and send what was
     /// waiting for a key or for readers.
     pub fn tick(&mut self, who: &Lookup) -> Outcome {

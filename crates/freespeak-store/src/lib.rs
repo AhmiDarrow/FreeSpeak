@@ -4,6 +4,7 @@
 
 pub mod bot_audit;
 pub mod chatstore;
+pub mod filestore;
 pub mod log;
 pub mod search;
 

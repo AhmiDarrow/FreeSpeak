@@ -61,6 +61,8 @@ fn history_is_kept_and_given_only_where_the_host_allows() {
     client::join(root.join("ben"), &invite, Some("ben".into())).unwrap();
     let (ann, _) = client::chat(root.join("ann")).unwrap();
     std::thread::sleep(Duration::from_millis(300));
+    host.apply_room_op(RoomOp::SetHistory { id: 1, on: false }).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
     // Said while history is off: never kept, so turning it on later does not show it.
     ann.send_chat_in("said before history", 1).unwrap();
     std::thread::sleep(Duration::from_millis(300));

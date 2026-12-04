@@ -40,6 +40,18 @@ impl Model {
         self.persist_host();
     }
 
+    /// Shows a text room's older messages and files to everyone who can open it (or not), in
+    /// the settings and the running host.
+    pub fn set_room_history(&mut self, id: u32, on: bool) {
+        if let Some(r) = self.host_settings.rooms.iter_mut().find(|r| r.id == id) {
+            r.history = on;
+        }
+        if let Some(h) = self.live_host() {
+            let _ = h.apply_room_op(RoomOp::SetHistory { id, on });
+        }
+        self.persist_host();
+    }
+
     /// Sets how many people a room holds (0 for no limit), in the settings and the host.
     pub fn set_room_limit(&mut self, id: u32, max_users: u32) {
         if let Some(r) = self.host_settings.rooms.iter_mut().find(|r| r.id == id) {
@@ -1321,11 +1333,23 @@ pub fn tab(ui: &Ui, fs: &Fs, keep: Keep) -> El {
                 |v| format!("{v:.0} MiB"),
             ),
         )
-        .child(s::help(ui, t("0 means no limit.")));
+        .child(s::help(ui, t("0 means no limit.")))
+        .child(host_slider(
+            ui,
+            fs,
+            t("Files kept for people who were away"),
+            (0.0, 64.0, 1.0),
+            |hs| (hs.kept_files_max_bytes / (1024 * 1024 * 1024)) as f64,
+            |hs, v| hs.kept_files_max_bytes = v.round() as u64 * 1024 * 1024 * 1024,
+            |v| format!("{v:.0} GiB"),
+        ))
+        .child(s::help(ui, t("In nodes that show older messages, the hub keeps files too, encrypted. Past this size the oldest go. 0 means no limit.")));
     let rooms = s::section(ui, t("Nodes"))
         .child(s::help(ui, t("A hub holds text nodes and voice nodes. The default General nodes cannot be deleted.")))
         .child(host_toggle(ui, fs, t("Members can create nodes"), |hs| hs.members_can_create_rooms, |hs, v| hs.members_can_create_rooms = v))
-        .child(host_toggle(ui, fs, t("Members can rename and delete nodes"), |hs| hs.members_can_edit_rooms, |hs, v| hs.members_can_edit_rooms = v));
+        .child(host_toggle(ui, fs, t("Members can rename and delete nodes"), |hs| hs.members_can_edit_rooms, |hs, v| hs.members_can_edit_rooms = v))
+        .child(s::help(ui, t("Show older messages and files to everyone who can open the node:")))
+        .child(histories(ui, fs));
     let rest = show(ui, move || adv.get() == 1, {
         let (u, f) = (ui.clone(), fs.clone());
         move || advanced_rest(&u, &f)
@@ -1338,6 +1362,26 @@ pub fn tab(ui: &Ui, fs: &Fs, keep: Keep) -> El {
     w::column(ui).fill_width().gap(unit * 6.0)
         .child(s::section(ui, t("Reaching this hub")).opened().child(reach(ui, fs)))
         .child(node).child(rooms).child(welcome_settings(ui, fs)).child(rest)
+}
+
+/// A switch for each text node: whether whoever can open it sees its past.
+fn histories(ui: &Ui, fs: &Fs) -> El {
+    let (f, rev) = (fs.clone(), fs.revs.settings);
+    let items = Signal::new(Vec::<(u32, String)>::new());
+    let _ = Effect::new(move || {
+        rev.get();
+        let now: Vec<_> = f.with(|m| m.host_settings.rooms.iter().filter(|r| r.kind == RoomKind::Text).map(|r| (r.id, r.name.clone())).collect());
+        items.set_if_changed(now);
+    });
+    let (u, f) = (ui.clone(), fs.clone());
+    let list = w::column(ui).fill_width().gap(ui.theme().spacing.unit * 2.0).semantics(
+        remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Group).label(t("Show older messages and files to everyone who can open the node:").to_owned()),
+    );
+    w::for_each(&list, items, |r| r.clone(), move |(id, name)| {
+        let id = *id;
+        let on = s::model_value(&f, move |m| m.host_settings.room(id).is_some_and(|r| r.history), move |m, on| m.set_room_history(id, on));
+        w::row(&u).fill_width().child(w::switch(&u, name.clone(), on))
+    })
 }
 
 pub fn defaults(ui: &Ui, fs: &Fs, keep: Keep) -> El {

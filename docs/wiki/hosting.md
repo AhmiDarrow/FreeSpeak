@@ -120,6 +120,7 @@ These are in Settings → Host. Switch between **Simple** and **Advanced** at th
 
 - **Host type**: what the hub is for: `chat`, `speak` (voice), `combined` (both, the default) or `game` (adds a file area for mods, maps and configs).
 - **Largest attachment**: the biggest file people may send. 100 MiB by default. 0 means no limit.
+- **Files kept for people who were away**: how much of the files in nodes that show older messages the hub keeps, encrypted. 2 GiB by default; past it the oldest go. 0 means no limit. See [Node history](rooms-and-roles.md).
 - **Members can create nodes** and **Members can rename and delete nodes**: off by default.
 - **Members can issue invites**: off by default.
 - **Max members (0 = unlimited)**.

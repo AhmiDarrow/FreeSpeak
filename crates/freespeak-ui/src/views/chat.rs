@@ -17,7 +17,7 @@ use freespeak_core::scan::{FlagAction, ScanStatus};
 use freespeak_core::transfer::{self, ControlKind, TransferId};
 use remedy_ui::a11y::{Live as A11yLive, Role, Semantics};
 use remedy_ui::core::{Insets, Vec2};
-use remedy_ui::host::FileDialog;
+use remedy_ui::host::{EnterKey, FileDialog};
 use remedy_ui::input::{Key, Modifiers};
 use remedy_ui::layout::{Align, Justify, Length};
 use remedy_ui::reactive::{Memo, Signal};
@@ -93,6 +93,8 @@ pub struct XferLine {
     pub cancelled: bool,
     pub failed: Option<String>,
     pub path: Option<PathBuf>,
+    /// What to show of one sent from here.
+    pub source: Option<PathBuf>,
     pub flags: u32,
     pub scan: Option<ScanStatus>,
     pub blocked: bool,
@@ -106,6 +108,11 @@ impl Line {
             Line::Transfer(x) => format!("x{}", hex(&x.id.0)),
             Line::System { n, .. } => format!("s{n}"),
         }
+    }
+
+    /// A file that is on this device, whole.
+    pub fn is_here(&self) -> bool {
+        matches!(self, Line::Transfer(x) if x.shown().is_some())
     }
 
     fn at(&self) -> Option<SystemTime> {
@@ -227,6 +234,7 @@ pub fn lines(m: &Model) -> Vec<Line> {
                     cancelled: tr.cancelled,
                     failed: tr.failed.clone(),
                     path: tr.path.clone(),
+                    source: tr.source.clone().filter(|_| !tr.cancelled),
                     flags: tr.flags,
                     scan: tr.scan.clone(),
                     blocked: (tr.scan.as_ref().is_some_and(ScanStatus::is_flagged) && block_flagged) || (bot && is_executable_name(&tr.filename)),
@@ -1220,6 +1228,50 @@ pub fn send_callback(m: &mut Model, cb: Callback) {
 }
 
 /// A file someone sent: its name, what the scan said, and Save unless it is blocked.
+/// A file's line as the chat draws it (name, state, Accept, Save, the picture), on a card of
+/// its own so it reads on any theme's paper. `None` for a line that is no file.
+pub fn file_card(ui: &Ui, fs: &Fs, line: &Line) -> Option<El> {
+    let body = match line {
+        Line::File(f) => file_body(ui, fs, f),
+        Line::Transfer(x) => xfer_body(ui, fs, x),
+        Line::Text(_) | Line::System { .. } => return None,
+    };
+    let unit = ui.theme().spacing.unit;
+    Some(w::card(ui).variant("file").fill_width().padding(Insets::all(unit * 2.0)).child(body))
+}
+
+/// For a theme with no room for [`file_card`]: pressing `el`, which says `label`, opens it.
+pub fn file_opens(fs: &Fs, el: El, line: &Line, label: String) -> El {
+    if !matches!(line, Line::File(_) | Line::Transfer(_)) {
+        return el;
+    }
+    let (fs, key, anchor) = (fs.clone(), line.key(), el.clone());
+    el.focusable(true)
+        .cursor(remedy_ui::input::Cursor::Pointer)
+        .semantics(Semantics::new(Role::Button).action(remedy_ui::a11y::Action::Click).label(label))
+        .on_click(move || {
+            let ui = anchor.ui();
+            let (chat, f1, k) = (fs.revs.chat, fs.clone(), key.clone());
+            // It follows the file while it is open: Accept, then how far it is, then Save.
+            let now = Memo::new(move || {
+                chat.get();
+                f1.with(lines).into_iter().find(|l| l.key() == k)
+            });
+            let held = w::column(ui).width(260.0);
+            let (u, f2, h) = (ui.clone(), fs.clone(), held.clone());
+            let held = held.bind(move || {
+                let line = now.get();
+                remedy_ui::reactive::untrack(|| {
+                    h.clear();
+                    if let Some(card) = line.and_then(|l| file_card(&u, &f2, &l)) {
+                        let _ = h.clone().child(card);
+                    }
+                });
+            });
+            let _ = w::popover(ui, &anchor, held);
+        })
+}
+
 fn file_body(ui: &Ui, fs: &Fs, f: &FileLine) -> El {
     let unit = ui.theme().spacing.unit;
     let mut row = w::wrap(ui).gap(unit * 2.0).align(Align::Center).child(w::text(ui, f.filename.clone()).variant("strong"));
@@ -1302,16 +1354,19 @@ fn xfer_body(ui: &Ui, fs: &Fs, x: &XferLine) -> El {
             .child(ctl(t("Accept"), ControlKind::Request, Some(t("Receive this file. Until you do, none of it is stored on this device."))))
             .child(ctl(t("Decline"), ControlKind::Cancel, None));
     }
+    let sent = x.outbound && x.received >= x.total && x.total > 0;
     if let Some(reason) = &x.failed {
         row = row.child(w::text(ui, reason.clone()).variant("error"));
     } else if x.cancelled {
         row = row.child(w::text(ui, t("Cancelled")).variant("muted"));
-    } else if x.path.is_some() && x.received >= x.total && x.total > 0 {
+    } else if x.path.is_some() && !x.outbound && x.received >= x.total && x.total > 0 {
         row = row.child(w::text(ui, t("Received")).variant("ok"));
         if let Some(scan) = &x.scan {
             let (label, tone) = model::scan_label(scan);
             row = row.child(w::text(ui, label.to_owned()).variant(tone));
         }
+    } else if sent {
+        row = row.child(w::text(ui, t("Sent")).variant("ok"));
     } else {
         let frac = if x.total == 0 { 0.0 } else { x.received as f32 / x.total as f32 };
         row = row.child(w::progress(ui, tf!("{}/{} chunks", x.received, x.total), Signal::new(Some(frac))).width(180.0));
@@ -1320,7 +1375,7 @@ fn xfer_body(ui: &Ui, fs: &Fs, x: &XferLine) -> El {
     if active && x.paused {
         row = row.child(ctl(t("Resume"), ControlKind::Resume, None));
     }
-    if active && !x.paused && (x.received < x.total || x.outbound) {
+    if active && !x.paused && !sent && (x.received < x.total || x.outbound) {
         row = row.child(ctl(t("Pause"), ControlKind::Pause, None));
     }
     if active {
@@ -1346,17 +1401,43 @@ fn xfer_body(ui: &Ui, fs: &Fs, x: &XferLine) -> El {
         );
     }
     let mut col = w::column(ui).fill_width().gap(unit).child(row);
-    let can_preview = x.path.is_some() && (x.flags & (transfer::FLAG_IMAGE | transfer::FLAG_GIF | transfer::FLAG_INLINE)) != 0;
-    let (inline, animate) = fs.with(|m| (m.settings.inline_images, m.settings.animate_gifs && !m.settings.reduced_motion));
-    if inline && can_preview && !x.blocked {
-        if let Some(p) = &x.path {
-            col = col.child(preview(ui, p, x.flags, animate, &x.filename));
-        }
+    if let Some(picture) = picture(ui, fs, x) {
+        let (w, h) = preview_size(x.shown().and_then(|p| freespeak_core::avatar::picture_size(p)));
+        // Never wider than its line, and then lower too.
+        // The holder has the width, so the height is that of the width it got.
+        let picture = picture.layout(move |l| {
+            l.width = Length::Percent(1.0);
+            l.height = Length::Auto;
+            l.aspect_ratio = Some(w / h);
+        });
+        col = col.child(w::column(ui).fill_width().layout(move |l| l.max_width = Length::Px(w)).child(picture));
     }
     col
 }
 
-/// A received picture or GIF, decoded off the UI thread at the size shown.
+impl XferLine {
+    /// Where its picture is on this device, whole.
+    fn shown(&self) -> Option<&PathBuf> {
+        self.path.as_ref().or(self.source.as_ref())
+    }
+}
+
+/// The picture or GIF of a transfer, when it is one, it is here and pictures are shown.
+fn picture(ui: &Ui, fs: &Fs, x: &XferLine) -> Option<El> {
+    let (inline, animate) = fs.with(|m| (m.settings.inline_images, m.settings.animate_gifs && !m.settings.reduced_motion));
+    let is_picture = (x.flags & (transfer::FLAG_IMAGE | transfer::FLAG_GIF | transfer::FLAG_INLINE)) != 0;
+    x.shown().filter(|_| inline && is_picture && !x.blocked).map(|p| preview(ui, p, x.flags, animate, &x.filename))
+}
+
+/// A file's picture no larger than `w` by `h`, for a theme that shows its line small.
+pub fn file_thumb(ui: &Ui, fs: &Fs, line: &Line, w: f32, h: f32) -> Option<El> {
+    let Line::Transfer(x) = line else { return None };
+    let (pw, ph) = x.shown().and_then(|p| freespeak_core::avatar::picture_size(p)).map_or((w, h), |(a, b)| (a.max(1) as f32, b.max(1) as f32));
+    let k = (w / pw).min(h / ph);
+    picture(ui, fs, x).map(|el| el.width(pw * k).height(ph * k))
+}
+
+/// A sent or received picture or GIF, decoded off the UI thread at the size shown.
 fn preview(ui: &Ui, path: &std::path::Path, flags: u32, animate: bool, name: &str) -> El {
     let src = remedy_ui::image::Source::File(path.to_path_buf());
     let el = if flags & transfer::FLAG_GIF != 0 && animate {
@@ -1364,9 +1445,7 @@ fn preview(ui: &Ui, path: &std::path::Path, flags: u32, animate: bool, name: &st
     } else {
         remedy_ui::image::image(ui, src, name.to_owned(), remedy_ui::image::Fit::Contain)
     };
-    // Small pictures are shown at least 220 px wide, large ones at most 360, as before.
-    let (w, h) = preview_size(freespeak_core::avatar::picture_size(path));
-    el.width(w).height(h).layout(|l| l.shrink = 0.0)
+    el.layout(|l| l.shrink = 0.0)
 }
 
 /// The size a received picture of `size` is shown at: scaled up to 220 px wide, or down to
@@ -1463,7 +1542,9 @@ pub fn composer(ui: &Ui, fs: &Fs) -> El {
     let field = w::text_area(ui, t("Message"));
     let mode_field = field.clone();
     let _ = remedy_ui::reactive::Effect::new(move || {
-        mode_field.clone().submit_on_enter(!multiline.get());
+        // A phone's keyboard shows Send where Enter sends, and a line break where it does not.
+        let lines = multiline.get();
+        mode_field.clone().submit_on_enter(!lines).enter_key(if lines { EnterKey::Enter } else { EnterKey::Send });
     });
     let field = field.placeholder(t("Message"));
     let draft = Signal::new(String::new());
@@ -1523,6 +1604,10 @@ pub fn composer(ui: &Ui, fs: &Fs) -> El {
                 if !e.repeat { send_shortcut(); }
                 true
             }
+            Key::Enter if e.modifiers == send_key => {
+                fld3.replace_range(fld3.selection(), "\n");
+                true
+            }
             Key::ArrowUp if empty && e.modifiers == Modifiers::NONE => {
                 f5.act(Model::edit_last_message);
                 true
@@ -1559,13 +1644,22 @@ pub fn composer(ui: &Ui, fs: &Fs) -> El {
     // Everything else the box can do, behind one plus.
     let gifs_open = Signal::new(false);
     let plus = ui.el("composer_more").layout(|l| l.shrink = 0.0);
-    let (f8, u8, anchor) = (fs.clone(), ui.clone(), plus.clone());
+    let (f8, u8, anchor, menu_field) = (fs.clone(), ui.clone(), plus.clone(), field.clone());
     let plus = plus.child(w::icon_button(ui, w::Icon::Plus, t("Attach"), move || {
         let f = f8.clone();
-        let _ = w::menu(&u8, &anchor, vec![
+        let mut items = vec![
             w::MenuItem::new(t("Send a file"), move || open_file(&f, t("Send a file"), Vec::new(), |f, p| f.act(move |m| m.send_path(&p)))).icon(w::Icon::Paperclip),
             w::MenuItem::new(t("GIFs"), move || gifs_open.set(true)).icon(w::Icon::Image),
-        ]);
+        ];
+        // A phone's keyboard has no Ctrl+Enter: its Enter sends, so the new line is here.
+        if cfg!(target_os = "android") && !f8.with(|m| m.settings.enter_newline) {
+            let field = menu_field.clone();
+            items.push(w::MenuItem::new(t("New line"), move || {
+                field.replace_range(field.selection(), "\n");
+                field.el().focus();
+            }));
+        }
+        let _ = w::menu(&u8, &anchor, items);
     }).variant("quiet"));
     let hint = multiline_send_hint(ui);
     let send_tip = move || if multiline.get() { hint.clone() } else { t("Send your message (Enter)").to_owned() };

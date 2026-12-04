@@ -251,12 +251,20 @@ fn notifications(app: &App, fs: &Fs, win: &Window, ui: &Ui, ptt: ForegroundPtt) 
     });
     // Chimes and notifications are for when the person is elsewhere: another window in
     // front, FreeSpeak minimized or hidden, not only another room.
-    let fs1 = fs.clone();
+    let (fs1, app1) = (fs.clone(), app.clone());
     win.on_focus(move |on| {
         if !on {
             ptt.release_if(&fs1, |_| true);
         }
         fs1.act_on(0, |m| m.focused = on);
+        // A phone without it in front shows none of it: nothing is worth animating.
+        if cfg!(target_os = "android") {
+            let mut p = fs1.with(|m| ambient_policy(&m.settings));
+            if !on {
+                p.mode = remedy_ui::view::AmbientMode::Off;
+            }
+            app1.set_ambient_policy(p);
+        }
     });
     if freespeak_core::update::ci_quiet() || fs.with(|m| m.smoke) {
         return;

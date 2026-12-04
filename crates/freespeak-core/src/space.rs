@@ -182,7 +182,8 @@ pub fn handle_app(
             index,
             ciphertext,
         } => {
-            if sender_leaf == own_leaf {
+            // Our own pieces, unless it is a file of ours we are getting back from the host.
+            if sender_leaf == own_leaf && !mgr.is_inbound(*id) {
                 return Ok(None);
             }
             mgr.on_chunk(*id, *index, ciphertext, sender_leaf)
@@ -415,10 +416,36 @@ pub struct HistoryEntry {
     pub seq: u64,
     /// When the host stored it (seconds since 1970).
     pub at: u64,
+    /// The member who sent it.
+    pub author: u32,
     /// As a chat line, for text, stickers and cards.
     pub chat: Option<crate::host::ChatMessage>,
     /// The message itself (also edits, deletes and reactions, to fold in).
     pub payload: crate::protocol::AppPayload,
+    /// A file as it stands on this device: here, on its way, or waiting to be accepted.
+    pub file: Option<TransferEvent>,
+}
+
+/// Takes up the files among a page of `room`'s history: one already on this device is shown
+/// from here, a picture (or whatever the person takes unasked) is fetched from the host, and
+/// the rest waits to be accepted. Returns the ones already here, to be scanned as new ones are.
+pub fn recall_files(mgr: &mut TransferManager, room: u32, items: &mut [HistoryEntry]) -> Vec<TransferEvent> {
+    let mut here = Vec::new();
+    for e in items {
+        let AppPayload::Manifest(man) = &e.payload else { continue };
+        // Game packs and themes have ways of their own.
+        let its = if man.room_id == 0 { crate::rooms::GENERAL_TEXT_ROOM_ID } else { man.room_id };
+        if its != room || man.flags & (crate::transfer::FLAG_GAME | crate::transfer::FLAG_THEME) != 0 {
+            continue;
+        }
+        // shortcut: one that cannot be taken up now (too many coming in) is left out until the page is asked for again.
+        let Ok(ev) = mgr.recall(man.clone(), e.author) else { continue };
+        if matches!(ev, TransferEvent::Completed { .. }) {
+            here.push(ev.clone());
+        }
+        e.file = Some(ev);
+    }
+    here
 }
 
 /// Show only room messages in a transcript. Edits and other events stay in the page

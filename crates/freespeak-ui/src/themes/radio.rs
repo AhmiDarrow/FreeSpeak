@@ -886,6 +886,9 @@ fn slip(ui: &Ui, fs: &Fs, m: &Msg) -> El {
         _ => format!("{}: {}", m.name, said),
     };
     col = col.child(w::text(ui, text.clone()).selectable(true).style(StylePatch::new().mono(true).foreground(ink)));
+    if let Some(file) = stage::file(ui, fs, &m.line) {
+        col = col.child(file);
+    }
     if let Line::Text(l) = &m.line {
         crate::views::chat::attach_local_message_actions(fs, &col, l);
         if !l.reactions.is_empty() {

@@ -223,6 +223,36 @@ pub fn theme_ask(ui: &Ui, fs: &Fs) -> El {
         )
 }
 
+/// Added to a 0..255 channel before its fraction is dropped: shades closer together than a
+/// screen can show blend across pixels instead of meeting in a line.
+pub fn grain(x: i32, y: i32) -> f32 {
+    const B: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+    (f32::from(B[((x & 3) + 4 * (y & 3)) as usize]) + 0.5) / 16.0
+}
+
+/// A button that is only a place to press on a picture: none of a button's own fill, shine,
+/// shadow or edge, which would show as a box over the art.
+pub fn bare() -> remedy_ui::style::StylePatch {
+    use remedy_ui::core::Color;
+    remedy_ui::style::StylePatch::new()
+        .background(Color::TRANSPARENT)
+        .background_layers([])
+        .shadow(remedy_ui::style::Shadow::NONE)
+        .border(Color::TRANSPARENT)
+}
+
+/// Light of color `c` fading out from its middle: level there and at its edge, with steps too
+/// small to see, so a glow shows no rings and no rim.
+pub fn falloff(c: remedy_ui::core::Color) -> Vec<remedy_ui::paint::Stop> {
+    const STEPS: u8 = 16;
+    (0..=STEPS)
+        .map(|i| {
+            let t = f32::from(i) / f32::from(STEPS);
+            remedy_ui::paint::Stop { offset: t, color: c.with_alpha(c.a * (1.0 - t * t).powi(3)) }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod art_tests {
     use super::*;

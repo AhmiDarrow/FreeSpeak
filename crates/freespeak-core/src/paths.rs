@@ -90,6 +90,10 @@ impl DataDir {
         self.root.join("home").join("home.fsh")
     }
     /// The host's per-room message store ([`crate::chatstore`]).
+    /// The sealed files of nodes with history (the host's).
+    pub fn kept_files(&self) -> PathBuf {
+        self.root.join("room-files")
+    }
     pub fn chat_store(&self) -> PathBuf {
         self.root.join("rooms")
     }

@@ -53,7 +53,7 @@ version = "1.0"
 api = 1                        # the theme API it is written for (this page is API 1)
 description = "One line people see when choosing."
 license = "CC-BY-4.0"
-accepts_skins = false          # true: takes the person's skin; false: its own skin.fskin
+accepts_skins = false          # true: takes the person's skin; false: its own skin.fskin, until the person picks colours
 screens = ["session", "narrow"]
 font = "My Font"               # reserved: fonts/ are accepted; theme-scoped fonts come with the engine
 

@@ -93,7 +93,7 @@ impl SpaceRoom {
             max_users: 0,
             builtin: true,
             private: false,
-            history: false,
+            history: true,
             slow_secs: 0,
         }
     }
@@ -373,7 +373,8 @@ pub fn apply_op_after(
                 max_users: *max_users,
                 builtin: false,
                 private: false,
-                history: false,
+                // Whoever can open a text node sees what is in it, older things too (Host settings changes it).
+                history: *kind == RoomKind::Text,
                 slow_secs: 0,
             });
             Ok(id)

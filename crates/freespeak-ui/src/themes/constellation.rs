@@ -470,7 +470,9 @@ fn chain_radii(r: Rect) -> (f32, f32) {
 /// the host's fingerprint in the strip above.
 fn sealed(ui: &Ui, fs: &Fs, show_safety: Signal<bool>) -> El {
     let number = stage::safety_short(fs);
-    let words = w::text(ui, t("sealed end to end")).nowrap().style(StylePatch::new().weight(600.0));
+    let unit = ui.theme().spacing.unit;
+    // On the sky, not on the chain that passes behind.
+    let words = w::text(ui, t("sealed end to end")).nowrap().style(StylePatch::new().weight(600.0).background(sky(&ui.theme()).deep.with_alpha(0.88)).radius(9.0).padding(Insets::symmetric(unit * 0.5, unit * 2.0)));
     let el = kit::switch(words, move || tf!("End-to-end encrypted. Safety number {}", number.clone()), move || show_safety.get(), move || show_safety.update(|o| *o = !*o));
     w::tooltip(&el, t("Press to see the full number and the host's fingerprint. Compare them with the others outside FreeSpeak."));
     el

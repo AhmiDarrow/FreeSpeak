@@ -26,7 +26,9 @@ android {
     defaultConfig {
         applicationId "app.freespeak.FreeSpeak"
         minSdk 26
-        targetSdk 35
+        // Not 35: Android 15 ends dataSync work, which keeps a hub's messages coming, after six
+        // hours a day for apps that target it.
+        targetSdk 34
         versionCode appVersionCode
         versionName appVersion
     }

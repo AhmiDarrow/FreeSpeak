@@ -95,6 +95,7 @@ pub fn erase_old_history(data_dir: &std::path::Path) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(Error::storage(format!("old history could not be erased: {e}"))),
     }
+    let _ = std::fs::remove_dir_all(dir.kept_files());
     // Bots' audit log held the text of what they sent before.
     let _ = std::fs::remove_file(dir.bot_audit());
     std::fs::create_dir_all(&dir.root)?;
@@ -1111,6 +1112,22 @@ pub const FILE_QUEUE: usize = 32;
 pub const PROFILE_QUEUE: usize = 256;
 pub const SPACE_QUEUE: usize = 4096;
 
+/// A kept file on its way to a member, or to the host's own member (no connection).
+struct Giving {
+    conn: Option<u64>,
+    member: u32,
+    plan: crate::filestore::Plan,
+    next: u32,
+}
+
+/// How fast one member is given kept files; three at once share the host's whole pace.
+const GIVE_BYTES_PER_SEC: u64 = 8 * 1024 * 1024;
+const GIVE_BURST: u64 = 4 * 1024 * 1024;
+/// Files one member is given at a time: more asked for wait until they ask again.
+const MAX_GIVING: usize = 32;
+/// A peer with this much waiting is not given more: a person's chat and voice come first.
+const GIVE_WHILE_QUEUED: usize = 2 * 1024 * 1024;
+
 /// Queue a frame for a peer. False when the peer is gone or too far behind.
 fn conn_push(c: &Conn, frame: WireFrame) -> bool {
     #[cfg(any(debug_assertions, feature = "ci-hooks"))]
@@ -1276,6 +1293,12 @@ struct HostCore {
     sent_roles: Option<crate::roles::RoleState>,
     /// What was said in each text room, for members to fetch.
     chat_store: crate::chatstore::ChatStore,
+    /// The files of rooms with history, sealed, and who is being given which.
+    files: crate::filestore::FileStore,
+    giving: std::collections::VecDeque<Giving>,
+    /// What the host gives of kept files, in all and to each member.
+    give_pace: crate::screen::ByteBudget,
+    give_paces: HashMap<u32, crate::screen::ByteBudget>,
     /// When old messages were last pruned.
     chat_pruned: Instant,
     /// History requests, per member: reading the store costs disk.
@@ -2703,6 +2726,17 @@ impl HostCore {
                 self.keyframe_asks.insert((sender, sharer), now);
             }
         }
+        if typ == Some(protocol::APP_TRANSFER_CONTROL) {
+            if let Ok(protocol::AppPayload::TransferControl(c)) = protocol::decode_app_payload(body) {
+                if c.kind == transfer::ControlKind::Request && self.give_file(sender, Some(conn_id), &c) {
+                    return Ok(());
+                }
+                // Its sender takes a file back: the host's copy goes too.
+                if c.kind == transfer::ControlKind::Cancel && self.files.author(&c.id.0) == Some(sender) {
+                    self.files.remove(&c.id.0);
+                }
+            }
+        }
         let route = self.route_of(sender, body);
         if let Route::Room(room) = route {
             if !self.slow_mode_allows(sender, room, body) {
@@ -2761,7 +2795,11 @@ impl HostCore {
     /// author's member id.
     fn relay_app(&mut self, author: u32, payload: Vec<u8>, except: Option<u64>, route: Route) -> WireFrame {
         if let Route::Room(room) = route {
-            self.store_message(room, author, &payload);
+            if payload.get(4) == Some(&protocol::APP_TRANSFER_CHUNK) {
+                self.keep_piece(author, &payload);
+            } else {
+                self.store_message(room, author, &payload);
+            }
         }
         let frame = WireFrame::new(CHANNEL_APPLICATION, author, 0, self.app_seq, payload);
         self.app_seq += 1;
@@ -2769,17 +2807,89 @@ impl HostCore {
         frame
     }
 
-    /// Keep a text room's messages (posts, edits, deletes, reactions), as
+    /// A piece of a file whose message was kept is kept too, as it was sent.
+    fn keep_piece(&mut self, author: u32, payload: &[u8]) {
+        let Ok(protocol::AppPayload::Chunk { id, index, ciphertext }) = protocol::decode_app_payload(payload) else { return };
+        if let Err(e) = self.files.put(&id.0, author, index, &ciphertext) {
+            self.note_problem(&e.to_string());
+        }
+    }
+
+    /// Whether `member` may read room `id` back.
+    fn reads_back(&self, member: u32, id: u32) -> bool {
+        self.host_settings.room(id).is_some_and(|r| r.history && r.kind == RoomKind::Text)
+            && (member == self.self_id || self.host_settings.roles.has(&self.fingerprint_of(member), Some(id), PERM_VIEW))
+    }
+
+    /// A device asks for a file from piece `c.index` on. One the host has whole, of a room the
+    /// member may read back, it gives itself, to that member alone, so it does not matter that
+    /// the sender left. False: not one of those, so the sender is asked.
+    fn give_file(&mut self, member: u32, conn: Option<u64>, c: &transfer::TransferControl) -> bool {
+        let Some(plan) = self.files.whole(&c.id.0).filter(|p| self.reads_back(member, p.room)) else { return false };
+        let mine = |g: &&Giving| g.member == member;
+        let on_its_way = self.giving.iter().filter(mine).any(|g| g.plan.id == plan.id && g.conn == conn);
+        if !on_its_way && self.giving.iter().filter(mine).count() < MAX_GIVING {
+            self.giving.push_back(Giving { conn, member, plan, next: c.index });
+        }
+        true
+    }
+
+    /// Sends the next pieces of the files being given, a piece to each in turn.
+    fn pump_files(&mut self) {
+        let mut waited = 0;
+        // A few at a time: this runs beside voice, and those passed over are first next time.
+        while waited < self.giving.len().min(MAX_GIVING) {
+            let Some(mut g) = self.giving.pop_front() else { return };
+            // Left, or may not read there any more.
+            if g.conn.is_some_and(|c| !self.conns.contains_key(&c)) || !self.reads_back(g.member, g.plan.room) {
+                continue;
+            }
+            let len = g.plan.piece_size as usize;
+            let busy = g.conn.and_then(|c| self.conns.get(&c)).is_some_and(|c| c.queued.load(Ordering::SeqCst) > GIVE_WHILE_QUEUED);
+            let theirs = self.give_paces.entry(g.member).or_insert_with(|| crate::screen::ByteBudget::new(GIVE_BYTES_PER_SEC, GIVE_BURST));
+            if busy || !theirs.allow(len) || !self.give_pace.allow(len) {
+                self.giving.push_back(g);
+                waited += 1;
+                continue;
+            }
+            waited = 0;
+            // Gone meanwhile (the limit, its sender): the device asks again, and then no longer.
+            let Some(sealed) = self.files.piece(&g.plan.id, g.next) else { continue };
+            let Ok(payload) = protocol::encode_app_chunk(TransferId(g.plan.id), g.next, &sealed) else { continue };
+            match g.conn.and_then(|c| self.conns.get(&c)) {
+                Some(c) => {
+                    let frame = WireFrame::new(CHANNEL_APPLICATION, g.plan.author, 0, self.app_seq, payload);
+                    self.app_seq += 1;
+                    let _ = conn_push(c, frame);
+                }
+                None => self.dispatch_app(g.plan.author, &payload),
+            }
+            g.next += 1;
+            if g.next < g.plan.pieces {
+                self.giving.push_back(g);
+            }
+        }
+        if self.giving.is_empty() {
+            self.give_paces.clear();
+        }
+    }
+
+    /// Keep a text room's messages (posts, files' messages, edits, deletes, reactions), as
     /// they were sent (sealed, or a bot's signed plaintext), in the store.
     /// What else passes through is not kept.
     fn store_message(&mut self, room: u32, author: u32, payload: &[u8]) {
-        use crate::sealed::{KIND_DELETE, KIND_EDIT, KIND_POST, KIND_REACTION};
+        use crate::sealed::{KIND_DELETE, KIND_EDIT, KIND_FILE, KIND_POST, KIND_REACTION};
         // A room without history keeps nothing: turning it on later must not show what was said before.
         if self.host_settings.room(room).is_none_or(|r| r.kind != RoomKind::Text || !r.history) {
             return;
         }
-        if !matches!(stored_kind(author, payload), Some((KIND_POST | KIND_EDIT | KIND_DELETE | KIND_REACTION, _, _, _))) {
-            return;
+        match stored_kind(author, payload) {
+            Some((KIND_POST | KIND_EDIT | KIND_DELETE | KIND_REACTION, _, _, _)) => {}
+            Some((KIND_FILE, _, _, _)) => {
+                let Some(h) = crate::sealed::Envelope::decode(payload).ok().and_then(|e| e.file_hint) else { return };
+                self.files.begin(crate::filestore::Plan { id: h.transfer_id, room, author, total_len: h.total_len, piece_size: h.chunk_size, pieces: h.chunk_count });
+            }
+            _ => return,
         }
         match self.chat_store.append(room.into(), author, payload) {
             Ok(seq) => {
@@ -2992,7 +3102,7 @@ impl HostCore {
     /// host cannot read an edit to merge it: the device merges it, after
     /// checking its author signed it.
     fn as_now(&mut self, room: u32, msgs: Vec<crate::chatstore::Stored>) -> Vec<crate::chatstore::Stored> {
-        use crate::sealed::{KIND_DELETE, KIND_EDIT, KIND_POST, KIND_REACTION};
+        use crate::sealed::{KIND_DELETE, KIND_EDIT, KIND_FILE, KIND_POST, KIND_REACTION};
         if !self.room_changes.contains_key(&room) {
             // shortcut: only deletes and edits within the newest BUILD_BYTES are seen at first; enough unless a room's history is huge.
             let mut c = RoomChanges::default();
@@ -3030,6 +3140,13 @@ impl HostCore {
                         wanted.push((out.len(), s));
                     }
                 }
+                // Shown only with the file itself: one not kept (too large, or pushed out) has nothing to open.
+                Some((KIND_FILE, id, _, _)) => {
+                    let here = crate::sealed::Envelope::decode(&m.payload).ok().and_then(|e| e.file_hint).is_some_and(|h| self.files.whole(&h.transfer_id).is_some());
+                    if !here || changes.deleted.contains(&(m.author, id)) {
+                        continue;
+                    }
+                }
                 Some((KIND_EDIT, _, target, whose)) => {
                     let key = (whose.unwrap_or(m.author), target);
                     if changes.deleted.contains(&key) || changes.edits.get(&key) != Some(&m.seq) {
@@ -3058,9 +3175,7 @@ impl HostCore {
     /// A member asked for a room's earlier messages: only for a room whose
     /// history the host turned on, and that the member may view.
     fn answer_history(&mut self, member: u32, room: u32, before: u64, limit: u16) {
-        let fp = self.fingerprint_of(member);
-        let allowed = self.host_settings.room(room).is_some_and(|r| r.history && r.kind == RoomKind::Text)
-            && (member == self.self_id || self.host_settings.roles.has(&fp, Some(room), PERM_VIEW));
+        let allowed = self.reads_back(member, room);
         let Some(&conn) = self.leaf_to_conn.get(&member) else { return };
         let (page, more) = if allowed { self.kept_history(room, before, limit) } else { (Vec::new(), false) };
         let items: Vec<_> = page.into_iter()
@@ -3085,7 +3200,11 @@ impl HostCore {
         let (page, more) = if allowed { self.kept_history(room, before, limit) } else { (Vec::new(), false) };
         let mut items: Vec<_> = page.into_iter().filter_map(|m| self.local_history_entry(room, m)).collect();
         space::merge_edits(&mut items);
+        let found = space::recall_files(&mut self.xfer, room, &mut items);
         let _ = self.space_tx.try_send(SpaceEvent::History { room, items, more });
+        for ev in found {
+            space::scan_completed(&ev, self.scan_enabled, self.scan_bin.as_deref(), &self.space_tx);
+        }
     }
 
     fn local_history_entry(&mut self, room: u32, stored: crate::chatstore::Stored) -> Option<space::HistoryEntry> {
@@ -3108,7 +3227,7 @@ impl HostCore {
                 Ok(None) if kind == crate::sealed::KIND_POST => {
                     let chat = ChatMessage { room_id: room, ts, msg_id: id, locked: true, ..base };
                     let payload = protocol::AppPayload::Unknown { typ: protocol::APP_SEALED, ts };
-                    return Some(space::HistoryEntry { seq, at, chat: Some(chat), payload });
+                    return Some(space::HistoryEntry { seq, at, author, chat: Some(chat), payload, file: None });
                 }
                 _ => return None,
             }
@@ -3117,7 +3236,7 @@ impl HostCore {
         };
         let chat = space::history_chat(base, &payload, id)
             .filter(|c| c.room_id == room || (c.room_id == 0 && room == GENERAL_TEXT_ROOM_ID));
-        Some(space::HistoryEntry { seq, at, chat, payload })
+        Some(space::HistoryEntry { seq, at, author, chat, payload, file: None })
     }
 
     fn send_chat(&mut self, text: String, room_id: u32) -> Result<WireFrame> {
@@ -3139,6 +3258,14 @@ impl HostCore {
         };
         if crate::e2e::sealable(&payload) {
             return self.send_sealed(payload);
+        }
+        if let Ok(protocol::AppPayload::TransferControl(c)) = protocol::decode_app_payload(&payload) {
+            if c.kind == transfer::ControlKind::Request && self.give_file(own, None, &c) {
+                return Ok(WireFrame::new(CHANNEL_APPLICATION, own, 0, 0, payload));
+            }
+            if c.kind == transfer::ControlKind::Cancel && self.files.author(&c.id.0) == Some(own) {
+                self.files.remove(&c.id.0);
+            }
         }
         let route = self.route_of(own, &payload);
         self.dispatch_app(own, &payload);
@@ -4217,6 +4344,7 @@ impl HostCore {
         if self.chat_pruned.elapsed() >= Duration::from_secs(3600) {
             self.chat_pruned = Instant::now();
             self.chat_store.prune(self.host_settings.retention_days);
+            self.files.prune(self.host_settings.retention_days, std::time::SystemTime::now());
             self.chat_store.close_writers();
         }
     }
@@ -4984,6 +5112,7 @@ impl HostCore {
                 let _ = self.publish_roles();
             }
             self.chat_store.drop_room(id.into());
+            self.files.drop_room(id);
             self.room_changes.remove(&id);
             self.leaf_room.retain(|_, r| *r != id);
             self.leaf_text.retain(|_, r| *r != id);
@@ -5687,6 +5816,7 @@ impl HostCore {
     }
 
     fn pump_transfers(&mut self) {
+        self.pump_files();
         for ask in space::stalled_requests(&mut self.xfer, &self.space_tx) {
             let _ = self.send_payload(ask);
         }
@@ -5807,6 +5937,7 @@ impl HostCore {
         self.node = settings.node;
         self.xfer.max_bytes = settings.max_attachment_bytes;
         (self.xfer.keep_bytes, self.xfer.keep_days) = (settings.received_files_max_bytes, settings.received_files_days);
+        self.files.max_bytes = settings.kept_files_max_bytes;
         self.leaf_room.retain(|_, id| settings.room(*id).is_some_and(|room| room.kind == RoomKind::Voice));
         self.leaf_text.retain(|_, id| settings.room(*id).is_some_and(|room| room.kind == RoomKind::Text));
         settings.save(&self.dir.host_settings())?;
@@ -6302,7 +6433,7 @@ impl HostCore {
                 d
             });
         }
-        if !self.xfer.pending_out_ids().is_empty() {
+        if !self.xfer.pending_out_ids().is_empty() || !self.giving.is_empty() {
             wait = wait.min(XFER);
         }
         // A live call still needs 20 ms flush/playout discipline even if
@@ -7112,6 +7243,8 @@ pub fn start(config: HostConfig) -> Result<HostHandle> {
     let home_version_at_start = home.version;
     let mut chat_store = crate::chatstore::ChatStore::open(dir.chat_store());
     chat_store.prune(host_settings.retention_days);
+    let mut files = crate::filestore::FileStore::open(dir.kept_files(), host_settings.kept_files_max_bytes);
+    files.prune(host_settings.retention_days, std::time::SystemTime::now());
     let profile_clock = crate::e2e::ProfileClock::load(dir.root.join("profile-times.txt"));
     let mut core = HostCore {
         dir,
@@ -7186,6 +7319,10 @@ pub fn start(config: HostConfig) -> Result<HostHandle> {
         sent_rooms: None,
         sent_roles: None,
         chat_store,
+        files,
+        giving: Default::default(),
+        give_pace: crate::screen::ByteBudget::new(3 * GIVE_BYTES_PER_SEC, GIVE_BURST),
+        give_paces: HashMap::new(),
         chat_pruned: Instant::now(),
         history_rate: crate::bots::SlotLimiter::new(10.0, 2.0),
         roster_rate: crate::bots::SlotLimiter::new(20.0, 10.0),

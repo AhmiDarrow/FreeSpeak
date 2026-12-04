@@ -386,7 +386,7 @@ pub fn msgs(lines: &[Line]) -> Vec<Msg> {
         let (at, name, fp, key) = match l {
             Line::Text(x) => (x.head.at, x.head.name.clone(), x.head.fp.clone(), hash(&format!("t{:?}", x.id))),
             Line::File(x) => (x.head.at, x.head.name.clone(), x.head.fp.clone(), hash(&format!("f{}", x.idx))),
-            Line::Transfer(x) => (x.head.at, x.head.name.clone(), x.head.fp.clone(), hash(&format!("x{:?}", x.id.0))),
+            Line::Transfer(x) => (x.head.at, x.head.name.clone(), x.head.fp.clone(), hash(&format!("x{:?}{}", x.id.0, x.path.is_some()))),
             Line::System { n, at, .. } => (*at, String::new(), String::new(), hash(&format!("s{n}-{i}"))),
         };
         // Time only moves forward on a track.

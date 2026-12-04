@@ -37,6 +37,7 @@ use crate::fs::Fs;
 use crate::lang::t;
 use crate::stage::{self, Now, Person, Room};
 use crate::tf;
+use crate::themes::palette::tint;
 use crate::themes::studio::kit;
 use crate::themes::ThemeInfo;
 use crate::views::chat::Line;
@@ -77,20 +78,20 @@ pub mod palette {
 fn tune(t: &mut Theme) {
     use palette::*;
     let c = &mut t.colors;
-    c.bg = BG;
-    c.panel = PANEL;
-    c.card = CARD;
-    c.text = TEXT;
-    c.muted = MUTED;
-    c.accent = VIOLET;
-    c.on_accent = BG;
-    c.danger = RED;
-    c.warn = YELLOW;
-    c.ok = GREEN;
-    c.line = Some(LINE);
-    c.custom.insert("speaking".into(), GREEN);
-    c.custom.insert("rail".into(), BG);
-    c.custom.insert("raised".into(), CARD);
+    c.bg = tint(BG);
+    c.panel = tint(PANEL);
+    c.card = tint(CARD);
+    c.text = tint(TEXT);
+    c.muted = tint(MUTED);
+    c.accent = tint(VIOLET);
+    c.on_accent = tint(BG);
+    c.danger = tint(RED);
+    c.warn = tint(YELLOW);
+    c.ok = tint(GREEN);
+    c.line = Some(tint(LINE));
+    c.custom.insert("speaking".into(), tint(GREEN));
+    c.custom.insert("rail".into(), tint(BG));
+    c.custom.insert("raised".into(), tint(CARD));
     t.radii.small = 2.0;
     t.radii.medium = 4.0;
     t.radii.large = 8.0;
@@ -176,12 +177,12 @@ fn cabinet(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
 /// The cabinet's sides and frame: deep purple with neon edges and bolts.
 fn cabinet_art(cx: &mut PaintCx<'_>, r: Rect) {
     use palette::*;
-    cx.list.fill_rect(r, kit::vgrad(r, BG.mix_oklab(NEON, 0.06), BG));
+    cx.list.fill_rect(r, kit::vgrad(r, tint(BG).mix_oklab(tint(NEON), 0.06), tint(BG)));
     // A neon trim just inside the edge, glowing.
     let trim = r.deflate(Insets::all(5.0));
-    kit::glow(cx, trim, 10.0, NEON.with_alpha(0.25), 14.0);
-    cx.list.fill_rect(r.deflate(Insets::all(7.0)), Brush::Solid(BG));
-    cx.list.border(trim, CornerRadii::all(10.0), 2.0, NEON.with_alpha(0.75));
+    kit::glow(cx, trim, 10.0, tint(NEON).with_alpha(0.25), 14.0);
+    cx.list.fill_rect(r.deflate(Insets::all(7.0)), Brush::Solid(tint(BG)));
+    cx.list.border(trim, CornerRadii::all(10.0), 2.0, tint(NEON).with_alpha(0.75));
     // Diagonal side art: faint stripes.
     let mut x = -r.height();
     let mut i = 0;
@@ -190,7 +191,7 @@ fn cabinet_art(cx: &mut PaintCx<'_>, r: Rect) {
         p.move_to(Point::new(x, r.max.y));
         p.line_to(Point::new(x + r.height(), r.min.y));
         let a = if i % 3 == 0 { 0.05 } else { 0.02 };
-        cx.list.push(Item::StrokePath { path: p, stroke: Stroke::new(14.0), brush: Brush::Solid(NEON.with_alpha(a)) });
+        cx.list.push(Item::StrokePath { path: p, stroke: Stroke::new(14.0), brush: Brush::Solid(tint(NEON).with_alpha(a)) });
         x += 46.0;
         i += 1;
     }
@@ -201,11 +202,11 @@ fn bezel(cx: &mut PaintCx<'_>, r: Rect, edge: Color, seed: u64) {
     use palette::*;
     kit::once(cx, "arcade-bezel", seed, |cx| {
         let rad = CornerRadii::all(8.0);
-        cx.list.fill_rounded(r, rad, kit::vgrad(r, PANEL.mix_oklab(Color::WHITE, 0.04), PANEL));
+        cx.list.fill_rounded(r, rad, kit::vgrad(r, tint(PANEL).mix_oklab(Color::WHITE, 0.04), tint(PANEL)));
         cx.list.border(r, rad, 2.0, edge.with_alpha(0.85));
         cx.list.border(r.deflate(Insets::all(4.0)), CornerRadii::all(6.0), 1.0, Color::BLACK.with_alpha(0.6));
         for (x, y) in [(r.min.x + 9.0, r.min.y + 9.0), (r.max.x - 9.0, r.min.y + 9.0), (r.min.x + 9.0, r.max.y - 9.0), (r.max.x - 9.0, r.max.y - 9.0)] {
-            kit::screw(cx, Point::new(x, y), 3.0, LINE.mix_oklab(Color::WHITE, 0.2));
+            kit::screw(cx, Point::new(x, y), 3.0, tint(LINE).mix_oklab(Color::WHITE, 0.2));
         }
     });
 }
@@ -221,31 +222,34 @@ fn marquee(ui: &Ui, fs: &Fs, now: Memo<Option<Now>>, wide: bool) -> El {
     };
     let title = display_text(ui, move || now.with(|n| n.as_ref().map(|n| n.title.clone()).unwrap_or_default()), DisplayOptions::default().marquee(Marquee::Overflow))
         .grow(1.0)
-        .style(StylePatch::new().background(Color::TRANSPARENT).foreground(RED).text_size(if wide { 44.0 } else { 30.0 }).weight(800.0).mono(true))
-        .paint(|cx| {
-            // The lit letters' halo behind the board.
-            let r = Rect::new(cx.size.width * 0.05, cx.size.height * 0.25, cx.size.width * 0.9, cx.size.height * 0.75);
-            kit::glow(cx, r, 20.0, RED.with_alpha(0.22), 28.0);
+        .style(StylePatch::new().background(Color::TRANSPARENT).foreground(tint(RED)).text_size(if wide { 44.0 } else { 30.0 }).weight(800.0).mono(true))
+        .paint(move |cx| {
+            // The lit letters' halo, as long as the words are (about half an em a letter).
+            let letters = now.with(|n| n.as_ref().map_or(0, |n| n.title.chars().count())) as f32;
+            let (w, h) = (cx.size.width, cx.size.height);
+            let long = (letters * if wide { 25.0 } else { 17.0 }).min(w * 0.94);
+            let x = if cx.rtl { w - long } else { 0.0 };
+            kit::glow(cx, Rect::new(x + h * 0.2, h * 0.4, x + long.max(h * 0.4), h * 0.6), h * 0.1, tint(RED).with_alpha(0.26), h * 0.8);
         });
     let strip = ui
         .el("arcade_trust_bezel")
         .row()
         .padding(Insets::symmetric(unit * 2.0, unit * 3.0))
         .align(Align::Center)
-        .style(StylePatch::new().background(BG).radius(8.0))
+        .style(StylePatch::new().background(tint(BG)).radius(8.0))
         .paint(|cx| {
             let r = Rect::new(0.0, 0.0, cx.size.width, cx.size.height);
-            kit::glow(cx, r, 8.0, GREEN.with_alpha(0.15), 12.0);
-            cx.list.border(r, CornerRadii::all(8.0), 1.5, GREEN.with_alpha(0.7));
+            kit::glow(cx, r, 8.0, tint(GREEN).with_alpha(0.15), 12.0);
+            cx.list.border(r, CornerRadii::all(8.0), 1.5, tint(GREEN).with_alpha(0.7));
         })
         .child(stage::trust_strip(ui, fs));
     let head = w::row(ui).fill_width().gap(unit * 3.0).align(Align::Center).child(logo).child(title);
     let body = if wide {
         head.child(strip.layout(|l| l.max_width = Length::Percent(0.5)))
     } else {
-        return panel_box(ui, "arcade-marquee", NEON).column().gap(unit * 2.0).child(head).child(strip.fill_width());
+        return panel_box(ui, "arcade-marquee", tint(NEON)).column().gap(unit * 2.0).child(head).child(strip.fill_width());
     };
-    panel_box(ui, "arcade-marquee", NEON).child(body)
+    panel_box(ui, "arcade-marquee", tint(NEON)).child(body)
 }
 
 /// A framed panel of the cabinet, holding its content.
@@ -257,7 +261,7 @@ fn panel_box(ui: &Ui, seed: &'static str, edge: Color) -> El {
         .fill_width()
         .padding(Insets::symmetric(unit * 3.0, unit * 4.0))
         .layout(|l| l.shrink = 0.0)
-        .style(StylePatch::new().background(palette::PANEL).radius(8.0))
+        .style(StylePatch::new().background(tint(palette::PANEL)).radius(8.0))
         .paint(move |cx| {
             let r = Rect::new(0.0, 0.0, cx.size.width, cx.size.height);
             if !kit::nine(cx, ID, "panel_frame", 16, 14.0, r) {
@@ -280,22 +284,22 @@ fn menu(ui: &Ui, fs: &Fs, rooms: Memo<Vec<Room>>) -> El {
         }
     });
     let list = stage::node_list_keys(list);
-    let heading = w::text(ui, t("NODES")).style(StylePatch::new().foreground(YELLOW).text_size(28.0).weight(800.0).mono(true));
+    let heading = w::text(ui, t("NODES")).style(StylePatch::new().foreground(tint(YELLOW)).text_size(28.0).weight(800.0).mono(true));
     ui.el("arcade_menu")
         .column()
         .gap(unit * 2.0)
         .padding(Insets::all(unit * 4.0))
         .layout(|l| l.min_height = Length::Px(0.0))
-        .style(StylePatch::new().background(PANEL).radius(8.0))
+        .style(StylePatch::new().background(tint(PANEL)).radius(8.0))
         .paint(|cx| {
             let r = Rect::new(0.0, 0.0, cx.size.width, cx.size.height);
             if !kit::nine(cx, ID, "menu_frame", 16, 14.0, r) {
-                bezel(cx, r, NEON, 11);
+                bezel(cx, r, tint(NEON), 11);
             }
         })
         .semantics(Semantics::new(Role::Group).label(t("Nodes").to_owned()))
         .child(heading)
-        .child(ui.el("arcade_rule").fill_width().height(2.0).style(StylePatch::new().background(LINE)))
+        .child(ui.el("arcade_rule").fill_width().height(2.0).style(StylePatch::new().background(tint(LINE))))
         .child(w::scroll(ui).fill_width().child(list))
 }
 
@@ -327,13 +331,13 @@ fn menu_item(ui: &Ui, fs: &Fs, rooms: Memo<Vec<Room>>, id: u32) -> El {
             let focus = cx.states.contains(remedy_ui::style::States::FOCUS) || cx.states.contains(remedy_ui::style::States::HOVER);
             let rect = Rect::new(0.0, 0.0, cx.size.width, cx.size.height);
             if r.here {
-                cx.list.fill_rounded(rect, CornerRadii::all(3.0), Brush::Solid(CARD));
-                cx.list.border(rect, CornerRadii::all(3.0), 1.0, NEON.with_alpha(0.7));
+                cx.list.fill_rounded(rect, CornerRadii::all(3.0), Brush::Solid(tint(CARD)));
+                cx.list.border(rect, CornerRadii::all(3.0), 1.0, tint(NEON).with_alpha(0.7));
             }
             // The cursor: a pixel arrow, on the item the keyboard or pointer is on, and on
             // the room you are in.
             if focus || r.here {
-                let c = if focus { YELLOW } else { NEON };
+                let c = if focus { tint(YELLOW) } else { tint(NEON) };
                 let y = cx.size.height / 2.0;
                 for (i, wdt) in [(0, 2.0), (1, 4.0), (2, 6.0), (3, 4.0), (4, 2.0)] {
                     let yy = y - 5.0 + i as f32 * 2.0;
@@ -343,7 +347,7 @@ fn menu_item(ui: &Ui, fs: &Fs, rooms: Memo<Vec<Room>>, id: u32) -> El {
             // The kind: a little speaker for voice, a speech balloon for text, after the count.
             let x = cx.size.width - 16.0;
             let y = cx.size.height / 2.0 - 4.0;
-            let ic = if r.voice { GREEN } else { MUTED };
+            let ic = if r.voice { tint(GREEN) } else { tint(MUTED) };
             if r.voice {
                 cx.list.fill_rect(Rect::new(x, y + 2.0, x + 3.0, y + 6.0), Brush::Solid(ic.with_alpha(0.7)));
                 let mut p = Path::new();
@@ -406,8 +410,8 @@ fn players(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, leaves: Memo<Vec<u32>>, 
                     .gap(unit * 2.0)
                     .align(Align::Center)
                     .padding(Insets::all(unit * 6.0))
-                    .child(w::text(&u, t("INSERT COIN")).style(StylePatch::new().foreground(YELLOW).text_size(28.0).weight(800.0).mono(true)))
-                    .child(w::text(&u, t("Pick a voice node from the NODES menu to join the game.")).style(StylePatch::new().foreground(TEXT))),
+                    .child(w::text(&u, t("INSERT COIN")).style(StylePatch::new().foreground(tint(YELLOW)).text_size(28.0).weight(800.0).mono(true)))
+                    .child(w::text(&u, t("Pick a voice node from the NODES menu to join the game.")).style(StylePatch::new().foreground(tint(TEXT)))),
             );
             return;
         }
@@ -420,7 +424,7 @@ fn players(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, leaves: Memo<Vec<u32>>, 
         .column()
         .fill_width()
         .layout(|l| l.min_height = Length::Px(200.0))
-        .style(StylePatch::new().background(BG).radius(8.0))
+        .style(StylePatch::new().background(tint(BG)).radius(8.0))
         .paint(|cx| {
             let r = Rect::new(0.0, 0.0, cx.size.width, cx.size.height);
             if !kit::slot(cx, ID, "stage", r) {
@@ -466,7 +470,7 @@ fn stage_art(cx: &mut PaintCx<'_>, r: Rect) {
     cx.list.push_clip(r, rad);
     let horizon = r.height() * 0.58;
     let sky = Rect::new(0.0, 0.0, r.width(), horizon);
-    cx.list.fill_rect(sky, kit::vgrad(sky, Color::rgb8(8, 6, 26), Color::rgb8(38, 22, 82)));
+    cx.list.fill_rect(sky, kit::vgrad(sky, tint(Color::rgb8(8, 6, 26)), tint(Color::rgb8(38, 22, 82))));
     // Stars: seeded, a few large with a cross glint.
     for i in 0..((r.width() * horizon / 900.0) as u32).min(900) {
         let x = kit::noise(i * 7 + 1) * r.width();
@@ -486,13 +490,13 @@ fn stage_art(cx: &mut PaintCx<'_>, r: Rect) {
         let wdt = 24.0 + kit::noise(i * 13 + 5) * 46.0;
         let h = 18.0 + kit::noise(i * 13 + 6) * horizon * 0.35;
         let b = Rect::new(x, horizon - h, x + wdt, horizon);
-        cx.list.fill_rect(b, Brush::Solid(Color::rgb8(24, 14, 58)));
+        cx.list.fill_rect(b, Brush::Solid(tint(Color::rgb8(24, 14, 58))));
         let mut wy = b.min.y + 6.0;
         while wy < horizon - 6.0 {
             let mut wx = b.min.x + 5.0;
             while wx < b.max.x - 5.0 {
                 if kit::noise((wx as u32) * 31 + (wy as u32) * 17 + i) > 0.86 {
-                    cx.list.fill_rect(Rect::new(wx, wy, wx + 3.0, wy + 3.0), Brush::Solid(YELLOW.with_alpha(0.45)));
+                    cx.list.fill_rect(Rect::new(wx, wy, wx + 3.0, wy + 3.0), Brush::Solid(tint(YELLOW).with_alpha(0.45)));
                 }
                 wx += 7.0;
             }
@@ -503,10 +507,10 @@ fn stage_art(cx: &mut PaintCx<'_>, r: Rect) {
     }
     // The horizon's glow.
     let band = Rect::new(0.0, horizon - 24.0, r.width(), horizon + 6.0);
-    cx.list.fill_rect(band, kit::vgrad(band, NEON.with_alpha(0.0), NEON.with_alpha(0.35)));
+    cx.list.fill_rect(band, kit::vgrad(band, tint(NEON).with_alpha(0.0), tint(NEON).with_alpha(0.35)));
     // The floor: checkers in perspective toward a vanishing point above the stage.
     let floor = Rect::new(0.0, horizon, r.width(), r.height());
-    cx.list.fill_rect(floor, kit::vgrad(floor, Color::rgb8(44, 26, 96), Color::rgb8(70, 40, 140)));
+    cx.list.fill_rect(floor, kit::vgrad(floor, tint(Color::rgb8(44, 26, 96)), tint(Color::rgb8(70, 40, 140))));
     let vp = Point::new(r.width() / 2.0, horizon - r.height() * 0.6);
     let rows: i32 = 9;
     let cols: i32 = 16;
@@ -529,11 +533,11 @@ fn stage_art(cx: &mut PaintCx<'_>, r: Rect) {
             p.line_to(Point::new(at(y1, col as f32 + 1.0), y1));
             p.line_to(Point::new(at(y1, col as f32), y1));
             p.close();
-            cx.list.push(Item::FillPath { path: p, brush: Brush::Solid(Color::rgb8(98, 62, 186).with_alpha(0.55)), even_odd: false });
+            cx.list.push(Item::FillPath { path: p, brush: Brush::Solid(tint(Color::rgb8(98, 62, 186)).with_alpha(0.55)), even_odd: false });
         }
     }
     cx.list.pop_clip();
-    cx.list.border(r, rad, 2.0, NEON.with_alpha(0.8));
+    cx.list.border(r, rad, 2.0, tint(NEON).with_alpha(0.8));
 }
 
 fn player(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, leaf: u32, selected: Signal<Option<u32>>, k: f32) -> El {
@@ -554,9 +558,9 @@ fn player(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, leaf: u32, selected: Sign
             let r = Rect::new(0.0, 0.0, cx.size.width, cx.size.height);
             cx.list.fill_rect(r, Brush::Solid(Color::WHITE.with_alpha(0.9)));
             let inner = r.deflate(Insets::all(2.0));
-            cx.list.fill_rect(inner, Brush::Solid(BG));
+            cx.list.fill_rect(inner, Brush::Solid(tint(BG)));
             let inner = inner.deflate(Insets::all(1.0));
-            let lit = if p.muted_for_me || p.muted { [LINE, LINE, LINE] } else { [RED, YELLOW, GREEN] };
+            let lit = if p.muted_for_me || p.muted { [tint(LINE), tint(LINE), tint(LINE)] } else { [tint(RED), tint(YELLOW), tint(GREEN)] };
             // Pixel segments filling from the left: red, then yellow, then green.
             let n = 12;
             let seg = inner.width() / n as f32;
@@ -587,15 +591,15 @@ fn player(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, leaf: u32, selected: Sign
             // Shadow on the floor.
             cx.list.push(Item::FillPath { path: ellipse(Point::new(w / 2.0, h - 4.0), w * 0.36, 6.0), brush: Brush::Solid(Color::BLACK.with_alpha(0.45)), even_odd: false });
             if p.speaking {
-                kit::glow(cx, Rect::new(12.0, 12.0, w - 12.0, h - 12.0), 6.0, GREEN.with_alpha(0.55), 18.0);
+                kit::glow(cx, Rect::new(12.0, 12.0, w - 12.0, h - 12.0), 6.0, tint(GREEN).with_alpha(0.55), 18.0);
             }
             // A pixel frame round the portrait.
             let f = Rect::new(10.0, 10.0, w - 10.0, h - 10.0);
-            cx.list.fill_rect(f, Brush::Solid(if p.speaking { GREEN } else { LINE }));
-            cx.list.fill_rect(f.deflate(Insets::all(3.0)), Brush::Solid(BG));
+            cx.list.fill_rect(f, Brush::Solid(if p.speaking { tint(GREEN) } else { tint(LINE) }));
+            cx.list.fill_rect(f.deflate(Insets::all(3.0)), Brush::Solid(tint(BG)));
             // The cursor: corner brackets round the selected player.
             if sel {
-                let c = YELLOW;
+                let c = tint(YELLOW);
                 let l = 14.0;
                 let t = 3.0;
                 for (x, y, dx, dy) in [(0.0, 0.0, 1.0, 1.0), (w, 0.0, -1.0, 1.0), (0.0, h, 1.0, -1.0), (w, h, -1.0, -1.0)] {
@@ -610,7 +614,7 @@ fn player(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, leaf: u32, selected: Sign
             if p.muted_for_me || p.muted {
                 // A crossed-out speaker badge: silenced.
                 let b = Rect::new(w - 26.0, 4.0, w - 4.0, 26.0);
-                cx.list.fill_rect(b, Brush::Solid(RED));
+                cx.list.fill_rect(b, Brush::Solid(tint(RED)));
                 let mut x = Path::new();
                 x.move_to(Point::new(b.min.x + 6.0, b.min.y + 6.0));
                 x.line_to(Point::new(b.max.x - 6.0, b.max.y - 6.0));
@@ -618,13 +622,13 @@ fn player(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, leaf: u32, selected: Sign
                 x.line_to(Point::new(b.min.x + 6.0, b.max.y - 6.0));
                 let mut s = Stroke::new(2.5);
                 s.cap = StrokeCap::Square;
-                cx.list.push(Item::StrokePath { path: x, stroke: s, brush: Brush::Solid(TEXT) });
+                cx.list.push(Item::StrokePath { path: x, stroke: s, brush: Brush::Solid(tint(TEXT)) });
             }
         })
         .child(pic);
     let label = w::text(ui, name.clone())
         .width(120.0 * k.min(1.2))
-        .style(StylePatch::new().foreground(TEXT).weight(700.0).text_size(ui.theme().type_scale.body + 1.0))
+        .style(StylePatch::new().foreground(tint(TEXT)).weight(700.0).text_size(ui.theme().type_scale.body + 1.0))
         .layout(|l| l.max_height = Length::Px(48.0))
         .clip();
     let col = ui.el("arcade_player").column().gap(unit * 2.0).align(Align::Center).layout(|l| l.shrink = 0.0).padding(Insets::all(unit)).child(bar).child(figure).child(label);
@@ -694,7 +698,7 @@ fn screen(ui: &Ui, fs: &Fs) -> El {
         .gap(unit * 2.0)
         .padding(Insets::all(unit * 3.0))
         .layout(|l| l.min_height = Length::Px(0.0))
-        .style(StylePatch::new().background(Color::rgb8(10, 9, 30)).radius(8.0))
+        .style(StylePatch::new().background(tint(Color::rgb8(10, 9, 30))).radius(8.0))
         .paint(|cx| {
             let r = Rect::new(0.0, 0.0, cx.size.width, cx.size.height);
             if kit::nine(cx, ID, "screen_frame", 16, 14.0, r) {
@@ -702,14 +706,14 @@ fn screen(ui: &Ui, fs: &Fs) -> El {
             }
             kit::once(cx, "arcade-screen", 0, |cx| {
                 let rad = CornerRadii::all(8.0);
-                cx.list.fill_rounded(r, rad, kit::radial(Point::new(r.width() / 2.0, r.height() * 0.4), r.height(), Color::rgb8(22, 18, 56), Color::rgb8(8, 7, 24)));
+                cx.list.fill_rounded(r, rad, kit::radial(Point::new(r.width() / 2.0, r.height() * 0.4), r.height(), tint(Color::rgb8(22, 18, 56)), tint(Color::rgb8(8, 7, 24))));
                 // Scanlines.
                 let mut y = 0.0;
                 while y < r.height() {
                     cx.list.fill_rect(Rect::new(0.0, y, r.width(), y + 1.0), Brush::Solid(Color::BLACK.with_alpha(0.18)));
                     y += 3.0;
                 }
-                cx.list.border(r, rad, 2.0, NEON.with_alpha(0.8));
+                cx.list.border(r, rad, 2.0, tint(NEON).with_alpha(0.8));
                 cx.list.border(r.deflate(Insets::all(4.0)), CornerRadii::all(6.0), 1.0, Color::BLACK.with_alpha(0.6));
             });
         })
@@ -723,7 +727,7 @@ fn talk_line(ui: &Ui, fs: &Fs, m: &kit::Msg) -> El {
     let unit = ui.theme().spacing.unit;
     let body = match &m.line {
         Line::Text(l) => stage::message(ui, fs, l),
-        other => w::text(ui, kit::plain(other)).style(StylePatch::new().foreground(MUTED)),
+        other => stage::file(ui, fs, other).unwrap_or_else(|| w::text(ui, kit::plain(other)).style(StylePatch::new().foreground(tint(MUTED)))),
     };
     if m.name.is_empty() {
         return body;
@@ -732,8 +736,8 @@ fn talk_line(ui: &Ui, fs: &Fs, m: &kit::Msg) -> El {
     let who = w::row(ui)
         .gap(unit * 2.0)
         .align(Align::Center)
-        .child(w::text(ui, m.name.clone()).style(StylePatch::new().foreground(ensure_contrast(hue, Color::rgb8(10, 9, 30), 4.5)).weight(700.0).mono(true)))
-        .child(w::text(ui, crate::model::format_clock(m.at)).style(StylePatch::new().foreground(MUTED).text_size(ui.theme().type_scale.small)));
+        .child(w::text(ui, m.name.clone()).style(StylePatch::new().foreground(ensure_contrast(hue, tint(Color::rgb8(10, 9, 30)), 4.5)).weight(700.0).mono(true)))
+        .child(w::text(ui, crate::model::format_clock(m.at)).style(StylePatch::new().foreground(tint(MUTED)).text_size(ui.theme().type_scale.small)));
     w::column(ui).fill_width().gap(unit).child(who).child(body)
 }
 
@@ -772,7 +776,7 @@ fn deck(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, now: Memo<Option<Now>>, sel
     let u = ui.clone();
     let ptt_slot = show(ui, move || now.with(|n| n.as_ref().is_some_and(|n| n.mode == VoiceMode::Ptt)), move || {
         let ptt = big_button(&u, t("Hold to talk"), || {}, BigButtonOptions::default().look(ButtonLook::Round).size(size).variant("danger").hide_label(true).held(held).lit(move || held.get() || down.get()));
-        w::column(&u).gap(unit).align(Align::Center).child(ptt).child(w::text(&u, "PTT").style(StylePatch::new().foreground(TEXT).weight(700.0)))
+        w::column(&u).gap(unit).align(Align::Center).child(ptt).child(w::text(&u, "PTT").style(StylePatch::new().foreground(tint(TEXT)).weight(700.0)))
     })
     .el();
     let buttons = w::wrap(ui)
@@ -785,7 +789,7 @@ fn deck(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, now: Memo<Option<Now>>, sel
         .child(ptt_slot)
         .child(crate::views::voice::talk_mode(ui, fs))
         .child(stage::share_controls(ui, fs));
-    let left = panel_box(ui, "arcade-deck", NEON)
+    let left = panel_box(ui, "arcade-deck", tint(NEON))
         .column()
         .gap(unit * 2.0)
         .grow(1.0)
@@ -795,7 +799,7 @@ fn deck(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, now: Memo<Option<Now>>, sel
             l.min_width = Length::Px(0.0);
         })
         .child(buttons);
-    let stick = panel_box(ui, "arcade-stick", NEON).column().align(Align::Center).gap(unit).width(if wide { 220.0 } else { 180.0 }).child(joystick(ui, fs, people, selected));
+    let stick = panel_box(ui, "arcade-stick", tint(NEON)).column().align(Align::Center).gap(unit).width(if wide { 220.0 } else { 180.0 }).child(joystick(ui, fs, people, selected));
     w::row(ui).fill_width().gap(unit * 3.0).align(Align::Stretch).layout(|l| l.shrink = 0.0).child(left).child(stick)
 }
 
@@ -971,13 +975,13 @@ fn joystick(ui: &Ui, fs: &Fs, people: Memo<Vec<Person>>, selected: Signal<Option
     });
     let readout = w::text(ui, move || readout.get())
     .truncate()
-    .style(StylePatch::new().foreground(YELLOW).weight(700.0).mono(true));
+    .style(StylePatch::new().foreground(tint(YELLOW)).weight(700.0).mono(true));
     w::column(ui)
         .gap(unit)
         .align(Align::Center)
         .fill_width()
         .child(el)
-        .child(w::text(ui, t("Volume")).style(StylePatch::new().foreground(TEXT).weight(700.0)))
+        .child(w::text(ui, t("Volume")).style(StylePatch::new().foreground(tint(TEXT)).weight(700.0)))
         .child(readout)
 }
 
@@ -989,9 +993,9 @@ fn paint_stick(cx: &mut PaintCx<'_>, tilt: Vec2) {
     // The base: a neon ring on the panel, then a dark dome.
     kit::once(cx, "arcade-stick-base", 0, |cx| {
         let ring = ellipse(base, w * 0.42, h * 0.16);
-        cx.list.push(Item::StrokePath { path: ring.clone(), stroke: Stroke::new(8.0), brush: Brush::Solid(NEON.with_alpha(0.25)) });
-        cx.list.push(Item::StrokePath { path: ring, stroke: Stroke::new(3.0), brush: Brush::Solid(NEON) });
-        cx.list.push(Item::FillPath { path: ellipse(base, w * 0.32, h * 0.11), brush: kit::radial(Point::new(base.x - 8.0, base.y - 6.0), w * 0.35, Color::rgb8(60, 52, 90), Color::rgb8(14, 12, 28)), even_odd: false });
+        cx.list.push(Item::StrokePath { path: ring.clone(), stroke: Stroke::new(8.0), brush: Brush::Solid(tint(NEON).with_alpha(0.25)) });
+        cx.list.push(Item::StrokePath { path: ring, stroke: Stroke::new(3.0), brush: Brush::Solid(tint(NEON)) });
+        cx.list.push(Item::FillPath { path: ellipse(base, w * 0.32, h * 0.11), brush: kit::radial(Point::new(base.x - 8.0, base.y - 6.0), w * 0.35, tint(Color::rgb8(60, 52, 90)), tint(Color::rgb8(14, 12, 28))), even_odd: false });
     });
     // The shaft and the ball, leaning with the push.
     let top = Point::new(base.x + tilt.x * 22.0, h * 0.26 + tilt.y * 12.0);
@@ -1000,16 +1004,16 @@ fn paint_stick(cx: &mut PaintCx<'_>, tilt: Vec2) {
     shaft.line_to(top);
     let mut s = Stroke::new(9.0);
     s.cap = StrokeCap::Round;
-    cx.list.push(Item::StrokePath { path: shaft.clone(), stroke: s, brush: Brush::Solid(Color::rgb8(30, 28, 44)) });
+    cx.list.push(Item::StrokePath { path: shaft.clone(), stroke: s, brush: Brush::Solid(tint(Color::rgb8(30, 28, 44))) });
     let mut s2 = Stroke::new(3.0);
     s2.cap = StrokeCap::Round;
-    cx.list.push(Item::StrokePath { path: shaft, stroke: s2, brush: Brush::Solid(Color::rgb8(90, 86, 120)) });
+    cx.list.push(Item::StrokePath { path: shaft, stroke: s2, brush: Brush::Solid(tint(Color::rgb8(90, 86, 120))) });
     let r = w * 0.17;
     cx.list.push(Item::FillPath { path: ellipse(Point::new(top.x + 4.0, top.y + r * 0.9), r * 0.9, r * 0.3), brush: Brush::Solid(Color::BLACK.with_alpha(0.35)), even_odd: false });
-    kit::circle(cx, top, r, kit::radial(Point::new(top.x - r * 0.35, top.y - r * 0.4), r * 1.5, RED.mix_oklab(Color::WHITE, 0.45), RED.mix_oklab(Color::BLACK, 0.45)));
+    kit::circle(cx, top, r, kit::radial(Point::new(top.x - r * 0.35, top.y - r * 0.4), r * 1.5, tint(RED).mix_oklab(Color::WHITE, 0.45), tint(RED).mix_oklab(Color::BLACK, 0.45)));
     kit::circle(cx, Point::new(top.x - r * 0.35, top.y - r * 0.4), r * 0.28, Brush::Solid(Color::WHITE.with_alpha(0.75)));
     if cx.states.contains(remedy_ui::style::States::FOCUS) {
-        kit::glow(cx, Rect::new(top.x - r, top.y - r, top.x + r, top.y + r), r, YELLOW.with_alpha(0.35), 14.0);
+        kit::glow(cx, Rect::new(top.x - r, top.y - r, top.x + r, top.y + r), r, tint(YELLOW).with_alpha(0.35), 14.0);
     }
 }
 

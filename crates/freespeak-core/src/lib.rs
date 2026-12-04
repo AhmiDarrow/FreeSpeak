@@ -43,7 +43,7 @@ pub mod plugins;
 pub use freespeak_art as art;
 pub use freespeak_hostbots as hostbots;
 pub use freespeak_hostbots::botweb;
-pub use freespeak_store::{bot_audit, chatstore, log, search};
+pub use freespeak_store::{bot_audit, chatstore, filestore, log, search};
 // The shared language lives in freespeak-proto; its modules keep their
 // paths here (`freespeak_core::protocol`, `crate::roles`, …).
 // Sound devices and processing live in freespeak-audio.

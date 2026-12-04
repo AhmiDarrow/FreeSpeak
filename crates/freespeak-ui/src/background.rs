@@ -72,6 +72,19 @@ pub fn system_update_installer() -> Option<(std::path::PathBuf, UpdateInstaller)
     Some((path, f))
 }
 
+static PUT_AWAY: OnceLock<fn() -> bool> = OnceLock::new();
+
+/// Installs the platform shell's way to show what was in front before FreeSpeak (once).
+pub fn set_put_away(f: fn() -> bool) {
+    let _ = PUT_AWAY.set(f);
+}
+
+/// Puts FreeSpeak out of sight, running as it was. False where there is no such thing: only
+/// a phone's back does this.
+pub fn put_away() -> bool {
+    PUT_AWAY.get().is_some_and(|f| f())
+}
+
 /// Hands the running app to the background code, on its UI thread once the window is open.
 /// On Android it asks for the microphone and for notifications, and lets a call keep voice
 /// running out of sight ([`platform_voice_foreground`]).
@@ -99,6 +112,16 @@ pub fn platform_voice_foreground(active: bool) {
     let _ = active;
 }
 
+/// FreeSpeak is in a hub or hosts one (true), or not. Android keeps it connected for messages
+/// while it is out of sight, without the microphone, which only a call has; desktops keep
+/// running anyway.
+pub fn platform_connected(on: bool) {
+    #[cfg(target_os = "android")]
+    voice_fg::connected(on);
+    #[cfg(not(target_os = "android"))]
+    let _ = on;
+}
+
 /// What the person did with one of FreeSpeak's notifications, if it was the voice
 /// notification's button (true when handled here).
 pub fn voice_notification(id: u64, response: &remedy_ui::host::NotificationResponse) -> bool {
@@ -120,8 +143,9 @@ fn platform_changed(b: &Bridge) {
     let _ = b;
 }
 
-/// Android: voice keeps running out of sight as RemedyUI foreground work (microphone and
-/// media playback), with a notification that follows the call.
+/// Android: FreeSpeak keeps running out of sight as RemedyUI foreground work, with a
+/// notification that follows it. A call is microphone and media playback; a hub with no call
+/// is only data, so Android lets FreeSpeak hear nothing.
 #[cfg(target_os = "android")]
 mod voice_fg {
     use std::cell::{Cell, RefCell};
@@ -143,8 +167,10 @@ mod voice_fg {
 
     #[derive(Clone, Copy)]
     struct Fg {
-        /// A call is on: the work should run.
-        wanted: bool,
+        /// A call is on.
+        call: bool,
+        /// In a hub, or hosting one.
+        hub: bool,
         /// Android runs it.
         up: bool,
         /// A start is on its way.
@@ -157,7 +183,14 @@ mod voice_fg {
         next: Option<Instant>,
     }
 
-    const IDLE: Fg = Fg { wanted: false, up: false, asking: false, stale: false, tries: 0, next: None };
+    const IDLE: Fg = Fg { call: false, hub: false, up: false, asking: false, stale: false, tries: 0, next: None };
+
+    impl Fg {
+        /// The work should run.
+        fn wanted(self) -> bool {
+            self.call || self.hub
+        }
+    }
 
     thread_local! {
         /// The running app, on its UI thread.
@@ -197,8 +230,26 @@ mod voice_fg {
     }
 
     pub(super) fn set(active: bool) {
-        edit(|v| *v = Fg { wanted: active, up: active && v.up, asking: active && v.asking, ..IDLE });
-        if active {
+        change(|v| v.call = active);
+    }
+
+    pub(super) fn connected(on: bool) {
+        if FG.with(Cell::get).hub != on {
+            change(|v| v.hub = on);
+        }
+    }
+
+    /// Starts, changes or ends the work for what is on now. Starting again while it runs
+    /// changes its kinds: leaving a call gives the microphone back at once.
+    fn change(f: impl FnOnce(&mut Fg)) {
+        let v = edit(|v| {
+            f(v);
+            let on = v.wanted();
+            *v = Fg { call: v.call, hub: v.hub, up: on && v.up, asking: on && v.asking, ..IDLE };
+        });
+        if v.asking {
+            edit(|v| v.stale = true);
+        } else if v.wanted() {
             start();
         } else if let Some(app) = app() {
             app.stop_foreground();
@@ -207,7 +258,7 @@ mod voice_fg {
 
     pub(super) fn pump() {
         let v = FG.with(Cell::get);
-        if !v.wanted || v.up || v.asking || v.tries >= TRIES || v.next.is_some_and(|t| Instant::now() < t) {
+        if !v.wanted() || v.up || v.asking || v.tries >= TRIES || v.next.is_some_and(|t| Instant::now() < t) {
             return;
         }
         start();
@@ -217,7 +268,7 @@ mod voice_fg {
         let v = FG.with(Cell::get);
         if v.asking {
             edit(|v| v.stale = true);
-        } else if v.wanted && v.up {
+        } else if v.wanted() && v.up {
             // Starting again while it runs changes its notification.
             start();
         }
@@ -243,11 +294,14 @@ mod voice_fg {
         let b = super::bridge();
         let st = b.state();
         let mark = |on: bool, s: &str| if on { format!("\u{2713} {s}") } else { s.to_owned() };
-        let n = Notification::new(NOTE_VOICE, super::tip_text(&b), String::new())
-            .action(ACT_MUTE, mark(st.muted, t("Mute mic")))
-            .action(ACT_DEAFEN, mark(st.deafened, t("Deafen")))
-            .action(ACT_QUIT, t("Quit FreeSpeak"))
-            .silent(true);
+        let n = if FG.with(Cell::get).call {
+            Notification::new(NOTE_VOICE, super::tip_text(&b), String::new())
+                .action(ACT_MUTE, mark(st.muted, t("Mute mic")))
+                .action(ACT_DEAFEN, mark(st.deafened, t("Deafen")))
+        } else {
+            Notification::new(NOTE_VOICE, "FreeSpeak", t("Connected for messages. The microphone is off."))
+        };
+        let n = n.action(ACT_QUIT, t("Quit FreeSpeak")).silent(true);
         match crate::icon::image(64) {
             Some(icon) => n.icon(icon),
             None => n,
@@ -260,13 +314,17 @@ mod voice_fg {
             v.asking = true;
             v.stale = false;
         });
-        let task = ForegroundTask::new(ForegroundKind::Microphone, notification()).kind(ForegroundKind::MediaPlayback);
+        let task = if FG.with(Cell::get).call {
+            ForegroundTask::new(ForegroundKind::Microphone, notification()).kind(ForegroundKind::MediaPlayback)
+        } else {
+            ForegroundTask::new(ForegroundKind::DataSync, notification())
+        };
         app.start_foreground(task, |done| {
             let v = edit(|v| {
                 v.asking = false;
                 match &done {
                     Ok(()) => {
-                        v.up = v.wanted;
+                        v.up = v.wanted();
                         v.tries = 0;
                     }
                     Err(_) => {
@@ -277,7 +335,13 @@ mod voice_fg {
                 }
             });
             match done {
-                Ok(()) if v.wanted && v.stale => start(),
+                // What is on changed while it started.
+                _ if v.wanted() && v.stale => start(),
+                Ok(()) if !v.wanted() => {
+                    if let Some(app) = self::app() {
+                        app.stop_foreground();
+                    }
+                }
                 Ok(()) => {}
                 Err(e) if v.tries == 1 || v.tries == TRIES => {
                     let end = if v.tries == TRIES { ", giving up" } else { "" };

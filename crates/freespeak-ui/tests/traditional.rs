@@ -263,6 +263,10 @@ fn multiline_writing_keeps_enter_in_the_draft_until_the_send_shortcut() {
     enter(&mut run, Modifiers::SHIFT);
     run.app.type_text("again");
     assert_eq!(run.session(|s| s.draft.clone()), "Default\nagain");
+    // The shortcut that sends in the other mode breaks the line in this one.
+    enter(&mut run, primary);
+    run.app.type_text("and again");
+    assert_eq!(run.session(|s| s.draft.clone()), "Default\nagain\nand again");
     enter(&mut run, Modifiers::NONE);
     run.settle(3);
     assert!(run.session(|s| s.draft.is_empty()));

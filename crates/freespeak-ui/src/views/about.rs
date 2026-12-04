@@ -40,7 +40,7 @@ fn check_for_updates(fs: &Fs) {
 /// The Install update button, or the bar while it downloads.
 fn install(ui: &Ui, fs: &Fs) -> El {
     let rev = fs.revs.settings;
-    let holder = w::row(ui).gap(ui.theme().spacing.unit * 2.0).align(Align::Center);
+    let holder = w::row(ui).gap(ui.theme().spacing.unit * 2.0).align(Align::Center).layout(super::narrow_dialog);
     let tick = s::ticker(fs, &holder, 300);
     let f0 = fs.clone();
     let state = Memo::new(move || {
@@ -69,7 +69,7 @@ fn install(ui: &Ui, fs: &Fs) -> El {
     };
     let bar = {
         let u = ui.clone();
-        s::when(ui, move || state.with(|s| s.is_some()), move || w::progress(&u, move || state.with(|s| s.as_ref().map(|s| s.0.clone())).unwrap_or_default(), frac).width(320.0))
+        s::when(ui, move || state.with(|s| s.is_some()), move || w::progress(&u, move || state.with(|s| s.as_ref().map(|s| s.0.clone())).unwrap_or_default(), frac).width(320.0).layout(super::narrow_dialog))
     };
     holder.child(button).child(bar)
 }
@@ -119,6 +119,14 @@ pub fn tab(ui: &Ui, fs: &Fs, keep: Keep) -> El {
     .variant("quiet");
     let updates = s::section(ui, t("Updates")).opened()
         .child(s::help(ui, t("Only signed FreeSpeak updates are installed.")))
+        .child(s::toggle_about(
+            ui,
+            fs,
+            t("Check for updates automatically"),
+            t("Asks FreeSpeak's releases page on GitHub once a day. Nothing is downloaded or installed until you choose to."),
+            |s| s.check_updates,
+            |s, v| s.check_updates = v,
+        ))
         .child(w::wrap(ui).gap(unit * 2.0).align(Align::Center).child(check).child(install(ui, fs)).child(releases));
 
     let toggle = w::button(ui, move || if adv.get() { t("Hide Advanced").to_owned() } else { t("Advanced").to_owned() }, move || adv.update(|a| *a = !*a)).variant("quiet");

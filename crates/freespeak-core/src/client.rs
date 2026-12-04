@@ -2063,7 +2063,7 @@ impl ClientCore {
                 Ok(None) if kind == crate::sealed::KIND_POST => {
                     let (pseudonym, fingerprint) = self.lookup(author);
                     let chat = ChatMessage { sender_leaf: author, pseudonym, fingerprint, room_id: room, ts, msg_id, locked: true, ..Default::default() };
-                    return Some(crate::space::HistoryEntry { seq, at, chat: Some(chat), payload: protocol::AppPayload::Unknown { typ: protocol::APP_SEALED, ts } });
+                    return Some(crate::space::HistoryEntry { seq, at, author, chat: Some(chat), payload: protocol::AppPayload::Unknown { typ: protocol::APP_SEALED, ts }, file: None });
                 }
                 _ => return None,
             }
@@ -2073,7 +2073,7 @@ impl ClientCore {
         };
         // Only what belongs to the room asked about.
         let chat = self.history_chat(author, &payload, msg_id).filter(|c| c.room_id == room);
-        Some(crate::space::HistoryEntry { seq, at, chat, payload })
+        Some(crate::space::HistoryEntry { seq, at, author, chat, payload, file: None })
     }
 
     /// A stored message as a chat line (text, stickers, cards).
@@ -2103,7 +2103,12 @@ impl ClientCore {
                     let Ok(mut f) = self.found.lock() else { return };
                     if !f.awaits(room) {
                         drop(f);
+                        // Only for a page someone looks at: searching older pages fetches no files.
+                        let found = space::recall_files(&mut self.xfer, room, &mut items);
                         let _ = self.space_tx.try_send(SpaceEvent::History { room, items, more });
+                        for ev in found {
+                            space::scan_completed(&ev, self.scan_enabled, self.scan_bin.as_deref(), &self.space_tx);
+                        }
                         return;
                     }
                     let next = f.older_page(room, count, bytes, oldest, more);
@@ -2930,6 +2935,18 @@ impl ClientCore {
         Ok(())
     }
 
+    /// How long the core may sleep with nothing to do: frames and commands wake it at once, so
+    /// only what runs on a clock needs it sooner: voice, a file being sent, and the keys and
+    /// names asked for in the moments after something `stirred`.
+    fn idle_wait(&self, stirred: Instant) -> Duration {
+        let clocked = self.voice.is_some() || !self.xfer.pending_out_ids().is_empty() || self.keys.waiting();
+        if clocked || stirred.elapsed() < Duration::from_secs(3) {
+            Duration::from_millis(10)
+        } else {
+            Duration::from_secs(1)
+        }
+    }
+
     fn pump_transfers(&mut self) {
         for ask in space::stalled_requests(&mut self.xfer, &self.space_tx) {
             let _ = self.send_payload(ask);
@@ -3093,7 +3110,8 @@ struct LiveWriter {
 fn spawn_writer(out_rx: Receiver<WireFrame>, writer: Arc<LiveWriter>, shutdown: Arc<AtomicBool>) {
     thread::spawn(move || {
         while !shutdown.load(Ordering::SeqCst) {
-            match out_rx.recv_timeout(Duration::from_millis(200)) {
+            // The core letting go of its end wakes this too: the wait is only a fallback.
+            match out_rx.recv_timeout(Duration::from_secs(5)) {
                 Ok(frame) => {
                     let mut guard = match writer.stream.lock() {
                         Ok(g) => g,
@@ -3145,15 +3163,21 @@ fn spawn_reader(
 }
 
 /// Have the system probe an idle session, so a host that vanished without a
-/// word (sleep, a dropped network) ends the reader within about a minute.
+/// word (sleep, a dropped network) ends the reader within about a minute. On a phone each
+/// probe wakes the radio for seconds, so there it is every four minutes: just often enough
+/// for the carriers' address sharing to keep the connection.
 fn keep_alive(stream: &TcpStream) {
-    let probe = socket2::TcpKeepalive::new().with_time(Duration::from_secs(15)).with_interval(Duration::from_secs(5));
+    let idle = if cfg!(target_os = "android") { 240 } else { 15 };
+    let probe = socket2::TcpKeepalive::new().with_time(Duration::from_secs(idle)).with_interval(Duration::from_secs(5));
     let _ = socket2::SockRef::from(stream).set_tcp_keepalive(&probe);
 }
 
 fn backoff_ms(attempt: u32) -> u64 {
     if attempt <= 1 {
         0
+    } else if cfg!(target_os = "android") && attempt > 30 {
+        // A phone out of coverage for minutes does not keep its radio looking for the host.
+        60_000
     } else {
         500u64
             .saturating_mul(1u64 << (attempt.min(6) - 2))
@@ -3254,7 +3278,9 @@ fn run_client(
     shutdown: Arc<AtomicBool>,
 ) {
     core.announce_box_key();
+    let mut stirred = Instant::now();
     while !shutdown.load(Ordering::SeqCst) {
+        let mut quiet = false;
         // Cheap: it only looks at who in the room has given a key.
         core.voice_key_tick();
         core.roster_tick();
@@ -3298,7 +3324,9 @@ fn run_client(
                 Ok(Cmd::Decrypt { frame, reply }) => {
                     let _ = reply.send(core.decrypt_only(&frame));
                 }
+                // Only looking, which the UI does all the time, stirs nothing.
                 Ok(Cmd::VoiceKeySenders { reply }) => {
+                    quiet = true;
                     let own = core.leaf;
                     let senders = core
                         .voice_keys
@@ -3308,6 +3336,7 @@ fn run_client(
                     let _ = reply.send(senders);
                 }
                 Ok(Cmd::Snapshot { reply }) => {
+                    quiet = true;
                     let _ = reply.send(core.snapshot());
                 }
                 Ok(Cmd::StartVoice { cfg, reply }) => {
@@ -3374,9 +3403,12 @@ fn run_client(
                     }
                 }
             },
-            default(Duration::from_millis(10)) => {
-                core.pump_transfers();
-            },
+            default(core.idle_wait(stirred)) => quiet = true,
+        }
+        if quiet {
+            core.pump_transfers();
+        } else {
+            stirred = Instant::now();
         }
         core.save_if_due(false);
     }

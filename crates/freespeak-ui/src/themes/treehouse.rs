@@ -267,27 +267,18 @@ fn sky(tr: &Tree) -> Canvas {
     let (w, h) = (tr.w as i32 + 2 * m, tr.h as i32 + 2 * m);
     let mut c = Canvas::new(w, h);
     c.gradient(0, 0, w, h, &[0x070d1c, 0x0b1630, 0x122448, 0x18305a, 0x1a3456]);
-    // The moon, with a soft halo of dithered rings.
+    // The moon, with a soft halo.
     let (mx, my) = (m + tr.w as i32 - 70, m + 30);
-    for (r, tone) in [(22, 0x1c3460), (16, 0x24406c)] {
-        for y in -r..=r {
-            for x in -r..=r {
-                if x * x + y * y <= r * r && (x + y) % 2 == 0 {
-                    c.set(mx + x, my + y, tone);
-                }
-            }
-        }
-    }
+    c.haze(mx, my, 42, 42, 0x6a88c0, 0.5);
     c.disc(mx, my, 9, 0xe8e4c8);
     c.disc(mx + 3, my - 2, 7, 0xf6f2dc);
     c.set(mx - 3, my + 2, 0xc8c4a8);
     c.set(mx - 2, my + 3, 0xc8c4a8);
-    // Clouds: long flat dithered bands.
+    // Clouds: long and low.
     for i in 0..5u64 {
         let (cx, cy) = ((fr(3, i) * w as f32) as i32, m + 20 + (fr(4, i) * tr.h * 0.35) as i32);
         let len = 40 + (rnd(5, i) % 60) as i32;
-        c.dither(cx, cy, len, 2, 0x2a4470, 0x1e3660);
-        c.rect(cx + 6, cy - 2, len - 16, 2, 0x26406a);
+        c.cloud(cx, cy, len, 0x345080);
     }
     // Far forest: two rows of pine silhouettes.
     for (row, (tone, base)) in [(0x0e1c30, 90), (0x0a1626, 50)].iter().enumerate() {

@@ -27,6 +27,7 @@ pub mod constellation;
 pub mod harbor;
 pub mod metro;
 pub mod notebook;
+pub mod palette;
 pub mod radio;
 pub mod river;
 pub mod studio;
@@ -47,7 +48,8 @@ pub struct ThemeInfo {
     pub name: &'static str,
     /// One line on how it presents a space, translated by the caller.
     pub blurb: &'static str,
-    /// It takes the person's skin (colours); otherwise it keeps its own palette.
+    /// Drawn in the person's skin (colours); otherwise in its own palette, until the person
+    /// asks for theirs there too ([`palette`]).
     pub accepts_skins: bool,
     /// Its own tokens over the skin's: palette (when it keeps its own), corners, fonts,
     /// spacing. Contrast is checked by the theme tests.
@@ -275,10 +277,22 @@ pub fn tune(m: &Model, theme: &mut Theme) {
     let id = current(m).id;
     crate::sounds::set_theme(m.custom_themes.find(id).map(|e| e.pkg.clone()));
     if let Some(info) = find(id) {
+        let wanted = theme.colors.clone();
+        palette::set(None);
         (info.tune)(theme);
+        if !info.accepts_skins && !m.settings.theme_colors {
+            palette::set(Some((&theme.colors, &wanted)));
+            // Again, for the colours only this theme has, now in the person's palette.
+            (info.tune)(theme);
+            let tuned = std::mem::replace(&mut theme.colors, wanted);
+            for (name, c) in tuned.custom {
+                theme.colors.custom.entry(name).or_insert(c);
+            }
+        }
     } else if let Some(e) = m.custom_themes.find(id) {
+        palette::set(None);
         let man = &e.pkg.manifest;
-        if !man.accepts_skins {
+        if !man.accepts_skins && m.settings.theme_colors {
             if let Some(skin) = e.pkg.text("skin.fskin").and_then(|s| freespeak_core::skins::parse(s).ok()) {
                 let colors = crate::skin::theme(&skin).0.colors;
                 if readable(&colors) {
@@ -286,6 +300,15 @@ pub fn tune(m: &Model, theme: &mut Theme) {
                 }
             }
         }
+    }
+}
+
+/// The theme on screen has colours of its own, so [`Settings::theme_colors`] matters.
+pub fn has_own_colors(m: &Model) -> bool {
+    let id = current(m).id;
+    match find(id) {
+        Some(info) => !info.accepts_skins,
+        None => m.custom_themes.find(id).is_some_and(|e| !e.pkg.manifest.accepts_skins),
     }
 }
 
@@ -330,7 +353,12 @@ pub fn session_screen(ui: &Ui, workspace: &Fs, win: &Window) -> El {
         // Another session (the rail switches in one step) is built afresh: its safety
         // number, its Invite button.
         let session = f.with(|m| m.session_ref().and_then(|s| s.roster_id));
-        (id, matches!(r.why, Why::Blocked(_)), custom_narrow, sha, asking, session)
+        // Scenes hold colours from when they were built: built again in a new palette.
+        let colors = f.with(|m| {
+            let _ = crate::app::theme_for(m);
+            palette::salt()
+        });
+        (id, matches!(r.why, Why::Blocked(_)), custom_narrow, sha, asking, (session, colors))
     });
     let body = remedy_ui::widgets::column(ui).grow(1.0).fill_width().layout(|l| l.min_height = remedy_ui::layout::Length::Px(0.0));
     let holder = body.clone();

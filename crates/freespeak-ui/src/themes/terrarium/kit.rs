@@ -20,7 +20,7 @@ use remedy_ui::{El, PaintCx, Ui};
 use crate::fs::Fs;
 use crate::lang::t;
 use crate::stage::{self, Person};
-use crate::views::chat::{Line, TextLine};
+use crate::views::chat::Line;
 
 /// Drawing art slots (`themes::common::art`): each falls back to the art the theme draws in
 /// code when no picture was supplied. Every slot is described in
@@ -276,8 +276,8 @@ pub struct Said {
     pub fp: String,
     pub text: String,
     pub at: SystemTime,
-    /// A text message (FreeSpeak draws its body with `stage::message`).
-    pub line: Option<TextLine>,
+    /// The line itself (FreeSpeak draws its body: [`body`]).
+    pub line: Line,
     pub own: bool,
 }
 
@@ -351,7 +351,7 @@ fn said_of(l: &Line, i: usize) -> Said {
             fp: x.head.fp.clone(),
             text: if x.deleted { t("This message was deleted.").to_owned() } else { x.text.clone() },
             at: x.head.at,
-            line: Some(x.clone()),
+            line: l.clone(),
             own: x.own,
         },
         Line::File(f) => Said {
@@ -360,16 +360,16 @@ fn said_of(l: &Line, i: usize) -> Said {
             fp: f.head.fp.clone(),
             text: format!("📎 {}", f.filename),
             at: f.head.at,
-            line: None,
+            line: l.clone(),
             own: false,
         },
         Line::Transfer(x) => Said {
-            key: hash(&format!("x{:?}", x.id.0)),
+            key: hash(&format!("x{:?}{}", x.id.0, x.path.is_some())),
             name: x.head.name.clone(),
             fp: x.head.fp.clone(),
             text: format!("📎 {}", x.filename),
             at: x.head.at,
-            line: None,
+            line: l.clone(),
             own: x.outbound,
         },
         Line::System { n, text, at } => Said {
@@ -378,18 +378,18 @@ fn said_of(l: &Line, i: usize) -> Said {
             fp: String::new(),
             text: text.clone(),
             at: *at,
-            line: None,
+            line: l.clone(),
             own: false,
         },
     }
 }
 
-/// A line's body: FreeSpeak's own for a text message (emoji, links, reactions), plain text
-/// for the rest.
+/// A line's body: FreeSpeak's own for a text message (emoji, links, reactions) and a file
+/// (with its controls), plain text for the rest.
 pub fn body(ui: &Ui, fs: &Fs, s: &Said) -> El {
     match &s.line {
-        Some(l) => stage::message(ui, fs, l),
-        None => w::text(ui, s.text.clone()).variant("muted"),
+        Line::Text(l) => stage::message(ui, fs, l),
+        l => stage::file(ui, fs, l).unwrap_or_else(|| w::text(ui, s.text.clone()).variant("muted")),
     }
 }
 
@@ -473,7 +473,7 @@ pub mod pen {
 
     /// A soft glow: `c` fading out over `r`.
     pub fn glow(cx: &mut PaintCx<'_>, at: Point, r: f32, c: Color) {
-        fill(cx, Path::circle(at, r), radial(at, r, &[(0.0, c), (0.45, c.with_alpha(c.a * 0.35)), (1.0, c.with_alpha(0.0))]));
+        fill(cx, Path::circle(at, r), Brush::Radial { center: at, radius: r, stops: crate::themes::common::falloff(c) });
     }
 
     pub fn rect(cx: &mut PaintCx<'_>, r: Rect, radius: f32, brush: Brush) {
@@ -594,6 +594,7 @@ pub mod tex {
 
     /// The texture `key`, made by `f(x, y)` for each pixel (x and y in 0..1) the first time.
     pub fn make(key: &str, w: u32, h: u32, f: impl Fn(f32, f32) -> Color) -> Image {
+        let key = &format!("{key}/{:x}", crate::themes::palette::salt());
         if let Some(img) = MADE.with(|m| m.borrow().get(key).cloned()) {
             return img;
         }
@@ -602,8 +603,11 @@ pub mod tex {
             for x in 0..w {
                 let c = f((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
                 let [r, g, b, a] = c.premultiplied();
-                let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-                px.extend_from_slice(&[q(r), q(g), q(b), q(a)]);
+                // Dark walls and nights hold few shades: no edges where one meets the next.
+                let th = crate::themes::common::grain(x as i32, y as i32);
+                let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + th) as u8;
+                let a = q(a);
+                px.extend_from_slice(&[q(r).min(a), q(g).min(a), q(b).min(a), a]);
             }
         }
         let img = Image::new(w, h, Arc::from(px));

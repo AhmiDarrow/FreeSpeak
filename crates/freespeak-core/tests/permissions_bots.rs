@@ -102,6 +102,7 @@ fn the_edit_rooms_shortcut_opens_no_hidden_room_and_no_history() {
     host.apply_room_op(RoomOp::Create { name: "staff".into(), kind: RoomKind::Text, max_users: 0 }).unwrap();
     let staff = HostSettings::load(&path).unwrap().rooms.iter().find(|r| r.name == "staff").unwrap().id;
     host.apply_mod_op(ModOp::SetOverride { room_id: staff, role_id: ROLE_MEMBER, permissions: 0, mask: PERM_VIEW }).unwrap();
+    host.apply_room_op(RoomOp::SetHistory { id: GENERAL_TEXT_ROOM_ID, on: false }).unwrap();
     let mut s = HostSettings::load(&path).unwrap();
     s.members_can_edit_rooms = true;
     s.sync_member_shortcuts();

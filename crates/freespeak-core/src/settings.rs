@@ -386,6 +386,10 @@ pub struct Settings {
     pub start_minimized: bool,
     /// Start FreeSpeak when you sign in (per user, opt-in).
     pub start_with_os: bool,
+    /// Android: stay connected to the hub while out of sight, so messages arrive.
+    pub stay_connected: bool,
+    /// Look for a newer FreeSpeak once a day. Installing is always the person's choice.
+    pub check_updates: bool,
     /// System-wide hotkeys that work while another app (a game) has focus.
     pub global_hotkeys: bool,
     /// Hold to talk anywhere (empty = off). For example "Mouse4" or "Ctrl+Space".
@@ -426,6 +430,8 @@ pub struct Settings {
     /// Recently used emoji names, newest first.
     pub emoji_recent: Vec<String>,
     pub skin: String,
+    /// A theme with colours of its own shows them; off, it is drawn in the skin's.
+    pub theme_colors: bool,
     pub navigation_right: bool,
     pub nodes_right: bool,
     pub navigation_collapsed: bool,
@@ -553,6 +559,8 @@ impl Default for Settings {
             tray_tip_shown: false,
             start_minimized: false,
             start_with_os: false,
+            check_updates: true,
+            stay_connected: true,
             global_hotkeys: true,
             global_ptt_key: String::new(),
             global_mute_key: "Ctrl+Shift+M".into(),
@@ -579,6 +587,7 @@ impl Default for Settings {
             emoji_tone: 0,
             emoji_recent: Vec::new(),
             skin: "mecha".into(),
+            theme_colors: true,
             navigation_right: true,
             nodes_right: true,
             navigation_collapsed: false,
@@ -756,6 +765,8 @@ impl Settings {
                 "tray_tip_shown" => s.tray_tip_shown = parse_bool(v),
                 "start_minimized" => s.start_minimized = parse_bool(v),
                 "start_with_os" => s.start_with_os = parse_bool(v),
+                "check_updates" => s.check_updates = parse_bool(v),
+                "stay_connected" => s.stay_connected = parse_bool(v),
                 "global_hotkeys" => s.global_hotkeys = parse_bool(v),
                 "global_ptt_key" => s.global_ptt_key = unquote(v),
                 "global_mute_key" => s.global_mute_key = unquote(v),
@@ -834,6 +845,7 @@ impl Settings {
                     }
                 }
                 // The legacy default id follows the current default skin.
+                "theme_colors" => s.theme_colors = parse_bool(v),
                 "skin" => {
                     let v = unquote(v);
                     s.skin = if v == "freespeak" { "mecha".into() } else { v };
@@ -1008,6 +1020,8 @@ impl Settings {
         out.push_str(&format!("tray_tip_shown={}\n", u8::from(self.tray_tip_shown)));
         out.push_str(&format!("start_minimized={}\n", u8::from(self.start_minimized)));
         out.push_str(&format!("start_with_os={}\n", u8::from(self.start_with_os)));
+        out.push_str(&format!("check_updates={}\n", u8::from(self.check_updates)));
+        out.push_str(&format!("stay_connected={}\n", u8::from(self.stay_connected)));
         out.push_str(&format!("global_hotkeys={}\n", u8::from(self.global_hotkeys)));
         out.push_str(&format!("global_ptt_key={}\n", escape(&self.global_ptt_key)));
         out.push_str(&format!("global_mute_key={}\n", escape(&self.global_mute_key)));
@@ -1044,6 +1058,7 @@ impl Settings {
         out.push_str(&format!("backgrounds_still_on_battery={}\n", u8::from(self.backgrounds_still_on_battery)));
         out.push_str(&format!("emoji_tone={}\n", self.emoji_tone));
         out.push_str(&format!("emoji_recent={}\n", self.emoji_recent.join(",")));
+        out.push_str(&format!("theme_colors={}\n", u8::from(self.theme_colors)));
         out.push_str(&format!("skin={}\nnavigation_right={}\nnodes_right={}\nshare_left={}\n", escape(&self.skin), u8::from(self.navigation_right), u8::from(self.nodes_right), u8::from(self.share_left)));
         out.push_str(&format!("navigation_collapsed={}\nnodes_collapsed={}\n", u8::from(self.navigation_collapsed), u8::from(self.nodes_collapsed)));
         out.push_str(&format!("ui_theme={}\n", escape(&self.ui_theme)));

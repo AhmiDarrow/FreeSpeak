@@ -507,7 +507,7 @@ fn station(ui: &Ui, kind: Line, name: &str, label: String, here: bool, badge: Op
     let col = kind.color();
     let words = w::text(ui, name.to_owned()).nowrap().truncate().variant(if here { "strong" } else { "" }).layout(|l| l.max_width = Length::Px(116.0));
     ui.el("button")
-        .variant("quiet")
+        .variant("bare")
         .column()
         .align(Align::Center)
         .width(120.0)
@@ -733,7 +733,7 @@ fn departure(ui: &Ui, fs: &Fs, l: &crate::views::chat::Line) -> Option<El> {
     let name = w::text(ui, who).nowrap().truncate().style(StylePatch::new().foreground(AMBER).weight(700.0));
     let body = match l {
         crate::views::chat::Line::Text(x) => stage::message(ui, fs, x),
-        _ => w::text(ui, words).style(StylePatch::new().foreground(WHITE)),
+        _ => stage::file(ui, fs, l).unwrap_or_else(|| w::text(ui, words).style(StylePatch::new().foreground(WHITE))),
     };
     let right = w::column(ui).grow(1.0).layout(|l| l.min_width = Length::Px(0.0)).gap(unit * 0.5).child(name).child(body.style(StylePatch::new().foreground(WHITE)));
     Some(w::row(ui).fill_width().gap(unit * 3.0).align(Align::Start).child(time).child(right))

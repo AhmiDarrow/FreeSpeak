@@ -8,7 +8,7 @@ The UI is RemedyUI on `android-activity` / winit, in RemedyUI's activity
 notification presses). It draws with the GPU through wgpu (Vulkan) and falls back to its own CPU renderer.
 Audio uses cpal's AAudio host (the same 48 kHz mono 20 ms path as desktop).
 
-## Voice out of sight and notifications
+## Connected out of sight, voice and notifications
 
 Everything here is RemedyUI's; FreeSpeak has no Java or JNI of its own for it
 (`crates/freespeak-ui/src/background.rs`):
@@ -24,6 +24,12 @@ Everything here is RemedyUI's; FreeSpeak has no Java or JNI of its own for it
   call stops it (`App::stop_foreground`). Android refuses microphone work
   while a permission prompt has the app paused, so a refused start is tried
   again every half second, 24 times.
+- In a hub with no call, the same service runs as `dataSync` work instead, so the
+  connection stays and messages arrive while FreeSpeak is out of sight. That kind has no
+  microphone: Android gives FreeSpeak the microphone only from joining voice to leaving it.
+  **Settings → General → Stay connected in the background** turns it off. FreeSpeak targets
+  Android 14 (SDK 34) because Android 15 stops `dataSync` after six hours a day for apps
+  that target it.
 - New messages while FreeSpeak is out of sight are `App::notify`
   notifications, as on the desktop. The desktop's "still running in the
   tray" notice is not shown: Android has no tray.
@@ -38,6 +44,7 @@ running anyway, and the tray shows the call.
 The manifest declares `INTERNET`, `ACCESS_NETWORK_STATE`, `RECORD_AUDIO`,
 `MODIFY_AUDIO_SETTINGS`, `FOREGROUND_SERVICE`,
 `FOREGROUND_SERVICE_MICROPHONE`, `FOREGROUND_SERVICE_MEDIA_PLAYBACK`,
+`FOREGROUND_SERVICE_DATA_SYNC`,
 `POST_NOTIFICATIONS`, `REQUEST_INSTALL_PACKAGES` and `WAKE_LOCK`. Once the
 window is open FreeSpeak asks for the microphone and then for notifications
 with `App::request_permission`; Android shows no prompt for what is already

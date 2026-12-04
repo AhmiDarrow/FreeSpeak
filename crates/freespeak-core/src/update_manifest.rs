@@ -415,6 +415,10 @@ fn verify_manifest_version(man: &Manifest, release_tag: &str) -> Result<()> {
 /// already-fetched release. The GitHub URL for each file is looked up by
 /// asset name (not stored in the signed document).
 pub(crate) fn apply_manifest_update(get: HttpGet, want: &ManifestAsset, url: &str) -> Result<()> {
+    let waiting = std::env::var_os("FREESPEAK_UPDATE_ANDROID_OUT");
+    if want.os == "android" && waiting.is_some_and(|apk| android_package_ready(Path::new(&apk), &want.sha256)) {
+        return Ok(());
+    }
     let bytes = crate::update::download_with_progress(get, url)?;
     if want.size > 0 && bytes.len() as u64 != want.size {
         return Err(Error::crypto(format!(
@@ -484,6 +488,16 @@ fn copy_android_package(path: &Path, dest: &Path, sha256: &str) -> Result<()> {
     fs::copy(path, dest).map_err(|e| Error::storage(format!("copy apk: {e}")))?;
     *ANDROID_PACKAGE_SHA256.lock().unwrap_or_else(|e| e.into_inner()) = Some(sha256.to_owned());
     Ok(())
+}
+
+/// True when the APK the signed manifest names was already downloaded (Android had to be
+/// allowed to install it first, or the person said no): it need not be fetched again.
+fn android_package_ready(apk: &Path, sha256: &str) -> bool {
+    if !crate::update::sha256_file(apk).is_ok_and(|got| got == sha256) {
+        return false;
+    }
+    *ANDROID_PACKAGE_SHA256.lock().unwrap_or_else(|e| e.into_inner()) = Some(sha256.to_owned());
+    true
 }
 
 /// Checks, just before the package installer is given `apk`, that it is still the APK the
@@ -694,7 +708,10 @@ mod tests {
         fs::write(&staged, b"the real apk").unwrap();
         copy_android_package(&staged, &out, &sha256_bytes(b"the real apk")).unwrap();
         check_android_package(&out).unwrap();
+        assert!(android_package_ready(&out, &sha256_bytes(b"the real apk")), "not fetched again");
+        assert!(!android_package_ready(&out, &sha256_bytes(b"a newer apk")));
         fs::write(&out, b"another app").unwrap();
+        assert!(!android_package_ready(&out, &sha256_bytes(b"the real apk")));
         assert!(check_android_package(&out).is_err());
         let _ = fs::remove_dir_all(&dir);
     }

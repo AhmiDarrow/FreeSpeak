@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use remedy_ui::core::{Insets, Point, Rect, Size};
 use remedy_ui::layout::{Align, Justify, Length};
-use remedy_ui::paint::{Blend, Brush, Item, Path, Stop};
+use remedy_ui::paint::{Blend, Item};
 use remedy_ui::reactive::{untrack, Memo};
 use remedy_ui::stage::{scene, Anchor, Layer, Place as Hang, SceneOptions};
 use remedy_ui::style::{States, Style, Theme};
@@ -414,25 +414,24 @@ fn backdrop(hb: &Harbour) -> Canvas {
     c.gradient(0, 0, w, sea, &[0x050a18, 0x0a1430, 0x12204a, 0x1c3060, 0x24386a]);
     // Moon.
     let (mx, my) = (m + 170, m + 34);
-    for r in [20i32, 14] {
-        for y in -r..=r {
-            for x in -r..=r {
-                if x * x + y * y <= r * r && (x + y).rem_euclid(2) == 0 {
-                    c.set(mx + x, my + y, if r == 20 { 0x1a2c5a } else { 0x24386a });
+    let sky = c.clone();
+    c.disc(mx, my, 8, 0xf2eed8);
+    // The dark of the moon is the sky behind it.
+    for y in -8..=8 {
+        for x in -8..=8 {
+            if x * x + y * y <= 56 {
+                if let Some(behind) = sky.get(mx - 3 + x, my - 1 + y) {
+                    c.set(mx - 3 + x, my - 1 + y, behind);
                 }
             }
         }
     }
-    c.disc(mx, my, 8, 0xf2eed8);
-    c.disc(mx - 3, my - 1, 7, 0x1a2c5a);
+    c.haze(mx, my, 40, 40, 0x6a88c0, 0.4);
     // Clouds.
     for i in 0..7u64 {
         let (x, y) = ((fr(81, i) * w as f32) as i32, m + 10 + (fr(82, i) * (hb.sea - 70.0)) as i32);
         let len = 30 + (rnd(83, i) % 70) as i32;
-        c.rect(x, y, len, 3, 0x1e3058);
-        c.rect(x + 8, y - 3, len - 20, 3, 0x26406c);
-        c.rect(x + 14, y - 5, len / 3, 2, 0x2e4a7a);
-        c.dither(x - 4, y + 3, len + 8, 1, 0x1e3058, 0x16264a);
+        c.cloud(x, y, len, 0x345080);
     }
     // Far hills with a town's lights.
     for x in 0..w {
@@ -651,16 +650,17 @@ fn draw_live(cx: &mut PaintCx<'_>, hb: &Harbour, people: &[Person], now: Option<
         None => 420.0,
     };
     let spread = 0.12;
-    let (l, e1, e2) = (hb.lamp, Point::new(hb.lamp.x + (a - spread).cos() * len, hb.lamp.y + (a - spread).sin() * len), Point::new(hb.lamp.x + (a + spread).cos() * len, hb.lamp.y + (a + spread).sin() * len));
-    let mut path = Path::new();
-    path.move_to(Point::new(l.x, l.y - 3.0)).line_to(e1).line_to(e2).line_to(Point::new(l.x, l.y + 3.0)).close();
-    let end = Point::new(hb.lamp.x + a.cos() * len, hb.lamp.y + a.sin() * len);
-    cx.list.push(Item::PushLayer { opacity: 1.0, blend: Blend::Screen });
-    cx.list.push(Item::FillPath {
-        path,
-        brush: Brush::Linear { start: l, end, stops: vec![Stop { offset: 0.0, color: col(0x9affdc).with_alpha(0.5) }, Stop { offset: 1.0, color: col(0x9affdc).with_alpha(0.06) }] },
-        even_odd: false,
+    // One soft picture, turned: full in the middle, fading to the sides and the far end.
+    let wide = (spread * 1.5f32).tan();
+    let img = crate::themes::terrarium::kit::tex::make("harbor-beam", 320, 160, |x, y| {
+        let off = (y - 0.5) * 2.0 / x.max(0.01);
+        let side = (1.0 - off * off).max(0.0).powi(2);
+        col(0x9affdc).with_alpha(0.62 * side * (1.0 - x).powf(1.2) * (x * 30.0).min(1.0))
     });
+    cx.list.push(Item::PushLayer { opacity: 1.0, blend: Blend::Screen });
+    cx.list.push(Item::PushTransform(remedy_ui::paint::Affine::rotate(a).then(remedy_ui::paint::Affine::translate(remedy_ui::core::Vec2::new(hb.lamp.x, hb.lamp.y)))));
+    cx.list.push(Item::Image { image: img, rect: Rect::new(0.0, -len * wide, len, len * wide), radii: remedy_ui::core::CornerRadii::ZERO, sampling: remedy_ui::paint::Sampling::Linear });
+    cx.list.push(Item::PopTransform);
     cx.list.push(Item::PopLayer);
     if let Some(p) = target {
         kit::glow(cx, Point::new(p.x, p.y + 20.0), 34.0, 40.0, 0xc8fff0, 0.35);

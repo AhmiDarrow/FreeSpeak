@@ -512,7 +512,7 @@ pub fn skin_tiles(ui: &Ui, fs: &Fs) -> El {
             items.set(now);
         }
     });
-    let tiles = w::wrap(ui).gap(unit * 2.0).semantics(remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Group).label(t("Skin").to_owned()));
+    let tiles = w::wrap(ui).gap(unit * 2.0).semantics(remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Group).label(t("Colors").to_owned()));
     let (u, f) = (ui.clone(), fs.clone());
     let _ = w::for_each(&tiles, items, |(id, name)| (id.clone(), name.clone()), move |(id, name)| skin_tile(&u, &f, id, name));
     tiles
@@ -530,19 +530,24 @@ fn skin_tile(ui: &Ui, fs: &Fs, id: &str, name: &str) -> El {
     let tile = w::card(ui)
         .gap(unit)
         .padding(Insets::all(unit * 2.0))
-        .width(132.0)
+        // Two to a row on a phone.
+        .width(if cfg!(target_os = "android") { 108.0 } else { 132.0 })
         .focusable(true)
         .style(remedy_ui::style::StylePatch::default().background(theme.colors.panel).foreground(theme.colors.text))
         .child(w::text(ui, name.to_owned()).nowrap())
         .child(colors)
         .on_click(move || {
             let id = id1.clone();
-            f1.act(move |m| m.change_settings(|s| s.skin = id));
+            // Chosen colours show in every theme, also one with colours of its own.
+            f1.act(move |m| m.change_settings(|s| {
+                s.skin = id;
+                s.theme_colors = false;
+            }));
         });
     let t2 = tile.clone();
     let tile = tile.bind(move || {
         rev.get();
-        let on = f2.with(|m| m.settings.skin == id2);
+        let on = f2.with(|m| m.settings.skin == id2 && !(m.settings.theme_colors && crate::themes::has_own_colors(m)));
         t2.state(remedy_ui::style::States::SELECTED, on);
     });
     let label = name.to_owned();
@@ -917,6 +922,20 @@ fn keybinds(ui: &Ui, fs: &Fs) -> El {
 
 /// The tray, starting with the computer, and keys that work in games.
 fn background(ui: &Ui, fs: &Fs) -> El {
+    // A phone has no tray, sign-in or hotkeys: only whether a hub stays connected.
+    if cfg!(target_os = "android") {
+        return section(ui, t("Background and gaming"))
+            .opened()
+            .child(toggle_about(
+                ui,
+                fs,
+                t("Stay connected in the background"),
+                t("Messages arrive while FreeSpeak is out of sight. The microphone is used only while you are in voice."),
+                |s| s.stay_connected,
+                |s, v| s.stay_connected = v,
+            ))
+            .into();
+    }
     let unit = ui.theme().spacing.unit;
     let autostart = {
         let sig = model_value(

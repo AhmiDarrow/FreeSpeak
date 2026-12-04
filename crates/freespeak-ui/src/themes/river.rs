@@ -29,6 +29,7 @@ use crate::themes::terrarium::kit::{self, art, hash, mix, noise, pen, tex, Said}
 use crate::themes::MOVING_FPS;
 use crate::themes::ThemeInfo;
 use crate::tf;
+use crate::views::chat::Line;
 
 const ID: &str = "river";
 
@@ -45,7 +46,7 @@ pub fn info() -> ThemeInfo {
 }
 
 fn c(hex: &str) -> Color {
-    Color::from_hex(hex).unwrap_or(Color::BLACK)
+    crate::themes::palette::tint(Color::from_hex(hex).unwrap_or(Color::BLACK))
 }
 
 /// Night, teal water, violet branches.
@@ -190,7 +191,7 @@ fn stage(ui: &Ui, fs: &Fs, win: &Window) -> El {
     let river = w::row(ui).grow(1.0).fill_width().align(Align::Stretch).layout(|l| l.min_height = Length::Px(0.0)).child(main).child(pier(ui, fs));
     let art_el = w::canvas(ui, |cx| {
         let key = 0x51ce_u64 ^ ((cx.size.width as u64) << 20) ^ (cx.size.height as u64);
-        cx.cached(key, paint_river);
+        cx.cached(crate::themes::palette::salt() ^ key, paint_river);
     })
     .pass_through();
     let flow = w::canvas(ui, flow).pass_through().isolate_paint();
@@ -267,16 +268,21 @@ fn paint_river(cx: &mut PaintCx<'_>) {
     let (top, bottom) = bands(r.height());
     // The sky behind the far bank, then the banks of dark earth and grass.
     pen::rect(cx, r, 0.0, pen::linear(Point::ZERO, Point::new(0.0, r.height()), &[(0.0, c("#0c1022")), (0.45, c("#121433")), (1.0, c("#0a0c18"))]));
-    let earth = tex::make("river-earth", 320, 64, |x, y| {
-        let g = tex::fbm(5, x * 18.0, y * 5.0, 5);
-        let base = mix(c("#141428"), c("#24243f"), g);
-        let speck = tex::grain(6, x, y, 320) > 0.97;
-        if speck { mix(base, c("#4a4a72"), 0.5) } else { base }
-    });
-    let far = Rect::new(0.0, top - 70.0, r.width(), top + 6.0);
-    art::draw(cx, &earth, far, false);
-    let near = Rect::new(0.0, bottom - 6.0, r.width(), bottom + 80.0);
-    art::draw(cx, &earth, near, false);
+    // Earth at the water, the night away from it: each bank fades into the sky behind.
+    let earth = |near: bool| {
+        tex::make(if near { "river-earth-near" } else { "river-earth-far" }, 640, 96, move |x, y| {
+            let g = tex::fbm(5, x * 18.0, y * 5.0, 5);
+            let base = mix(c("#141428"), c("#24243f"), g);
+            let speck = tex::grain(6, x, y, 640) > 0.985;
+            let away = if near { 1.0 - y } else { y };
+            let k = (away * 1.5).min(1.0);
+            (if speck { mix(base, c("#4a4a72"), 0.5) } else { base }).with_alpha(k * k * (3.0 - 2.0 * k))
+        })
+    };
+    let far = Rect::new(0.0, top - 84.0, r.width(), top + 6.0);
+    art::draw(cx, &earth(false), far, false);
+    let near = Rect::new(0.0, bottom - 6.0, r.width(), bottom + 92.0);
+    art::draw(cx, &earth(true), near, false);
     // The water: deep in the middle, lighter at the shallows, with a moving-water texture.
     let water = Rect::new(0.0, top, r.width(), bottom);
     let ripple = tex::make("river-water", 512, 96, |x, y| {
@@ -307,7 +313,8 @@ fn paint_river(cx: &mut PaintCx<'_>) {
         let mut shape = lip.clone();
         shape.push(Point::new(r.width(), y0 + dir * 40.0));
         shape.push(Point::new(0.0, y0 + dir * 40.0));
-        pen::solid(cx, pen::poly(&shape, true), c("#1a1a33"));
+        let lip_at = |d: f32| Point::new(0.0, y0 + dir * d);
+        pen::fill(cx, pen::poly(&shape, true), pen::linear(lip_at(0.0), lip_at(40.0), &[(0.0, c("#1a1a33")), (0.4, c("#1a1a33").with_alpha(0.8)), (1.0, c("#1a1a33").with_alpha(0.0))]));
         pen::stroke(cx, pen::poly(&lip, false), 2.0, c("#2e2e52"));
         let foam: Vec<Point> = lip.iter().map(|p| Point::new(p.x, p.y - dir * 3.5)).collect();
         pen::stroke(cx, pen::smooth(&foam, false), 3.0, ink::foam().with_alpha(0.35));
@@ -466,19 +473,24 @@ fn stone(ui: &Ui, fs: &Fs, s: &Said) -> El {
             .child(w::text(ui, s.clock()).variant("small"));
         col = col.child(head);
     }
-    let body = w::column(ui).fill_width().layout(|l| l.max_height = Length::Px(118.0)).clip().child(kit::body(ui, fs, s));
+    let body = w::column(ui).fill_width().layout(|l| l.max_height = Length::Px(118.0)).clip().child(match &s.line {
+        // A file's controls are too tall for a stone: pressing it opens them.
+        Line::File(_) | Line::Transfer(_) => stage::file_thumb(ui, fs, &s.line, 190.0, 112.0).unwrap_or_else(|| w::text(ui, s.text.clone())),
+        _ => kit::body(ui, fs, s),
+    });
     col = col.child(body);
     let spoken = format!("{} {}", s.clock(), s.spoken());
-    ui.el("river_stone")
+    let stone = ui.el("river_stone")
         .padding(Insets { top: unit * 4.0, bottom: unit * 5.0, start: unit * 5.0, end: unit * 5.0 })
         .paint(move |cx| {
             let r = Rect::from_origin_size(Point::ZERO, cx.size);
             if !art::nine(cx, ID, if system { "pebble" } else { "stone" }, 40, r) {
-                cx.cached(seed ^ ((cx.size.width as u64) << 32) ^ ((cx.size.height as u64) << 16), |cx| draw_stone(cx, r, seed, system));
+                cx.cached(crate::themes::palette::salt() ^ (seed ^ ((cx.size.width as u64) << 32) ^ ((cx.size.height as u64) << 16)), |cx| draw_stone(cx, r, seed, system));
             }
         })
         .child(col)
-        .semantics(remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::ListItem).label(spoken))
+        .semantics(remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::ListItem).label(spoken.clone()));
+    stage::file_opens(fs, stone, &s.line, spoken)
 }
 
 /// A smooth river stone filling `r`: an irregular rounded outline, lit from the top left,
@@ -634,7 +646,8 @@ fn pier(ui: &Ui, fs: &Fs) -> El {
         }
         let mut col = w::column(&u).fill_width().align(Align::Center).gap(unit * 2.0).layout(|l| l.min_height = Length::Px(0.0)).child(sign);
         if room.is_none() {
-            col = col.child(w::text(&u, t("Follow a branch to a voice node to step onto the pier.")).variant("small"));
+            col = col.child(w::text(&u, t("Follow a branch to a voice node to step onto the pier.")).variant("small")
+                .style(StylePatch::new().background(c("#2a1a0e")).radius(8.0).padding(Insets::symmetric(unit, unit * 2.0))));
         }
         col.child(w::scroll(&u).fill_width().child(grid))
     });
@@ -650,7 +663,7 @@ fn pier(ui: &Ui, fs: &Fs) -> El {
             let r = Rect::from_origin_size(Point::ZERO, cx.size);
             let key = 0x91e7_u64 ^ ((cx.size.width as u64) << 20) ^ (cx.size.height as u64);
             if !art::slot(cx, ID, "pier", r) {
-                cx.cached(key, |cx| draw_pier(cx, r));
+                cx.cached(crate::themes::palette::salt() ^ key, |cx| draw_pier(cx, r));
             }
         })
         .child(deck)
@@ -671,9 +684,11 @@ fn draw_pier(cx: &mut PaintCx<'_>, r: Rect) {
     }
     // The deck's shadow on the water, then the planks.
     pen::rect(cx, Rect::new(deck.min.x + 10.0, deck.min.y + 14.0, deck.max.x + 10.0, deck.max.y + 14.0), 8.0, Brush::Solid(Color::BLACK.with_alpha(0.4)));
-    let grain = tex::make("river-planks", 64, 256, |x, y| {
+    // Planks lie along the pier, and so does their grain.
+    let grain = tex::make("river-planks", 256, 384, |x, y| {
         let plank = (x * 6.0).floor();
-        let g = tex::fbm(91 + plank as u32, x * 4.0, y * 30.0, 4);
+        let bend = tex::fbm(71 + plank as u32, x * 4.0, y * 4.0, 2) * 4.0;
+        let g = tex::fbm(91 + plank as u32, x * 60.0 + bend, y * 3.5, 3) * 0.75 + tex::fbm(81 + plank as u32, plank, y * 1.5, 1) * 0.25;
         let seam = ((x * 6.0).fract() < 0.06) as u8 as f32;
         let base = mix(c("#5a3a22"), c("#946640"), g);
         mix(base, c("#1e120a"), seam * 0.85)
@@ -781,7 +796,7 @@ fn branch(ui: &Ui, fs: &Fs, r: &Room, far: bool) -> El {
             return;
         }
         let key = seed ^ u64::from(far) ^ (u64::from(here) << 1) ^ ((count as u64) << 4) ^ (u64::from(unread > 0) << 2);
-        cx.cached(key, |cx| draw_branch(cx, rect, seed, far, here, voice, count, unread));
+        cx.cached(crate::themes::palette::salt() ^ key, |cx| draw_branch(cx, rect, seed, far, here, voice, count, unread));
     })
     .width(150.0)
     .height(58.0);

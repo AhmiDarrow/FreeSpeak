@@ -50,6 +50,14 @@ fn setup_process(app: &AndroidApp) {
         Some(app) => install_apk(&app, &apk.to_path_buf()),
         None => Err("the activity is not running".into()),
     });
+    freespeak_ui::background::set_put_away(|| {
+        let moved = current_app().and_then(|app| {
+            with_jni(&app, |env, activity| {
+                env.call_method(&activity, jni_str!("moveTaskToBack"), jni_sig!("(Z)Z"), &[JValue::Bool(true)])?.z()
+            })
+        });
+        moved == Some(true)
+    });
     android_logger_stub();
     if let Some(p) = app.internal_data_path() {
         // SAFETY: single-threaded at startup, before other threads exist.

@@ -57,6 +57,8 @@ const SKIP: &[&str] = &[
     "connections.old.log",
     "inbound",
     "transfers",
+    // A hub's kept files: gigabytes, and its messages are kept without them.
+    "room-files",
     "avatars",
     "bot-audit.log",
     "last-launch-error.txt",

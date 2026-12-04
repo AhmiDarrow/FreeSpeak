@@ -985,6 +985,29 @@ impl TransferManager {
         Ok(if held { TransferEvent::Held(man) } else { TransferEvent::Offered(man) })
     }
 
+    /// A file from a room's history, which `sender` sent some time ago. One already here is
+    /// [`TransferEvent::Completed`]; otherwise it is taken as a new offer is, and asked for
+    /// at once, as nobody is sending it.
+    pub fn recall(&mut self, man: Manifest, sender: u32) -> Result<TransferEvent> {
+        let id = man.id;
+        if let Some(ob) = self.outbound.get(&id.0) {
+            return Ok(TransferEvent::Completed { id, path: ob.path.clone(), manifest: man });
+        }
+        let dir = self.root.join(id.hex());
+        let dest = contained_join(&dir, &man.name)?;
+        let here = !self.inbound.contains_key(&id.0) && !old_partial(&dir) && fs::metadata(&dest).is_ok_and(|m| m.is_file() && m.len() == man.total_len);
+        if here {
+            return Ok(TransferEvent::Completed { id, path: dest, manifest: man });
+        }
+        let key = man.key;
+        let ev = self.on_manifest(man, key, sender)?;
+        if let Some(ib) = self.inbound.get_mut(&id.0).filter(|ib| ib.have.is_empty()) {
+            let now = std::time::Instant::now();
+            ib.progress_at = now.checked_sub(STALL_AFTER).unwrap_or(now);
+        }
+        Ok(ev)
+    }
+
     pub fn on_chunk(
         &mut self,
         id: TransferId,

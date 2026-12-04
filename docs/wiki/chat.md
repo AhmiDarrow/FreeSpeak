@@ -8,7 +8,7 @@ Every hub has text nodes. Each message is encrypted on your device before it is 
 2. Type in the box at the bottom.
 3. Press **Enter** or **Send**.
 
-Press **Shift + Enter** to start a new line without sending.
+Press **Shift + Enter** or **Ctrl + Enter** (**Command + Enter** on macOS) to start a new line without sending. On a phone, the keyboard's Enter key sends too: use **+ → New line**.
 
 If you usually write several paragraphs, turn on **Settings → Chat → Enter starts a new line**. Enter then adds a line to your draft. Press **Ctrl + Enter** (**Command + Enter** on macOS) or click **Send** when you're ready. The same keys work when replying or editing. This preference is saved on your device for every hub.
 
@@ -108,6 +108,8 @@ Settings → Chat → **Files other people send** decides what happens:
 - **Take pictures, ask for the rest** (default): pictures up to 8 MiB show in the chat by themselves. Other files wait for you.
 - **Ask every time**.
 - **Take everything**.
+
+In a node that shows older messages, pictures and files are there for you also when you were away or joined later, and when their sender has left: the host keeps them, encrypted. Elsewhere a file comes from its sender, who has to be connected.
 
 A file you have not accepted is not stored on your device. Press **Accept** to receive it or **Decline** to refuse it. When it has arrived, press **Save** to keep it somewhere of your choosing. On the device hosting the space, received files are removed from FreeSpeak's data folder after 7 days by default.
 

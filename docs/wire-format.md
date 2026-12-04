@@ -339,7 +339,14 @@ magic `FSMLS` `0x01` `0x00` `0x00`, a count of key/value pairs from OpenMLS
 | 18 | screen share control | Start, stop, and keyframe request for a screen share (see Screen share) |
 
 There is no protocol-wide attachment size cap. A host policy (default 100 MiB,
-0 = unlimited) bounds transfers. `MAX_PAYLOAD` on the wire is unchanged (8 MiB).
+0 = unlimited) bounds transfers.
+
+In a text node with history the host keeps a file's sealed message and its sealed
+pieces as they were relayed. A history page (type `history`) carries the message of each
+file it has whole, and a `request` (type 7) from a member who may read the node back is
+answered by the host itself, to that member alone, with the pieces from `index` on, in
+frames that name the file's sender. Any other `request` goes to the sender as before. An
+older device ignores files in history, and an older host keeps none. `MAX_PAYLOAD` on the wire is unchanged (8 MiB).
 
 ## Screen share
 

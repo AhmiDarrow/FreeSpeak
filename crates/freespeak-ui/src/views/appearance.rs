@@ -348,9 +348,18 @@ pub fn tab(ui: &Ui, fs: &Fs) -> El {
         .child(s::help(ui, t("Subpixel text uses the red, green and blue stripes of each pixel for three times the detail across, like ClearType. Like Windows follows your ClearType setting. Grayscale suits screens that are rotated or not striped.")));
     // The ring is shown unless hidden; the switch says it the other way round.
     let show_ring = s::setting(fs, |s| !s.ring_hidden, |s, v| s.ring_hidden = !v);
+    let (settings, rooms, f1, f2, u) = (fs.revs.settings, fs.revs.rooms, fs.clone(), fs.clone(), ui.clone());
+    let own_colors = remedy_ui::show(ui, move || {
+        settings.get();
+        rooms.get();
+        f1.with(crate::themes::has_own_colors)
+    }, move || s::toggle(&u, &f2, t("Use the theme's own colors"), |s| s.theme_colors, |s, v| s.theme_colors = v))
+    .el();
     let skin_part = w::column(ui)
         .fill_width()
         .gap(unit * 3.0)
+        .child(s::help(ui, t("Any colors work with any theme. Pick one here and it stays as you change themes.")))
+        .child(own_colors)
         .child(s::help(ui, t("Skins are plain-text .fskin files. Nothing in a skin is executed. See docs/skins.md.")))
         .child(s::skin_tiles(ui, fs));
     let sec = |title: &str| s::section(ui, title);
@@ -364,11 +373,16 @@ pub fn tab(ui: &Ui, fs: &Fs) -> El {
         s::section(&u, t("The ring")).child(w::row(&u).fill_width().child(w::switch(&u, t("Show the ring of people while I am in a voice node"), show_ring))).into()
     })
     .el();
-    w::column(ui)
-        .fill_width()
-        .gap(unit * 6.0)
-        // Open on arrival: the Theme button in every theme lands here.
-        .child(sec(t("Theme")).opened().child(theme_part(ui, fs)))
+    let page = w::column(ui).fill_width().gap(unit * 6.0);
+    // Open on arrival: the Theme button in every theme lands here.
+    let theme = sec(t("Theme")).opened().child(theme_part(ui, fs));
+    // A phone shows one theme to a row, screens of them: below those nobody finds the colors.
+    let page = if cfg!(target_os = "android") {
+        page.child(sec(t("Colors")).child(skin_part)).child(theme)
+    } else {
+        page.child(theme).child(sec(t("Colors")).opened().child(skin_part))
+    };
+    page
         .child(sec(t("Animated backgrounds")).child(backgrounds_part(ui, fs)))
         .child(sec(t("Interface size")).child(s::zoom_choice(ui, fs))
             .child(s::toggle(ui, fs, t("Stronger contrast"), |s| s.stronger_contrast, |s, v| s.stronger_contrast = v))
@@ -388,7 +402,6 @@ pub fn tab(ui: &Ui, fs: &Fs) -> El {
             .child(s::slider_setting(ui, fs, t("Stacked chat height"), (25.0, 60.0, 1.0),
                 |s| f64::from(s.chat_stack_percent), |s, v| s.chat_stack_percent = v.round() as u8, |v| format!("{v:.0}%")))
             .child(super::workspaces::settings(ui, fs)))
-        .child(sec(t("Skin")).child(skin_part))
         .child(sec(t("Fonts")).child(fonts))
         .child(ring)
         .child(sec(t("Editor / preview")).child(editor(ui, fs)))
@@ -637,7 +650,7 @@ fn theme_tile(ui: &Ui, fs: &Fs, info: &'static crate::themes::ThemeInfo) -> El {
     let rev = fs.revs.settings;
     // Its look: the skin in use, then the theme's own tokens.
     let mut theme = fs.with(crate::app::theme_for);
-    (info.tune)(&mut theme);
+    crate::themes::palette::own(|| (info.tune)(&mut theme));
     let swatch = |c: remedy_ui::core::Color| ui.el("swatch").width(14.0).height(14.0).style(StylePatch::default().background(c).radius(7.0));
     let colors = w::row(ui).gap(unit).child(swatch(theme.colors.bg)).child(swatch(theme.colors.panel)).child(swatch(theme.colors.accent)).child(swatch(theme.colors.text));
     let (f1, f2) = (fs.clone(), fs.clone());

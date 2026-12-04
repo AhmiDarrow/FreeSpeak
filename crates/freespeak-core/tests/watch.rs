@@ -49,6 +49,7 @@ fn unwatched_rooms_with_history_bring_counts_not_messages() {
     // Room 1 keeps history; a second text room does not.
     host.apply_room_op(RoomOp::SetHistory { id: 1, on: true }).unwrap();
     host.apply_room_op(RoomOp::Create { name: "off-topic".into(), kind: RoomKind::Text, max_users: 0 }).unwrap();
+    host.apply_room_op(RoomOp::SetHistory { id: 3, on: false }).unwrap();
     let invite = host.issue_invite(3600, 4).unwrap().to_string_token();
     client::join(root.join("ann"), &invite, Some("ann".into())).unwrap();
     client::join(root.join("ben"), &invite, Some("ben".into())).unwrap();

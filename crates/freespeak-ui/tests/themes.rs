@@ -180,6 +180,8 @@ fn check_theme(app: &mut TestApp, fs: &Fs, id: &str, size: &str) {
         session(fs, |s| s.messages.len())
     );
 
+    files_show(app, fs, &what);
+
     // Accessibility.
     let Some(ui) = app.ui() else { unreachable!("the window is open") };
     let problems = remedy_ui::devtools::audit(&ui);
@@ -210,6 +212,61 @@ fn check_theme(app: &mut TestApp, fs: &Fs, id: &str, size: &str) {
         settle(app, 4);
         assert_eq!(fs.with(|m| freespeak_ui::themes::current(m).id), "traditional", "{what}: Ctrl+Shift+T is the way back");
     }
+}
+
+/// Runs frames until `ready`, for five seconds at most; whether it became so.
+fn wait_for(app: &mut TestApp, ready: impl Fn(&TestApp) -> bool) -> bool {
+    let start = std::time::Instant::now();
+    while !ready(app) {
+        if start.elapsed() > Duration::from_secs(5) {
+            return false;
+        }
+        app.frames(1);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+/// A file can be taken and its sender sees the picture they sent, in the chat or one press
+/// away from its line.
+fn files_show(app: &mut TestApp, fs: &Fs, what: &str) {
+    let (offered, sent) = (format!("plan-{}.zip", what.replace([' ', ':'], "-")), format!("photo-{}.png", what.replace([' ', ':'], "-")));
+    let picture = std::env::temp_dir().join(format!("{}-{sent}", std::process::id()));
+    std::fs::write(&picture, freespeak_core::avatar::default_png("a-key").expect("pixels")).expect("a picture");
+    let (name, path, png) = (offered.clone(), picture.clone(), sent.clone());
+    fs.act(move |m| {
+        let id = freespeak_core::transfer::TransferId::new().expect("an id");
+        let man = freespeak_core::transfer::plan_manifest(id, &name, "application/zip", 5000, [7; 32], 0, 65536).expect("a file");
+        let Screen::Session(s) = &mut m.screen else { panic!("in a hub") };
+        let own = s.own_leaf;
+        freespeak_ui::model::apply_transfer(s, freespeak_core::transfer::TransferEvent::Held(man), own + 900, "Ann".into(), "ann-key".into(), own);
+        let _ = std::fs::copy(&path, path.with_file_name(&png));
+        m.send_path(&path.with_file_name(&png));
+    });
+    // The picture is read off the UI thread, and earlier themes' files are in the chat too:
+    // wait for these two.
+    for file in [&offered, &sent] {
+        wait_for(app, |app| names(app).iter().any(|(_, n)| n.contains(&file.to_lowercase())));
+    }
+    settle(app, 10);
+    for (file, wants) in [(&offered, "accept"), (&sent, "cancel")] {
+        let opened = !has(app, wants);
+        if opened {
+            assert!(press_named(app, file), "{what}: {file} is in the chat to press; names: {:?}", names(app));
+            settle(app, 4);
+        }
+        assert!(has(app, wants), "{what}: {wants:?} for {file}; names: {:?}", names(app));
+        if file == &sent {
+            let shown = wait_for(app, |app| names(app).iter().any(|(r, n)| *r == Role::Image && n.contains(&sent.to_lowercase())));
+            assert!(shown, "{what}: the picture sent from here shows; names: {:?}", names(app));
+        }
+        if opened {
+            app.key(KeyEvent::press(Key::Escape));
+            settle(app, 3);
+        }
+    }
+    let _ = std::fs::remove_file(picture.with_file_name(&sent));
+    let _ = std::fs::remove_file(picture);
 }
 
 fn every_theme(size: &str) {

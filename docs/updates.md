@@ -29,6 +29,9 @@ Rust FFI (`extern "system"`), so pointers are the width of the process.
 
 ## How to use it
 
+- FreeSpeak looks for a newer version once a day while it runs, and says so when there is
+  one. It asks only the GitHub releases page, downloads nothing, and can be turned off in
+  Settings → About → **Check for updates automatically**.
 - In the app, open Settings → About → **Check for updates**. Choose **Install update**
   to verify and apply a newer package. On Android, confirm the update in the system
   installer. Android may ask you to allow installs from FreeSpeak first.
@@ -58,7 +61,7 @@ binary (`--version` and `--smoke`).
 
 ## What is not in this path
 
-- There is no background silent install on first launch. You choose
+- There is no silent install: the daily check only tells you. You choose
   **Install update** (or `--apply-update`).
 - Source builds have no package to apply. Linux packages do update, through
   the signed manifest below: a `.deb` is installed with `dpkg -i` (asking

@@ -336,6 +336,10 @@ pub fn steps(work: &Path) -> Vec<Step> {
             fs.act(|m| {
                 m.settings.onboarded = true;
                 m.persist();
+                // Any free port, also where a hub already runs.
+                if let Screen::FirstRun(fr) = &mut m.screen {
+                    fr.bind = "127.0.0.1:0".into();
+                }
                 m.host_settings.bind = "127.0.0.1:0".into();
                 m.start_host();
             })

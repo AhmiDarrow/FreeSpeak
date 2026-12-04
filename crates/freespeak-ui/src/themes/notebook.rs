@@ -53,7 +53,7 @@ pub fn info() -> ThemeInfo {
 }
 
 fn rgb(hex: u32) -> Color {
-    Color::rgba8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8, 255)
+    crate::themes::palette::tint(Color::rgba8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8, 255))
 }
 
 /// The paper, the inks and the desk.
@@ -155,7 +155,7 @@ fn book(ui: &Ui, fs: &Fs, win: &Window, wide: bool) -> El {
 fn desk(cx: &mut PaintCx<'_>, wide: bool, tabs_on_right: bool) {
     let size = cx.size;
     let key = 0x6e6f_7465_0000 ^ u64::from(wide) ^ (u64::from(tabs_on_right) << 1) ^ ((size.width as u64) << 20) ^ ((size.height as u64) << 40);
-    cx.cached(key, |cx| {
+    cx.cached(crate::themes::palette::salt() ^ key, |cx| {
         let full = Rect::new(0.0, 0.0, size.width, size.height);
         if kit::draw_slot(cx, THEME, "desk", full) {
             return;
@@ -190,7 +190,7 @@ fn paper(cx: &mut PaintCx<'_>, margin_x: f32) {
     let size = cx.size;
     let rtl = cx.rtl;
     let key = 0x7061_7065_7200 ^ ((size.width as u64) << 16) ^ ((size.height as u64) << 36) ^ (margin_x as u64) ^ (u64::from(rtl) << 8);
-    cx.cached(key, |cx| {
+    cx.cached(crate::themes::palette::salt() ^ key, |cx| {
         let full = Rect::new(0.0, 0.0, size.width, size.height);
         if kit::draw_nine(cx, THEME, "page", 40, 40.0, full) {
             return;
@@ -556,7 +556,7 @@ fn ink_buttons(el: El) -> El {
 pub fn wax_seal(cx: &mut PaintCx<'_>) {
     let s = cx.size.width.min(cx.size.height);
     let key = 0x7761_7800 ^ (s as u64);
-    cx.cached(key, |cx| {
+    cx.cached(crate::themes::palette::salt() ^ key, |cx| {
         let c = Point::new(s / 2.0, s / 2.0);
         if kit::draw_slot(cx, THEME, "wax_seal", Rect::new(0.0, 0.0, s, s)) {
             return;
@@ -923,7 +923,7 @@ fn written(ui: &Ui, fs: &Fs, l: &crate::views::chat::Line, wide: bool) -> Option
     let name = w::text(ui, who).nowrap().truncate().style(StylePatch::new().foreground(ink::purple()).weight(700.0));
     let body = match l {
         crate::views::chat::Line::Text(x) => stage::message(ui, fs, x),
-        _ => w::text(ui, words),
+        _ => stage::file(ui, fs, l).unwrap_or_else(|| w::text(ui, words)),
     };
     let right = w::column(ui).grow(1.0).layout(|l| l.min_width = Length::Px(0.0)).gap(unit * 0.5).child(name).child(body);
     Some(w::row(ui).fill_width().gap(unit * 2.0).align(Align::Start).child(time).child(right))

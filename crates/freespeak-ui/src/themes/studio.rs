@@ -587,8 +587,11 @@ fn clip(ui: &Ui, fs: &Fs, c: &Clip) -> El {
             cx.list.border(r, rad, 1.0, hue.mix_oklab(Color::WHITE, 0.2));
         })
         .child(w::text(ui, head_text).truncate().style(StylePatch::new().foreground(fg).text_size(th.type_scale.small).weight(700.0)))
-        .child(w::text(ui, said.clone()).style(StylePatch::new().foreground(fg)).layout(|l| l.max_height = Length::Px(40.0)).clip());
-    let block = block.semantics(Semantics::new(Role::ListItem).label(if c.msg.name.is_empty() { said.clone() } else { format!("{}, {}: {}", c.msg.name, time, said) }));
+        .child(stage::file_thumb(ui, fs, &c.msg.line, c.width - unit * 5.0, 40.0)
+            .unwrap_or_else(|| w::text(ui, said.clone()).style(StylePatch::new().foreground(fg)).layout(|l| l.max_height = Length::Px(40.0)).clip()));
+    let spoken = if c.msg.name.is_empty() { said.clone() } else { format!("{}, {}: {}", c.msg.name, time, said) };
+    let block = block.semantics(Semantics::new(Role::ListItem).label(spoken.clone()));
+    let block = stage::file_opens(fs, block, &c.msg.line, spoken);
     w::tooltip(&block, said);
     let mut col = w::column(ui).gap(0.0).align(Align::Start).child(block);
     if let Line::Text(l) = &c.msg.line {

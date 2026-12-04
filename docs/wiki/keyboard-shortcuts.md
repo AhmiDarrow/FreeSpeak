@@ -18,7 +18,7 @@ In the quick switcher, use **Show** to choose a destination type. With **All des
 
 ## Writing messages
 
-- **Enter**: send by default. With **Settings → Chat → Enter starts a new line** turned on, Enter adds a line and **Ctrl + Enter** (**Command + Enter** on macOS) sends.
+- **Enter**: send by default; **Shift + Enter** or **Ctrl + Enter** (**Command + Enter** on macOS) adds a line. With **Settings → Chat → Enter starts a new line** turned on, Enter adds a line and **Ctrl + Enter** (**Command + Enter** on macOS) sends.
 - **Shift + Enter**: new line.
 - **Tab**: finish an emoji name you started with `:`.
 - **Up arrow** in an empty message box: edit your last message.

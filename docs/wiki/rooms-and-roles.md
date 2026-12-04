@@ -65,9 +65,11 @@ A member can be let into one node whatever their role: they may see it, join it,
 
 ### Node history
 
-The host keeps what is said in each text node, encrypted so only the node's readers can open it, for as long as **Chat retention** in Host settings says (0 keeps everything). Whether members can read back messages from before they arrived is a switch per node, **off** by default: a new member sees only what is said after they join.
+Whoever can open a text node sees what is in it: its older messages, pictures and files too, also from before they joined and while they were away. The host keeps them encrypted, so only the node's readers can open them, for as long as **Chat retention** in Host settings says (0 keeps everything).
 
-Turn it on for nodes where everyone should be able to catch up, such as announcements or general chat. Members who may view the node can then scroll back through its history. Only someone with **Manage nodes** can change this switch. "Members can rename and delete nodes" does not include it.
+Each text node has a switch for this. On Home, open the hub's **More** menu, then **Hub settings → General → Nodes**: the switches are under **Show older messages and files to everyone who can open the node**. The same place in Settings → Host sets it for new hubs. It is **on** for text nodes made with FreeSpeak 0.7.1 or newer. Nodes from before keep what they had, which was off unless it was turned on. While it is off the host keeps nothing said there, and a new member sees only what comes after they join. Turning it on later does not bring back what was said before.
+
+Files take space on the host: **Files kept for people who were away**, under **Host type** beside it, limits it (2 GiB; one member may use a quarter of it). Past the limit the oldest files go, and a file larger than a member's share is not kept: it reaches whoever is there while its sender is. Only someone with **Manage nodes** can change a node's switch. "Members can rename and delete nodes" does not include it.
 
 On a server, type `/room-history <room> on` (or `off`) into `freespeak-server`. Deleting a node deletes its history.
 

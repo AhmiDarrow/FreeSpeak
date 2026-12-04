@@ -39,7 +39,8 @@ if [[ -n "${FREESPEAK_CARGO_FEATURES:-}" ]]; then
   FEATURE_ARGS=(--features "$FREESPEAK_CARGO_FEATURES")
   echo "cargo features: $FREESPEAK_CARGO_FEATURES"
 fi
-env FREESPEAK_AUDIO="${FREESPEAK_AUDIO:-}" cargo ndk "${NDK_ARGS[@]}" \
+# Nothing on a phone reads the symbols.
+env FREESPEAK_AUDIO="${FREESPEAK_AUDIO:-}" CARGO_PROFILE_RELEASE_STRIP=symbols cargo ndk "${NDK_ARGS[@]}" \
   -o "$JNI" \
   build --locked --release -p freespeak-cli "${FEATURE_ARGS[@]}"
 popd >/dev/null
