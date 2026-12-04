@@ -4,7 +4,45 @@ FreeSpeak follows `major.minor.patch`. A newer minor version can talk to the
 one before it; where something only works when both sides are new, the entry
 says so.
 
-## Unreleased
+## 0.7.1
+
+### See everything in a node
+
+- Whoever can open a text node sees what is in it: older messages, pictures and files, also
+  from before they joined or while they were away, and after a file's sender has left. The
+  host keeps files encrypted, up to a size you set in Host settings. Both the host and your
+  device need this version for files. New text nodes have it on, and each has a switch; nodes
+  you already have keep what they had.
+- A picture you send shows in your own chat too.
+- Files can be accepted, saved and seen in every theme. Nine of them showed only the name.
+- A file you sent says **Sent** once it is on its way, instead of offering Pause for good.
+
+### Better on Android
+
+- FreeSpeak stays connected while you are in a hub, so messages arrive with the screen off or
+  another app open. The microphone is used only while you are in voice. A quiet notification
+  shows it, and Settings, General can turn it off.
+- Back puts FreeSpeak away and keeps you in the hub; **Leave hub** leaves it.
+- Enter sends your message. **+**, **New line** starts another line. On a computer,
+  Ctrl+Enter (Command+Enter) now starts one too, as Shift+Enter does.
+- Menus open at their button and clear of the system's bars.
+- An update that had to wait for your permission is not downloaded again, and its progress
+  bar stays inside its pane.
+
+### Your colors, and smoother themes
+
+- Any colors work with any theme. Settings, Appearance, **Colors** sits with the theme
+  picker, and the nine themes that kept their own colors now take yours. **Use the theme's
+  own colors** puts a theme back as it was drawn. The theme and colors in use are marked.
+- Campfire, Harbor, Treehouse and the other painted themes: glows fade out smoothly, without
+  rings, and no pale box shows around what you can press.
+
+### Also
+
+- FreeSpeak looks for a newer version once a day and tells you. Nothing installs until you
+  choose to, and Settings, About can turn the check off.
+- An invite link opens the join screen even after an earlier invite failed. One that comes
+  while you are in a hub is kept, and FreeSpeak says so.
 
 ## 0.7.0
 
