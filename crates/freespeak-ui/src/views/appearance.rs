@@ -429,7 +429,7 @@ fn backgrounds_part(ui: &Ui, fs: &Fs) -> El {
         .gap(unit * 3.0)
         .child(w::field(ui, t("Backdrop"), s::choice(ui, fs, t("Backdrop"), backdrops, |s| s.prism_backdrop, |s, v| s.prism_backdrop = v)))
         .child(w::field(ui, t("Backdrop quality"), s::segmented(ui, fs, t("Backdrop quality"), qualities, |s| s.backdrop_quality, |s, v| s.backdrop_quality = v)))
-        .child(s::help(ui, t("A living picture behind the whole app, drawn by the graphics card at a fraction of the window's size and a few dozen frames a second. Auto picks High with a graphics card, Low on battery, and a still picture without one. Off shows it as a picture.")))
+        .child(s::help(ui, t("A living picture behind the whole app, drawn by the graphics card at a fraction of the window's size and blended smoothly up to it. Auto picks High on a dedicated graphics card, a little less on a built-in one, Low on battery, and a still picture without a graphics card. It slows down while you are away. Off shows it as a picture.")))
         .child(w::field(ui, t("Animated backgrounds"), s::segmented(ui, fs, t("Animated backgrounds"), modes, |s| s.animated_backgrounds, |s, v| s.animated_backgrounds = v)))
         .child(s::help(ui, t("Full moves the scene smoothly. Light moves it less often, with fewer effects. Still shows it as a picture. Nothing moves while FreeSpeak is minimized or hidden, or when Reduce motion is on.")))
         .child(s::toggle_about(
