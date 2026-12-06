@@ -425,6 +425,10 @@ pub struct Settings {
     pub backgrounds_slow_unfocused: bool,
     /// Animated backgrounds hold still while the computer runs on battery or saves power.
     pub backgrounds_still_on_battery: bool,
+    /// The Prism backdrop drawn behind the whole app (Settings → Appearance → Backdrop).
+    pub prism_backdrop: PrismBackdrop,
+    /// How much the backdrop may cost: Auto, High, Low or Off (a still picture).
+    pub backdrop_quality: BackdropQuality,
     /// Skin tone for emoji that have one: 0 is the default yellow, 1 to 5 light to dark.
     pub emoji_tone: u8,
     /// Recently used emoji names, newest first.
@@ -582,6 +586,8 @@ impl Default for Settings {
             home_collections: Vec::new(),
             node_shortcuts: BTreeMap::new(),
             animated_backgrounds: AnimatedBackgrounds::Full,
+            prism_backdrop: PrismBackdrop::Aurora,
+            backdrop_quality: BackdropQuality::Auto,
             backgrounds_slow_unfocused: true,
             backgrounds_still_on_battery: false,
             emoji_tone: 0,
@@ -811,6 +817,8 @@ impl Settings {
                     }
                 }
                 "animated_backgrounds" => s.animated_backgrounds = AnimatedBackgrounds::parse(v),
+                "prism_backdrop" => s.prism_backdrop = PrismBackdrop::parse(v),
+                "backdrop_quality" => s.backdrop_quality = BackdropQuality::parse(v),
                 "backgrounds_slow_unfocused" => s.backgrounds_slow_unfocused = parse_bool(v),
                 "backgrounds_still_on_battery" => s.backgrounds_still_on_battery = parse_bool(v),
                 "emoji_tone" => s.emoji_tone = v.parse::<u8>().unwrap_or(0).min(5),
@@ -1054,6 +1062,8 @@ impl Settings {
             }
         }
         out.push_str(&format!("animated_backgrounds={}\n", self.animated_backgrounds.as_str()));
+        out.push_str(&format!("prism_backdrop={}\n", self.prism_backdrop.as_str()));
+        out.push_str(&format!("backdrop_quality={}\n", self.backdrop_quality.as_str()));
         out.push_str(&format!("backgrounds_slow_unfocused={}\n", u8::from(self.backgrounds_slow_unfocused)));
         out.push_str(&format!("backgrounds_still_on_battery={}\n", u8::from(self.backgrounds_still_on_battery)));
         out.push_str(&format!("emoji_tone={}\n", self.emoji_tone));
@@ -1229,6 +1239,94 @@ fn unquote(v: &str) -> String {
     }
 }
 
+/// The Prism backdrop behind the whole app: one of RemedyUI's built-in effects, or none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PrismBackdrop {
+    /// No backdrop: the theme's own background.
+    None,
+    /// Northern lights drifting across a night sky.
+    #[default]
+    Aurora,
+    /// Flames and sparks rising from the bottom of the window.
+    Flames,
+    /// Slow clouds of glowing gas.
+    Nebula,
+    /// Soft colors blending into each other.
+    Silk,
+    /// Clouds drifting across the sky.
+    Clouds,
+}
+
+impl PrismBackdrop {
+    /// Every backdrop, in the order the settings offer them.
+    pub const ALL: [PrismBackdrop; 6] =
+        [PrismBackdrop::None, PrismBackdrop::Aurora, PrismBackdrop::Flames, PrismBackdrop::Nebula, PrismBackdrop::Silk, PrismBackdrop::Clouds];
+
+    /// The name saved in the settings file.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PrismBackdrop::None => "none",
+            PrismBackdrop::Aurora => "aurora",
+            PrismBackdrop::Flames => "flames",
+            PrismBackdrop::Nebula => "nebula",
+            PrismBackdrop::Silk => "silk",
+            PrismBackdrop::Clouds => "clouds",
+        }
+    }
+
+    /// From a saved name; anything unknown is the default.
+    pub fn parse(v: &str) -> Self {
+        PrismBackdrop::ALL.into_iter().find(|b| b.as_str() == v.trim()).unwrap_or_default()
+    }
+
+    /// The RemedyUI effect it draws (`None` for no backdrop).
+    pub fn effect(self) -> Option<&'static str> {
+        match self {
+            PrismBackdrop::None => None,
+            PrismBackdrop::Aurora => Some("aurora"),
+            PrismBackdrop::Flames => Some("fire"),
+            PrismBackdrop::Nebula => Some("nebula"),
+            PrismBackdrop::Silk => Some("mesh_gradient"),
+            PrismBackdrop::Clouds => Some("clouds"),
+        }
+    }
+}
+
+/// How much the Prism backdrop may cost.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BackdropQuality {
+    /// Picked from the computer: High on a graphics card, Low on battery or a software
+    /// renderer, a still picture without a graphics card.
+    #[default]
+    Auto,
+    /// Full detail.
+    High,
+    /// Fewer frames, lower resolution, lighter effects.
+    Low,
+    /// A still picture.
+    Off,
+}
+
+impl BackdropQuality {
+    /// Every quality, in the order the settings offer them.
+    pub const ALL: [BackdropQuality; 4] = [BackdropQuality::Auto, BackdropQuality::High, BackdropQuality::Low, BackdropQuality::Off];
+
+    /// The name saved in the settings file.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BackdropQuality::Auto => "auto",
+            BackdropQuality::High => "high",
+            BackdropQuality::Low => "low",
+            BackdropQuality::Off => "off",
+        }
+    }
+
+    /// From a saved name; anything unknown is `Auto`.
+    pub fn parse(v: &str) -> Self {
+        BackdropQuality::ALL.into_iter().find(|q| q.as_str() == v.trim()).unwrap_or_default()
+    }
+}
+
 /// How much a theme's background moves.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AnimatedBackgrounds {
@@ -1301,6 +1399,21 @@ mod tests {
         assert_eq!(c.ui_scale, 300);
         assert_eq!(c.fps_cap, 480);
         assert_eq!(c.sound_volume, 100);
+    }
+
+    #[test]
+    fn backdrop_settings_round_trip() {
+        let a = Settings::default();
+        assert_eq!((a.prism_backdrop, a.backdrop_quality), (PrismBackdrop::Aurora, BackdropQuality::Auto));
+        for b in PrismBackdrop::ALL {
+            for q in BackdropQuality::ALL {
+                let s = Settings { prism_backdrop: b, backdrop_quality: q, ..Default::default() };
+                let back = Settings::parse(&s.to_text());
+                assert_eq!((back.prism_backdrop, back.backdrop_quality), (b, q));
+            }
+        }
+        let c = Settings::parse("prism_backdrop=lava\nbackdrop_quality=ultra\n");
+        assert_eq!((c.prism_backdrop, c.backdrop_quality), (PrismBackdrop::Aurora, BackdropQuality::Auto), "unknown falls back");
     }
 
     #[test]

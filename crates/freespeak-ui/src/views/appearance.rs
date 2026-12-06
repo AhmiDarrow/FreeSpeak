@@ -413,9 +413,23 @@ fn backgrounds_part(ui: &Ui, fs: &Fs) -> El {
     use freespeak_core::settings::AnimatedBackgrounds as Ab;
     let unit = ui.theme().spacing.unit;
     let modes = vec![(t("Full").to_owned(), Ab::Full), (t("Light").to_owned(), Ab::Light), (t("Still").to_owned(), Ab::Still)];
+    use freespeak_core::settings::{BackdropQuality as Bq, PrismBackdrop as Pb};
+    let backdrops = vec![
+        (t("None").to_owned(), Pb::None),
+        (t("Aurora").to_owned(), Pb::Aurora),
+        (t("Flames").to_owned(), Pb::Flames),
+        (t("Nebula").to_owned(), Pb::Nebula),
+        (t("Silk").to_owned(), Pb::Silk),
+        (t("Clouds").to_owned(), Pb::Clouds),
+    ];
+    let qualities =
+        vec![(t("Auto").to_owned(), Bq::Auto), (t("High").to_owned(), Bq::High), (t("Low").to_owned(), Bq::Low), (t("Off").to_owned(), Bq::Off)];
     w::column(ui)
         .fill_width()
         .gap(unit * 3.0)
+        .child(w::field(ui, t("Backdrop"), s::choice(ui, fs, t("Backdrop"), backdrops, |s| s.prism_backdrop, |s, v| s.prism_backdrop = v)))
+        .child(w::field(ui, t("Backdrop quality"), s::segmented(ui, fs, t("Backdrop quality"), qualities, |s| s.backdrop_quality, |s, v| s.backdrop_quality = v)))
+        .child(s::help(ui, t("A living picture behind the whole app, drawn by the graphics card at a fraction of the window's size and a few dozen frames a second. Auto picks High with a graphics card, Low on battery, and a still picture without one. Off shows it as a picture.")))
         .child(w::field(ui, t("Animated backgrounds"), s::segmented(ui, fs, t("Animated backgrounds"), modes, |s| s.animated_backgrounds, |s, v| s.animated_backgrounds = v)))
         .child(s::help(ui, t("Full moves the scene smoothly. Light moves it less often, with fewer effects. Still shows it as a picture. Nothing moves while FreeSpeak is minimized or hidden, or when Reduce motion is on.")))
         .child(s::toggle_about(

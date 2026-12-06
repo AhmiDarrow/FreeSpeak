@@ -9,6 +9,7 @@
 pub mod app;
 pub mod back;
 pub mod background;
+pub mod backdrop;
 pub mod emoji;
 pub mod fonts;
 pub mod fs;

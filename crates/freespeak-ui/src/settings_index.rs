@@ -63,7 +63,7 @@ pub const PARTS: &[Part] = &[
     Part { tab: SettingsTab::Host, title: "Reaching this hub", advanced: false, words: &[] },
     Part { tab: SettingsTab::Appearance, title: "Theme", advanced: false, words: &[] },
     Part { tab: SettingsTab::Appearance, title: "Colors", advanced: false, words: &["Skin", "Use the theme's own colors"] },
-    Part { tab: SettingsTab::Appearance, title: "Animated backgrounds", advanced: false, words: &[] },
+    Part { tab: SettingsTab::Appearance, title: "Animated backgrounds", advanced: false, words: &["Backdrop", "Backdrop quality", "Aurora", "Flames", "Nebula", "Silk", "Clouds"] },
     Part { tab: SettingsTab::Appearance, title: "Interface size", advanced: false, words: &["Stronger contrast", "Reduce motion (hold animations on the first frame)", "Lightweight graphics"] },
     Part { tab: SettingsTab::Appearance, title: "Panel layout", advanced: false, words: &["Navigation rail on the right", "Node sidebar on the right", "Screen sharing panel on the left", "Docked chat width", "Stacked chat height", "Workspaces", "Save current layout"] },
     Part { tab: SettingsTab::Appearance, title: "Fonts", advanced: false, words: &[] },
