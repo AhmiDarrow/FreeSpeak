@@ -62,7 +62,7 @@ pub struct Session {
 impl Drop for Session {
     fn drop(&mut self) {
         let (conn, handle) = (self.conn.clone(), self.handle.clone());
-        let _ = zbus::block_on(async move {
+        zbus::block_on(async move {
             close_session(&conn, &handle).await;
         });
     }

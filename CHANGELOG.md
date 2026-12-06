@@ -4,6 +4,14 @@ FreeSpeak follows `major.minor.patch`. A newer minor version can talk to the
 one before it; where something only works when both sides are new, the entry
 says so.
 
+## Unreleased
+
+### RemedyUI 2.0.2
+
+- Update the UI engine to RemedyUI 2.0.2: elements turned in 3D, fading that reaches every
+  layer inside a faded element, faster and safer font hinting, and fixes to scripted widgets.
+  Cards keep the padding they had.
+
 ## 0.7.1
 
 ### See everything in a node
