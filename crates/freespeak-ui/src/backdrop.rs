@@ -50,7 +50,14 @@ pub fn tune(theme: &mut Theme, s: &Settings) {
     if !active(s) {
         return;
     }
-    c.bg = base.with_alpha(0.34);
+    // Bright pictures (a fire's white core, a nebula's stars) get a deeper veil so text over
+    // the chat stays calm; soft ones show more.
+    let veil = match s.prism_backdrop {
+        PrismBackdrop::Flames => 0.56,
+        PrismBackdrop::Nebula => 0.46,
+        _ => 0.34,
+    };
+    c.bg = base.with_alpha(veil);
     c.panel = c.panel.with_alpha(0.74);
     c.card = c.card.with_alpha(0.82);
 }
