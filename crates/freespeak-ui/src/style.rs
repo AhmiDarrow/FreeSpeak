@@ -51,6 +51,10 @@ pub fn apply_preferences(t: &mut Theme, settings: &freespeak_core::settings::Set
 /// The Remedy sheet for `t`, with FreeSpeak's own rules.
 pub fn sheet(t: &Theme) -> StyleSheet {
     let mut s = remedy_ui::themes::sheet(t);
+    // RemedyUI 2.0 cards have no padding of their own; FreeSpeak's cards keep the 16 px
+    // (four spacing units) inset they always had, custom themes' `card { }` included. A card
+    // that sets its own padding still wins.
+    s.rule("card", None, States::NONE, StylePatch::new().padding(remedy_ui::core::Insets::all(t.spacing.unit * 4.0)));
     let c = &t.colors;
     let d = t.derive();
     let rail = custom(t, "rail", mix(c.bg, Color::BLACK, 0.25));
