@@ -117,9 +117,24 @@ pub fn tune(theme: &mut Theme, s: &Settings) {
     if !active(s) {
         return;
     }
+    let Some(veil) = bg_veil(s) else { return };
+    c.bg = base.with_alpha(veil);
+    // Panels and cards a little more solid than the first cut: small (muted) text must
+    // stay at 4.5:1 on a see-through surface. File cards stay fully opaque — they sit
+    // on any theme's paper (Radio's receipt tape is light).
+    c.panel = c.panel.with_alpha(0.86);
+    c.card = c.card.with_alpha(0.88);
+}
+
+/// The window background's opacity when a backdrop is on. `None` when the backdrop is off
+/// (the theme's background stays opaque).
+pub fn bg_veil(s: &Settings) -> Option<f32> {
+    if !active(s) {
+        return None;
+    }
     // Bright pictures (a fire's white core, a nebula's stars) get a deeper veil so text over
     // the chat stays calm; soft ones show more.
-    let veil = match s.prism_backdrop {
+    Some(match s.prism_backdrop {
         PrismBackdrop::Flames => 0.56,
         PrismBackdrop::Nebula => 0.46,
         PrismBackdrop::Lava => 0.5,
@@ -127,10 +142,7 @@ pub fn tune(theme: &mut Theme, s: &Settings) {
         // Anyone's own picture may be bright: a deeper veil keeps the chat calm.
         PrismBackdrop::Custom => 0.5,
         _ => 0.34,
-    };
-    c.bg = base.with_alpha(veil);
-    c.panel = c.panel.with_alpha(0.74);
-    c.card = c.card.with_alpha(0.82);
+    })
 }
 
 fn fill(el: El) -> El {

@@ -1061,9 +1061,6 @@ fn every_theme_keeps_the_color_choice_and_takes_the_colors_picked() {
                 s.ui_theme = info.id.into();
                 s.theme_colors = true;
                 s.skin = "forest".into();
-                // This is about the theme's own colors; a backdrop (Aurora by default) makes
-                // the window's background see-through on purpose.
-                s.prism_backdrop = freespeak_core::settings::PrismBackdrop::None;
             })
         });
         app.frames(4);
@@ -1084,7 +1081,22 @@ fn every_theme_keeps_the_color_choice_and_takes_the_colors_picked() {
         let before = bg(&fs);
         assert!(app.press(Role::Radio, "Light"), "{}: {all:?}", info.id);
         app.frames(4);
-        assert_eq!(bg(&fs), light.bg, "{} takes the colours", info.id);
+        let after = bg(&fs);
+        let veil = fs.with(|m| freespeak_ui::backdrop::bg_veil(&m.settings));
+        // The Light palette is applied; a backdrop (Aurora is the default) keeps the
+        // same RGB but makes the window background see-through so the scene shows.
+        assert_eq!(
+            after.with_alpha(1.0),
+            light.bg.with_alpha(1.0),
+            "{} takes the colours",
+            info.id
+        );
+        assert_eq!(
+            after.a,
+            veil.unwrap_or(1.0),
+            "{} has the backdrop's veil",
+            info.id
+        );
         if !info.accepts_skins {
             assert!(app.press(Role::Switch, own));
             app.frames(4);
