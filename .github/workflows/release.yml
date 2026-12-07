@@ -1,12 +1,11 @@
 name: Release
 
-# Builds the Linux and Windows downloads for a version tag on GitHub-hosted runners and
-# publishes the GitHub release with the notes from CHANGELOG.md.
-#
-# What this does not do: sign. The Windows installer is not Authenticode-signed, there is no
-# Android APK, and update-manifest.json / .sig are not made, because the signing keys live
-# only with the owner. After this release is up, run "Sign release manifest" (by hand, from
-# main) to add the signed manifest so the in-app updater offers the version.
+# Builds the Linux and Windows downloads for a version tag (or a release/** branch dry run)
+# on GitHub-hosted runners. This workflow must never publish a GitHub release, even as a
+# draft: it cannot Authenticode-sign FreeSpeakSetup.exe or sign update-manifest.json, and
+# FreeSpeak does not ship unsigned copies. Signed installers, the Android APK, and the
+# signed manifest are produced with the owner's existing keys (the same path as v0.7.1)
+# and only then attached to the release.
 on:
   push:
     tags: ['v*']
@@ -160,39 +159,6 @@ jobs:
             dist/FreeSpeak.cer
           if-no-files-found: error
 
-  publish:
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-    needs: [linux, windows]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          path: assets
-          merge-multiple: true
-      - name: Notes from CHANGELOG.md
-        run: |
-          ver="${TAG#v}"
-          awk -v v="## $ver" '$0==v {on=1; next} /^## / && on {exit} on' CHANGELOG.md | sed '1{/^$/d}' > notes.md
-          [ -s notes.md ] || { echo "no CHANGELOG.md section for $ver" >&2; exit 1; }
-          cat notes.md
-      - name: Checksums
-        working-directory: assets
-        run: |
-          ls -l
-          sha256sum FreeSpeak-x86_64.AppImage FreeSpeak.cer FreeSpeakSetup.exe freespeak_*_amd64.deb > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-      - name: Publish the GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" assets/* --clobber
-            gh release edit "$TAG" --title "FreeSpeak ${TAG#v}" --notes-file notes.md
-          else
-            gh release create "$TAG" assets/* --verify-tag --title "FreeSpeak ${TAG#v}" --notes-file notes.md
-          fi
+  # These jobs only upload workflow artifacts. Publishing a GitHub release, even a draft,
+  # is not done here: this runner has no signing keys, and an unsigned FreeSpeakSetup.exe
+  # must not be attached to a tag.
