@@ -1061,6 +1061,9 @@ fn every_theme_keeps_the_color_choice_and_takes_the_colors_picked() {
                 s.ui_theme = info.id.into();
                 s.theme_colors = true;
                 s.skin = "forest".into();
+                // This is about the theme's own colors; a backdrop (Aurora by default) makes
+                // the window's background see-through on purpose.
+                s.prism_backdrop = freespeak_core::settings::PrismBackdrop::None;
             })
         });
         app.frames(4);

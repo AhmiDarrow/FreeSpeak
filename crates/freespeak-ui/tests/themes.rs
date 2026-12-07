@@ -35,7 +35,9 @@ fn temp(tag: &str) -> Temp {
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let dir = std::env::temp_dir().join(format!("fs-themes-{tag}-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
-    std::fs::write(dir.join("settings.txt"), "onboarded=yes\n").expect("settings");
+    // No backdrop: the conformance checks are about each theme's own surfaces (the default
+    // Aurora backdrop makes panels see-through on purpose, which the audit cannot see through).
+    std::fs::write(dir.join("settings.txt"), "onboarded=yes\nprism_backdrop=none\n").expect("settings");
     Temp(dir)
 }
 
