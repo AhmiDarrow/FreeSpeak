@@ -1353,7 +1353,7 @@ impl Worker {
         let opus = self
             .open_from(frame.sender, &bound, body)
             .ok_or_else(|| Error::crypto("voice frame did not open with the sender's key"))?;
-        let dec = decoder_for(&mut self.decoders, frame.sender).ok_or_else(|| Error::crypto("opus decoder unavailable"))?;
+        let dec = decoder_for(&mut self.decoders, frame.sender).ok_or_else(|| Error::crypto(format!("opus decode: {}", "decoder unavailable")))?;
         let pcm = dec.decode(Some(&opus)).map_err(|e| Error::crypto(format!("opus decode: {e}")))?;
         Ok(pcm.to_vec())
     }
