@@ -16,13 +16,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use freespeak_core::settings::{
-    valid_backdrop_file, BackdropQuality as Q, PrismBackdrop, Settings, BACKDROP_FILE_MAX,
-};
+use freespeak_core::settings::{BACKDROP_FILE_MAX, BackdropQuality as Q, PrismBackdrop, Settings, valid_backdrop_file};
 use remedy_ui::core::{Color, Insets};
-use remedy_ui::effects::{
-    backdrop, backdrop_from_source, library, Backdrop, BackdropQuality, Instance, Limits,
-};
+use remedy_ui::effects::{Backdrop, BackdropQuality, Instance, Limits, backdrop, backdrop_from_source, library};
 use remedy_ui::layout::{Length, Position};
 use remedy_ui::style::{Style, Theme};
 use remedy_ui::view::{El, Ui};
@@ -52,26 +48,21 @@ pub fn active(s: &Settings) -> bool {
 
 /// The file name of the person's own effect, when the settings choose it.
 fn custom(s: &Settings) -> Option<&str> {
-    (s.prism_backdrop == PrismBackdrop::Custom && valid_backdrop_file(&s.backdrop_custom))
-        .then_some(s.backdrop_custom.as_str())
+    (s.prism_backdrop == PrismBackdrop::Custom && valid_backdrop_file(&s.backdrop_custom)).then_some(s.backdrop_custom.as_str())
 }
 
 /// Reads and compiles the effect file at `path` with the engine's limits for code from
 /// strangers: its source and why it can't be used, in words for the person.
 pub fn load(path: &std::path::Path) -> Result<String, String> {
     use std::io::Read;
-    let file =
-        std::fs::File::open(path).map_err(|e| format!("{}: {e}", t("Could not read that file")))?;
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", t("Could not read that file")))?;
     let mut bytes = Vec::new();
     // One byte over the limit tells a file that is too long from one that just fits.
-    file.take(BACKDROP_FILE_MAX + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("{}: {e}", t("Could not read that file")))?;
+    file.take(BACKDROP_FILE_MAX + 1).read_to_end(&mut bytes).map_err(|e| format!("{}: {e}", t("Could not read that file")))?;
     if bytes.len() as u64 > BACKDROP_FILE_MAX {
         return Err(t("Effect files are .rfx, up to 64 KB").to_owned());
     }
-    let source =
-        String::from_utf8(bytes).map_err(|_| t("Effect files are .rfx, up to 64 KB").to_owned())?;
+    let source = String::from_utf8(bytes).map_err(|_| t("Effect files are .rfx, up to 64 KB").to_owned())?;
     // Compiling here too (not only when drawing) means a bad file is refused with its reason
     // before it is kept or shown.
     remedy_ui::effects::Effect::compile_with(&source, &Limits::untrusted())
@@ -88,8 +79,7 @@ pub fn import(dir: &std::path::Path, picked: &std::path::Path) -> Result<String,
         .and_then(|n| freespeak_core::settings::backdrop_file_name(&n.to_string_lossy()))
         .ok_or_else(|| t("Effect files are .rfx, up to 64 KB").to_owned())?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", t("Could not read that file")))?;
-    std::fs::write(dir.join(&name), source)
-        .map_err(|e| format!("{}: {e}", t("Could not read that file")))?;
+    std::fs::write(dir.join(&name), source).map_err(|e| format!("{}: {e}", t("Could not read that file")))?;
     Ok(name)
 }
 
@@ -97,12 +87,7 @@ pub fn import(dir: &std::path::Path, picked: &std::path::Path) -> Result<String,
 /// keeps).
 pub fn files(dir: &std::path::Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.filter_map(Result::ok)
-                .filter_map(|e| e.file_name().into_string().ok())
-                .filter(|n| valid_backdrop_file(n))
-                .collect()
-        })
+        .map(|rd| rd.filter_map(Result::ok).filter_map(|e| e.file_name().into_string().ok()).filter(|n| valid_backdrop_file(n)).collect())
         .unwrap_or_default();
     names.sort_unstable_by_key(|n| n.to_lowercase());
     names.truncate(64);
@@ -173,26 +158,14 @@ pub fn layer(ui: &Ui, fs: &Fs) -> El {
         settings.get();
         let (which, name, q, base, dir) = fs2.with(|m| {
             let mut t = crate::app::theme_for(m);
-            let base = t
-                .colors
-                .custom
-                .remove(BASE)
-                .unwrap_or(Color::rgb8(12, 18, 15));
+            let base = t.colors.custom.remove(BASE).unwrap_or(Color::rgb8(12, 18, 15));
             let name = custom(&m.settings).unwrap_or_default().to_owned();
             let dir = freespeak_core::paths::DataDir::new(m.data_dir.clone()).backdrops();
-            (
-                m.settings.prism_backdrop,
-                name,
-                quality(&m.settings),
-                base,
-                dir,
-            )
+            (m.settings.prism_backdrop, name, quality(&m.settings), base, dir)
         });
         let want = Shown(which, name.clone());
         let on = which.effect().is_some() || !name.is_empty();
-        let _ =
-            h2.clone()
-                .style(Style::new().background(if on { base } else { Color::TRANSPARENT }));
+        let _ = h2.clone().style(Style::new().background(if on { base } else { Color::TRANSPARENT }));
         let mut cur = shown.borrow_mut();
         if let Some((was, b, _)) = cur.as_ref() {
             if *was == want {
@@ -212,8 +185,7 @@ pub fn layer(ui: &Ui, fs: &Fs) -> El {
             // The person's file: read again whenever it is chosen. A failure draws nothing and
             // says why; it never reaches the engine uncompiled.
             match load(&dir.join(&name)).and_then(|src| {
-                backdrop_from_source(&ui2, &src, &Limits::untrusted(), q)
-                    .map_err(|e| format!("{}: {e}", t("This effect could not be used")))
+                backdrop_from_source(&ui2, &src, &Limits::untrusted(), q).map_err(|e| format!("{}: {e}", t("This effect could not be used")))
             }) {
                 Ok(b) => {
                     set_problem(&fs2, String::new());
@@ -245,8 +217,7 @@ mod tests {
         d
     }
 
-    const GOOD: &str =
-        "effect dusk { fps 20; scale 0.4; pass p { out = vec4(vec3(fbm(uv * 3.0, 5)), 1.0); } }";
+    const GOOD: &str = "effect dusk { fps 20; scale 0.4; pass p { out = vec4(vec3(fbm(uv * 3.0, 5)), 1.0); } }";
 
     #[test]
     fn a_good_effect_file_is_kept_and_listed() {
@@ -256,10 +227,7 @@ mod tests {
         let name = import(&keep, &picked).expect("imports");
         assert_eq!(name, "My dusk_.rfx");
         assert_eq!(files(&keep), vec![name.clone()]);
-        assert_eq!(
-            std::fs::read_to_string(keep.join(&name)).as_deref().ok(),
-            Some(GOOD)
-        );
+        assert_eq!(std::fs::read_to_string(keep.join(&name)).as_deref().ok(), Some(GOOD));
         assert!(load(&keep.join(&name)).is_ok());
     }
 
@@ -288,28 +256,16 @@ mod tests {
     #[test]
     fn only_names_this_app_keeps_are_listed() {
         let keep = dir("keep-names");
-        for n in [
-            "ok.rfx",
-            "Sea 2.rfx",
-            "notes.txt",
-            ".hidden.rfx",
-            "a..b.rfx",
-        ] {
+        for n in ["ok.rfx", "Sea 2.rfx", "notes.txt", ".hidden.rfx", "a..b.rfx"] {
             std::fs::write(keep.join(n), GOOD).expect("write");
         }
-        assert_eq!(
-            files(&keep),
-            vec!["ok.rfx".to_owned(), "Sea 2.rfx".to_owned()]
-        );
+        assert_eq!(files(&keep), vec!["ok.rfx".to_owned(), "Sea 2.rfx".to_owned()]);
         assert!(files(&keep.join("nowhere")).is_empty());
     }
 
     #[test]
     fn the_settings_choose_a_custom_effect_only_by_a_valid_name() {
-        let mut s = Settings {
-            prism_backdrop: PrismBackdrop::Custom,
-            ..Settings::default()
-        };
+        let mut s = Settings { prism_backdrop: PrismBackdrop::Custom, ..Settings::default() };
         assert!(!active(&s), "Custom with no file draws nothing");
         s.backdrop_custom = "dusk.rfx".into();
         assert!(active(&s));
