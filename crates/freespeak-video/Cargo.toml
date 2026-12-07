@@ -54,4 +54,4 @@ futures-core = "=0.3.34"
 zruntime = { version = "=0.2.3", default-features = false, features = ["runtime"] }
 serde = "=1.0.229"
 memmap2 = "=0.9.12"
-remedy-ui-media-playback = { path = "../../../RemedyUI/crates/remedy-ui-media-playback", version = "2.0.2" }
+remedy-ui-media-playback = { path = "../../../RemedyUI/crates/remedy-ui-media-playback", version = "3.0.0" }

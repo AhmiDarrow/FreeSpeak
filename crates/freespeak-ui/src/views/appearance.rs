@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use freespeak_core::skins::{self, Color as SkinColor};
 use remedy_ui::host::FileDialog;
 use remedy_ui::layout::Align;
-use remedy_ui::reactive::{untrack, Effect};
+use remedy_ui::reactive::{untrack, Effect, Signal};
 use remedy_ui::style::StylePatch;
 use remedy_ui::widgets as w;
 use remedy_ui::{El, Ui};
@@ -407,15 +407,114 @@ pub fn tab(ui: &Ui, fs: &Fs) -> El {
         .child(sec(t("Editor / preview")).child(editor(ui, fs)))
 }
 
+/// The backdrop picker: the built-in effects, the person's own effect files (the profile's
+/// `backdrops` folder), and Custom effect… to add one. Rebuilt when a file is added (the
+/// drop-down's signals live in this bind's scope, so the bind must not re-run and leave the
+/// old button in place: choosing a backdrop used to bump the settings rev, dispose those
+/// signals, and leave the button unable to open its menu).
+fn backdrop_picker(ui: &Ui, fs: &Fs) -> El {
+    use freespeak_core::settings::PrismBackdrop as Pb;
+    let unit = ui.theme().spacing.unit;
+    let holder = w::column(ui).fill_width().gap(unit * 2.0);
+    let (h2, u, f) = (holder.clone(), ui.clone(), fs.clone());
+    // Bumped when a file is imported; choosing a backdrop does not bump it.
+    let files_rev = Signal::new(0u64);
+    let holder = holder.bind(move || {
+        files_rev.get();
+        untrack(|| {
+            let (dir, chosen) = f.with(|m| {
+                (freespeak_core::paths::DataDir::new(m.data_dir.clone()).backdrops(), m.settings.backdrop_custom.clone())
+            });
+            let mut files = crate::backdrop::files(&dir);
+            if !chosen.is_empty() && !files.contains(&chosen) && freespeak_core::settings::valid_backdrop_file(&chosen) {
+                files.push(chosen);
+            }
+            h2.clear();
+            let mut options: Vec<(String, (Pb, String))> = vec![
+                (t("None").to_owned(), (Pb::None, String::new())),
+                (t("Aurora").to_owned(), (Pb::Aurora, String::new())),
+                (t("Flames").to_owned(), (Pb::Flames, String::new())),
+                (t("Nebula").to_owned(), (Pb::Nebula, String::new())),
+                (t("Silk").to_owned(), (Pb::Silk, String::new())),
+                (t("Clouds").to_owned(), (Pb::Clouds, String::new())),
+                (t("Ocean").to_owned(), (Pb::Ocean, String::new())),
+                (t("Starfield").to_owned(), (Pb::Starfield, String::new())),
+                (t("Rain").to_owned(), (Pb::Rain, String::new())),
+                (t("Lava").to_owned(), (Pb::Lava, String::new())),
+                (t("Fireflies").to_owned(), (Pb::Fireflies, String::new())),
+            ];
+            for name in files {
+                options.push((name.trim_end_matches(".rfx").to_owned(), (Pb::Custom, name)));
+            }
+            let picker = s::choice(
+                &u,
+                &f,
+                t("Backdrop"),
+                options,
+                |s| (s.prism_backdrop, if s.prism_backdrop == Pb::Custom { s.backdrop_custom.clone() } else { String::new() }),
+                |s, (b, name)| {
+                    s.prism_backdrop = b;
+                    if b == Pb::Custom {
+                        s.backdrop_custom = name;
+                    }
+                },
+            );
+            let (f2, tick) = (f.clone(), files_rev);
+            let add = w::button(&u, t("Custom effect…"), move || {
+                crate::views::chat::open_file(&f2, t("Choose a backdrop effect"), vec![(t("Effect file").to_owned(), vec!["rfx".to_owned()])], move |f, p| {
+                    let dir = f.with(|m| freespeak_core::paths::DataDir::new(m.data_dir.clone()).backdrops());
+                    match crate::backdrop::import(&dir, &p) {
+                        Ok(name) => {
+                            tick.update(|n| *n += 1);
+                            f.act(move |m| {
+                                m.change_settings(|s| {
+                                    s.prism_backdrop = Pb::Custom;
+                                    s.backdrop_custom = name;
+                                })
+                            });
+                        }
+                        Err(why) => crate::backdrop::report(&f, &format!("{}: {why}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())),
+                    }
+                });
+            })
+            .variant("quiet");
+            let problem = w::column(&u).fill_width();
+            let (p2, u2, f3) = (problem.clone(), u.clone(), f.clone());
+            let problem = problem.bind(move || {
+                let why = f3.backdrop_problem.get();
+                untrack(|| {
+                    p2.clear();
+                    if !why.is_empty() {
+                        let _ = p2.clone().child(w::text(&u2, why).variant("error"));
+                    }
+                });
+            });
+            let _ = h2
+                .clone()
+                .child(w::field(&u, t("Backdrop"), picker))
+                .child(add)
+                .child(problem)
+                .child(s::help(&u, t("Add your own as an .rfx file: it is checked and run in a sandbox, and a copy is kept in the backdrops folder of your profile.")));
+        });
+    });
+    holder
+}
+
 /// Settings → Appearance → Animated backgrounds: how much a theme's scene moves, and when it
 /// slows down or holds still. Reduce motion (Settings → Chat) still holds everything still.
 fn backgrounds_part(ui: &Ui, fs: &Fs) -> El {
     use freespeak_core::settings::AnimatedBackgrounds as Ab;
     let unit = ui.theme().spacing.unit;
     let modes = vec![(t("Full").to_owned(), Ab::Full), (t("Light").to_owned(), Ab::Light), (t("Still").to_owned(), Ab::Still)];
+    use freespeak_core::settings::BackdropQuality as Bq;
+    let qualities =
+        vec![(t("Auto").to_owned(), Bq::Auto), (t("High").to_owned(), Bq::High), (t("Low").to_owned(), Bq::Low), (t("Off").to_owned(), Bq::Off)];
     w::column(ui)
         .fill_width()
         .gap(unit * 3.0)
+        .child(backdrop_picker(ui, fs))
+        .child(w::field(ui, t("Backdrop quality"), s::segmented(ui, fs, t("Backdrop quality"), qualities, |s| s.backdrop_quality, |s, v| s.backdrop_quality = v)))
+        .child(s::help(ui, t("A living picture behind the whole app, drawn by the graphics card at a fraction of the window's size and blended smoothly up to it. Auto picks High on a dedicated graphics card, a little less on a built-in one, Low on battery, and a still picture without a graphics card. It slows down while you are away. Off shows it as a picture.")))
         .child(w::field(ui, t("Animated backgrounds"), s::segmented(ui, fs, t("Animated backgrounds"), modes, |s| s.animated_backgrounds, |s, v| s.animated_backgrounds = v)))
         .child(s::help(ui, t("Full moves the scene smoothly. Light moves it less often, with fewer effects. Still shows it as a picture. Nothing moves while FreeSpeak is minimized or hidden, or when Reduce motion is on.")))
         .child(s::toggle_about(

@@ -190,7 +190,7 @@ impl ScriptWidget {
     }
 
     fn call(&mut self, f: &str, args: &[Value]) -> Result<Option<Vec<Value>>> {
-        self.requests.lock().unwrap().clear();
+        self.requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
         if let Some(why) = &self.stopped {
             return Err(Error::protocol(why.clone()));
         }
@@ -219,20 +219,20 @@ impl ScriptWidget {
     /// A button was pressed; returns what the widget asked for.
     pub fn click(&mut self, ctx: &WidgetContext, id: &str) -> Result<Vec<Request>> {
         self.call("on_click", &[ctx.value(), Value::str(id)])?;
-        Ok(std::mem::take(&mut *self.requests.lock().unwrap()))
+        Ok(std::mem::take(&mut *self.requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner)))
     }
 
     /// A published value it shows changed. Only clicks can return requests.
     pub fn data_changed(&mut self, ctx: &WidgetContext, key: &str) -> Result<Vec<Request>> {
         self.call("on_data", &[ctx.value(), Value::str(key)])?;
-        self.requests.lock().unwrap().clear();
+        self.requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
         Ok(Vec::new())
     }
 
     /// At most once a second while shown. Only clicks can return requests.
     pub fn tick(&mut self, ctx: &WidgetContext) -> Result<Vec<Request>> {
         self.call("on_tick", &[ctx.value()])?;
-        self.requests.lock().unwrap().clear();
+        self.requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
         Ok(Vec::new())
     }
 }
@@ -351,7 +351,7 @@ pub(crate) fn panel_element(v: &Value, depth: usize, allowed: &dyn Fn(widget::Na
 
 fn register(sb: &mut Sandbox, requests: &Arc<Mutex<Vec<Request>>>) -> freespeak_lua::Result<()> {
     fn push(r: &Arc<Mutex<Vec<Request>>>, req: Request) -> std::result::Result<Vec<Value>, String> {
-        let mut list = r.lock().unwrap();
+        let mut list = r.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if list.len() >= MAX_REQUESTS {
             return Err("a widget asked for too much at once".into());
         }

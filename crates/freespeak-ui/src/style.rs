@@ -222,8 +222,14 @@ pub fn sheet(t: &Theme) -> StyleSheet {
     for (state, k) in [(States::HOVER, 0.07), (States::PRESSED, 0.12)] {
         s.rule("button", Some("bare"), state, crate::themes::common::bare().background(c.text.with_alpha(k)));
     }
-    // A file on a theme's paper: its own ink, not the paper's.
-    s.rule("card", Some("file"), States::NONE, StylePatch::new().foreground(ensure_contrast(c.text, c.card, AA)));
+    // A file on a theme's paper: solid card and ink that reads on it. tune() makes ordinary
+    // cards see-through so the backdrop shows; a file card must stay opaque (Radio's tape
+    // and Notebook's page are light).
+    let file_bg = c.card.with_alpha(1.0);
+    s.rule("card", Some("file"), States::NONE, StylePatch::new()
+        .background(file_bg)
+        .background_layers([])
+        .foreground(ensure_contrast(c.text, file_bg, AA)));
     // The theme and the colors in use, among their tiles.
     s.rule("card", None, States::SELECTED, StylePatch::new().border(c.accent).border_width(3.0));
     for kind in ["menu", "popover", "dialog"] {

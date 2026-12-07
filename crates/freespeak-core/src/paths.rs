@@ -140,6 +140,10 @@ impl DataDir {
     pub fn skins(&self) -> PathBuf {
         self.root.join("skins")
     }
+    /// The person's own backdrop effects (`.rfx` files, Settings → Appearance → Backdrop).
+    pub fn backdrops(&self) -> PathBuf {
+        self.root.join("backdrops")
+    }
     pub fn gifs(&self) -> PathBuf {
         self.root.join("gifs")
     }

@@ -41,6 +41,8 @@ pub fn theme_for(m: &Model) -> remedy_ui::style::Theme {
         theme.type_scale.title *= k;
     }
     crate::style::apply_preferences(&mut theme, &m.settings);
+    // Settings → Appearance → Backdrop: surfaces see-through over it.
+    crate::backdrop::tune(&mut theme, &m.settings);
     theme
 }
 
@@ -176,6 +178,8 @@ pub fn open_with(app: &App, fs: &Fs, start_hidden: bool) -> Window {
     let win = app.open(window_spec(fs), move |ui, win| {
         let ptt = ForegroundPtt::default();
         let root = shell(ui, &fs2, win, &ptt);
+        // The Prism backdrop first: everything else draws over it.
+        ui.root().child(crate::backdrop::layer(ui, &fs2));
         ui.root().child(root);
         way_back_key(ui, &fs2);
         follow_model(&app2, &fs2, win, ui);
@@ -219,6 +223,9 @@ pub fn ambient_policy(s: &freespeak_core::settings::Settings) -> remedy_ui::view
     };
     if !s.backgrounds_slow_unfocused {
         p.unfocused_fps = p.fps;
+    } else if crate::backdrop::active(s) {
+        // A backdrop holds its frame while another window has the focus.
+        p.unfocused_fps = 0;
     }
     // On battery it slows down anyway; the switch holds it still.
     p.power_saving_fps = Some(if s.backgrounds_still_on_battery { 0 } else { 15 });
@@ -969,12 +976,21 @@ pub fn arc(bytes: Vec<u8>) -> Arc<[u8]> {
 
 #[cfg(test)]
 mod ambient_tests {
-    use freespeak_core::settings::{AnimatedBackgrounds, Settings};
+    use freespeak_core::settings::{AnimatedBackgrounds, PrismBackdrop, Settings};
     use remedy_ui::view::AmbientMode;
 
     #[test]
+    fn a_backdrop_holds_still_in_the_background() {
+        let s = Settings::default();
+        assert_eq!(s.prism_backdrop, PrismBackdrop::Aurora);
+        assert_eq!(super::ambient_policy(&s).unfocused_fps, 0, "held while another window has the focus");
+        let s = Settings { backgrounds_slow_unfocused: false, ..Default::default() };
+        assert_eq!(super::ambient_policy(&s).unfocused_fps, super::ambient_policy(&s).fps);
+    }
+
+    #[test]
     fn animated_background_settings_become_the_ambient_policy() {
-        let mut s = Settings::default();
+        let mut s = Settings { prism_backdrop: PrismBackdrop::None, ..Default::default() };
         let p = super::ambient_policy(&s);
         assert_eq!((p.mode, p.unfocused_fps, p.power_saving_fps), (AmbientMode::Full, 10, Some(15)));
         assert!(p.follow_reduced_motion, "reduce motion still wins");
