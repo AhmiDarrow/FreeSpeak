@@ -43,6 +43,7 @@ jobs:
           FREESPEAK_BACKDROP_SHOTS: ${{ runner.temp }}/backdrop-shots
         run: |
           cargo test --locked --offline -p freespeak-ui --features test-host --test backdrop -- --nocapture
+          cargo test --locked --offline -p freespeak-ui --features test-host --test settings -- --exact the_backdrop_picker_opens_again_after_a_choice --nocapture
           cargo test --locked --offline -p freespeak-ui --features test-host --lib -- ambient_tests lang settings_index
       - name: Screenshots
         if: always()
