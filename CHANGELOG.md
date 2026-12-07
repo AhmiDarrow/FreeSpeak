@@ -4,13 +4,41 @@ FreeSpeak follows `major.minor.patch`. A newer minor version can talk to the
 one before it; where something only works when both sides are new, the entry
 says so.
 
-## Unreleased
+## 0.8.0
 
-### RemedyUI 2.0.2
+### Animated backgrounds
 
-- Update the UI engine to RemedyUI 2.0.2: elements turned in 3D, fading that reaches every
-  layer inside a faded element, faster and safer font hinting, and fixes to scripted widgets.
-  Cards keep the padding they had.
+- Settings, Appearance, **Animated backgrounds** can put a moving scene behind the whole
+  app: Aurora (the default), Flames, Nebula, Silk, Clouds, Ocean, Starfield, Rain, Lava and
+  Fireflies. **None** turns the scene off. The ten languages FreeSpeak already ships follow
+  these names.
+- **Backdrop quality** is Auto, High, Low or Off. Auto follows the graphics hardware (a
+  lighter picture on a modest GPU, a still frame on a software adapter). Low uses a cheaper
+  variant of the same effect.
+- **Custom effect...** adds your own `.rfx` file. It is checked and run in a sandbox, a Low
+  variant is made automatically, and a copy is kept in the `backdrops` folder of your
+  profile.
+- The scene keeps a still frame when the window is in the background or covered, and eases
+  off if you have not touched the app for a while, so it does not keep the GPU busy for no
+  reason.
+- Small text stays readable over the scene: at least 4.5:1 on every theme with Aurora on, at
+  narrow, normal and wide sizes, including Radio's receipt tape. Files stay on a solid card,
+  and other panels and cards are a little more solid than a first cut would make them.
+
+### RemedyUI 3.0.0
+
+- FreeSpeak now runs on RemedyUI 3.0.0, which carries the backdrop engine. It also brings
+  what 2.0.2 had: elements turned in 3D, fading that reaches every layer inside a faded
+  element, faster and safer font hinting, and fixes to scripted widgets. Cards keep the
+  padding they had.
+
+### Fixes
+
+- After you chose an animated backdrop, the Backdrop menu would not open again until you
+  left Appearance and came back. It opens every time now, and so do the other menus on that
+  page (quality, Custom effect..., and the font menu).
+- A host bot or a plugin that hit a poisoned lock no longer takes the app down with it.
+- A voice decoder that cannot start reports the error instead of crashing.
 
 ## 0.7.1
 

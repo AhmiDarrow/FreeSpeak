@@ -1,0 +1,190 @@
+name: Release
+
+# Builds the Linux and Windows downloads for a version tag on GitHub-hosted runners and
+# publishes the GitHub release with the notes from CHANGELOG.md.
+#
+# What this does not do: sign. The Windows installer is not Authenticode-signed, there is no
+# Android APK, and update-manifest.json / .sig are not made, because the signing keys live
+# only with the owner. After this release is up, run "Sign release manifest" (by hand, from
+# main) to add the signed manifest so the in-app updater offers the version.
+on:
+  push:
+    tags: ['v*']
+    # A release branch builds the same downloads without publishing anything.
+    branches: ['release/**']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build and publish (for example v0.8.0)
+        required: true
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  FREESPEAK_AUDIO: "null"
+  FREESPEAK_CI_QUIET: "1"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  # Empty on a release branch: build only.
+  TAG: ${{ github.event.inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - name: The tag matches the version
+        run: |
+          ver="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)"
+          [ -z "$TAG" ] || [ "$TAG" = "v$ver" ] || { echo "tag $TAG but Cargo.toml says $ver" >&2; exit 1; }
+          echo "FREESPEAK_VERSION=$ver" >> "$GITHUB_ENV"
+      - name: RemedyUI beside FreeSpeak
+        uses: ./.github/actions/remedyui
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
+        with:
+          toolchain: stable
+      - name: Packages
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - name: Build release (offline, vendored)
+        run: cargo build --release --locked --offline --bin freespeak
+      - name: Package (.deb and AppImage)
+        run: pack/linux/build.sh target/release/freespeak dist
+      - name: Install-check the .deb
+        run: |
+          sudo dpkg -i "dist/freespeak_${FREESPEAK_VERSION}_amd64.deb" || sudo apt-get install -f -y
+          freespeak --version || freespeak --help | head -5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: FreeSpeak-linux
+          path: |
+            dist/FreeSpeak-x86_64.AppImage
+            dist/freespeak_*_amd64.deb
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - name: Force LF checkouts
+        shell: bash
+        run: |
+          {
+            echo "GIT_CONFIG_COUNT=2"
+            echo "GIT_CONFIG_KEY_0=core.autocrlf"
+            echo "GIT_CONFIG_VALUE_0=false"
+            echo "GIT_CONFIG_KEY_1=core.eol"
+            echo "GIT_CONFIG_VALUE_1=lf"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+      - name: The tag matches the version
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          if ($env:TAG -and $env:TAG -ne "v$ver") { throw "tag $env:TAG but Cargo.toml says $ver" }
+          echo "FREESPEAK_VERSION=$ver" >> $env:GITHUB_ENV
+      - name: RemedyUI beside FreeSpeak
+        uses: ./.github/actions/remedyui
+      - name: Restore vendor from git blobs
+        shell: bash
+        run: |
+          rm -rf vendor
+          git -c core.autocrlf=false archive HEAD vendor | tar -x
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
+        with:
+          toolchain: stable
+      - name: Build release (offline, vendored)
+        run: cargo build --release --locked --offline --bin freespeak
+      - name: Stage payload
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\FreeSpeak | Out-Null
+          Copy-Item target\release\freespeak.exe dist\FreeSpeak\FreeSpeak.exe
+          Copy-Item branding\icon\freespeak.ico dist\FreeSpeak\freespeak.ico
+          Copy-Item LICENSE dist\FreeSpeak\LICENSE
+          Copy-Item pack\FreeSpeak.cer dist\FreeSpeak\FreeSpeak.cer
+          Copy-Item THIRD_PARTY.md dist\FreeSpeak\THIRD_PARTY.md
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+          }
+          if (-not (Test-Path $iscc)) { throw 'Inno Setup 6 (ISCC) not found' }
+          "FREESPEAK_ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Compile FreeSpeakSetup.exe (unsigned)
+        shell: pwsh
+        run: |
+          & $env:FREESPEAK_ISCC /O"dist" /DMyAppVersion=$env:FREESPEAK_VERSION /DMyAppVersionInfo=$env:FREESPEAK_VERSION pack\freespeak.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          if (-not (Test-Path dist\FreeSpeakSetup.exe)) { throw "FreeSpeakSetup.exe was not created" }
+          Copy-Item pack\FreeSpeak.cer dist\FreeSpeak.cer
+          Get-Item dist\FreeSpeakSetup.exe | Format-List Name, Length
+      - name: Starts and keeps running
+        shell: pwsh
+        run: |
+          $data = Join-Path $env:RUNNER_TEMP 'fs-release-data'
+          New-Item -ItemType Directory -Force -Path $data | Out-Null
+          $p = Start-Process -FilePath 'dist\FreeSpeak\FreeSpeak.exe' -ArgumentList @('--data', $data) -PassThru
+          Start-Sleep -Seconds 25
+          if ($p.HasExited) { throw "FreeSpeak exited early with code $($p.ExitCode)" }
+          Write-Host "FreeSpeak running after 25 s (pid $($p.Id))"
+          Stop-Process -Id $p.Id -Force
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: FreeSpeak-windows
+          path: |
+            dist/FreeSpeakSetup.exe
+            dist/FreeSpeak.cer
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Notes from CHANGELOG.md
+        run: |
+          ver="${TAG#v}"
+          awk -v v="## $ver" '$0==v {on=1; next} /^## / && on {exit} on' CHANGELOG.md | sed '1{/^$/d}' > notes.md
+          [ -s notes.md ] || { echo "no CHANGELOG.md section for $ver" >&2; exit 1; }
+          cat notes.md
+      - name: Checksums
+        working-directory: assets
+        run: |
+          ls -l
+          sha256sum FreeSpeak-x86_64.AppImage FreeSpeak.cer FreeSpeakSetup.exe freespeak_*_amd64.deb > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" assets/* --clobber
+            gh release edit "$TAG" --title "FreeSpeak ${TAG#v}" --notes-file notes.md
+          else
+            gh release create "$TAG" assets/* --verify-tag --title "FreeSpeak ${TAG#v}" --notes-file notes.md
+          fi
