@@ -1,14 +1,14 @@
 //! Settings, Appearance: interface size, skins (and the skin editor), fonts, how text is drawn,
 //! and the ring. The settings are the ones the egui interface kept, in the same file.
 
-use std::path::{Path, PathBuf};
 use freespeak_core::skins::{self, Color as SkinColor};
 use remedy_ui::host::FileDialog;
 use remedy_ui::layout::Align;
-use remedy_ui::reactive::{untrack, Effect};
+use remedy_ui::reactive::{untrack, Effect, Signal};
 use remedy_ui::style::StylePatch;
 use remedy_ui::widgets as w;
 use remedy_ui::{El, Ui};
+use std::path::{Path, PathBuf};
 
 use crate::fs::Fs;
 use crate::lang::t;
@@ -31,7 +31,9 @@ const SHIPPED_FONTS: &[(&str, &str)] = &[
 /// The `.ttf` and `.otf` files in a `fonts` folder, each with the name shown for it. A file
 /// whose name ends in `-Bold` pairs with the `-Regular` one beside it and is not listed alone.
 pub fn user_fonts(dir: &Path) -> Vec<(String, String)> {
-    let Ok(read) = std::fs::read_dir(dir) else { return Vec::new() };
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
     let mut files: Vec<String> = read
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
@@ -42,12 +44,18 @@ pub fn user_fonts(dir: &Path) -> Vec<(String, String)> {
         })
         .collect();
     files.sort_by_key(|n| n.to_ascii_lowercase());
-    let stem = |n: &str| n.rsplit_once('.').map_or(n.to_owned(), |(s, _)| s.to_owned());
+    let stem = |n: &str| {
+        n.rsplit_once('.')
+            .map_or(n.to_owned(), |(s, _)| s.to_owned())
+    };
     let mut out = Vec::new();
     for f in &files {
         let st = stem(f);
         if let Some(base) = st.strip_suffix("-Bold") {
-            if files.iter().any(|g| stem(g) == format!("{base}-Regular") || stem(g) == base) {
+            if files
+                .iter()
+                .any(|g| stem(g) == format!("{base}-Regular") || stem(g) == base)
+            {
                 continue;
             }
         }
@@ -60,20 +68,44 @@ pub fn user_fonts(dir: &Path) -> Vec<(String, String)> {
 /// One font picker: "From the skin", the shipped fonts, then the user's own.
 fn font_choice(ui: &Ui, fs: &Fs, label: &str, mono: bool) -> El {
     let dir = fs.with(|m| m.data_dir.join("fonts"));
-    let get = move |s: &freespeak_core::settings::Settings| if mono { s.mono_font.clone() } else { s.ui_font.clone() };
+    let get = move |s: &freespeak_core::settings::Settings| {
+        if mono {
+            s.mono_font.clone()
+        } else {
+            s.ui_font.clone()
+        }
+    };
     let mut options = vec![(t("From the skin").to_owned(), String::new())];
     // The built-in skins' text font, which "From the skin" gives them too, is named the default.
     options.extend(SHIPPED_FONTS.iter().map(|(k, n)| {
-        let name = if !mono && *k == crate::fonts::DEFAULT_UI.0 { tf!("{} (default)", n) } else { (*n).to_owned() };
+        let name = if !mono && *k == crate::fonts::DEFAULT_UI.0 {
+            tf!("{} (default)", n)
+        } else {
+            (*n).to_owned()
+        };
         (name, (*k).to_owned())
     }));
-    options.extend(user_fonts(&dir).into_iter().map(|(file, name)| (name, file)));
+    options.extend(
+        user_fonts(&dir)
+            .into_iter()
+            .map(|(file, name)| (name, file)),
+    );
     // A name the folder no longer has still shows, as it is written.
     let current = fs.with(|m| get(&m.settings));
     if !options.iter().any(|(_, v)| *v == current) {
         options.push((current.clone(), current));
     }
-    w::field(ui, label, s::choice(ui, fs, label, options, get, move |s, v| if mono { s.mono_font = v } else { s.ui_font = v }))
+    w::field(
+        ui,
+        label,
+        s::choice(ui, fs, label, options, get, move |s, v| {
+            if mono {
+                s.mono_font = v
+            } else {
+                s.ui_font = v
+            }
+        }),
+    )
 }
 
 /// A sRGB color of the skin as the engine's.
@@ -82,7 +114,11 @@ fn engine_color(c: &SkinColor) -> remedy_ui::core::Color {
 }
 
 fn mix(a: &SkinColor, b: &SkinColor, t: f32) -> SkinColor {
-    let f = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round().clamp(0.0, 255.0) as u8;
+    let f = |x: u8, y: u8| {
+        (f32::from(x) + (f32::from(y) - f32::from(x)) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
     SkinColor::rgb(f(a.r, b.r), f(a.g, b.g), f(a.b, b.b))
 }
 
@@ -96,23 +132,39 @@ fn fallback_color(skin: &skins::Skin, key: &str) -> SkinColor {
     let light = u16::from(bg.r) + u16::from(bg.g) + u16::from(bg.b) > 3 * 140;
     match key {
         "line" => mix(&card, &text, if light { 0.18 } else { 0.14 }),
-        "rail" => mix(&bg, &SkinColor::rgb(0, 0, 0), if light { 0.07 } else { 0.32 }),
+        "rail" => mix(
+            &bg,
+            &SkinColor::rgb(0, 0, 0),
+            if light { 0.07 } else { 0.32 },
+        ),
         _ => SkinColor::rgb(0, 0, 0),
     }
 }
 
 /// The colors of the skin being edited.
-const COLOR_KEYS: [&str; 12] = ["bg", "panel", "card", "text", "muted", "accent", "danger", "warn", "ok", "speaking", "line", "rail"];
+const COLOR_KEYS: [&str; 12] = [
+    "bg", "panel", "card", "text", "muted", "accent", "danger", "warn", "ok", "speaking", "line",
+    "rail",
+];
 
 fn color_row(ui: &Ui, fs: &Fs, key: &'static str) -> El {
     let unit = ui.theme().spacing.unit;
     let rev = fs.revs.settings;
     let now = |m: &Model| m.skin.color(key, fallback_color(&m.skin, key));
     let f0 = fs.clone();
-    let swatch = ui.el("swatch").width(20.0).height(20.0).layout(|l| l.shrink = 0.0).style(move || {
-        rev.get();
-        StylePatch::default().background(engine_color(&f0.with(now))).radius(3.0).border(ui_line()).border_width(1.0)
-    });
+    let swatch = ui
+        .el("swatch")
+        .width(20.0)
+        .height(20.0)
+        .layout(|l| l.shrink = 0.0)
+        .style(move || {
+            rev.get();
+            StylePatch::default()
+                .background(engine_color(&f0.with(now)))
+                .radius(3.0)
+                .border(ui_line())
+                .border_width(1.0)
+        });
     let field = w::text_input(ui, key.to_owned()).placeholder("#RRGGBB");
     field.set_value(&fs.with(now).to_hex());
     let (f1, fld) = (fs.clone(), field.clone());
@@ -131,7 +183,8 @@ fn color_row(ui: &Ui, fs: &Fs, key: &'static str) -> El {
         let cur = f2.with(now);
         untrack(|| {
             // Never under the person's hands: a half-typed color stays while the box has focus.
-            if !fld.el().is_focused() && SkinColor::parse(&fld.value()).ok().as_ref() != Some(&cur) {
+            if !fld.el().is_focused() && SkinColor::parse(&fld.value()).ok().as_ref() != Some(&cur)
+            {
                 fld.set_value(&cur.to_hex());
             }
         });
@@ -141,7 +194,12 @@ fn color_row(ui: &Ui, fs: &Fs, key: &'static str) -> El {
         .align(Align::Center)
         .width(unit * 54.0)
         .child(swatch)
-        .child(w::text(ui, key.to_owned()).variant("small").width(unit * 16.0).layout(|l| l.shrink = 0.0))
+        .child(
+            w::text(ui, key.to_owned())
+                .variant("small")
+                .width(unit * 16.0)
+                .layout(|l| l.shrink = 0.0),
+        )
         .child(field.el())
 }
 
@@ -153,14 +211,29 @@ fn ui_line() -> remedy_ui::core::Color {
 /// The skin editor: twelve colors, the ring's sizes, and where the skin goes.
 fn editor(ui: &Ui, fs: &Fs) -> El {
     let unit = ui.theme().spacing.unit;
-    let editing = s::live_text(ui, fs, |m| tf!("Editing “{}” — changes apply immediately in this window.", m.skin.name)).variant("small");
-    let colors = w::wrap(ui).fill_width().gap(unit * 2.0).semantics(remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Group).label(t("Editor / preview").to_owned()));
+    let editing = s::live_text(ui, fs, |m| {
+        tf!(
+            "Editing “{}” — changes apply immediately in this window.",
+            m.skin.name
+        )
+    })
+    .variant("small");
+    let colors = w::wrap(ui).fill_width().gap(unit * 2.0).semantics(
+        remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Group)
+            .label(t("Editor / preview").to_owned()),
+    );
     for key in COLOR_KEYS {
         let _ = colors.clone().child(color_row(ui, fs, key));
     }
     let mut ring = w::column(ui).fill_width().gap(unit * 2.0);
-    for (key, label, fallback) in [("height", t("Height"), 300u16), ("seat", t("Seat size"), 56), ("rounding", t("Seat rounding"), 16)] {
-        let Some((lo, hi)) = skins::ring_range(key) else { continue };
+    for (key, label, fallback) in [
+        ("height", t("Height"), 300u16),
+        ("seat", t("Seat size"), 56),
+        ("rounding", t("Seat rounding"), 16),
+    ] {
+        let Some((lo, hi)) = skins::ring_range(key) else {
+            continue;
+        };
         let sig = s::model_value(
             fs,
             move |m| f64::from(m.skin.ring(key, fallback)),
@@ -168,16 +241,44 @@ fn editor(ui: &Ui, fs: &Fs) -> El {
                 m.skin.ring.insert(key.to_owned(), v.round() as u16);
             },
         );
-        ring = ring.child(s::value_slider(ui, label, sig, f64::from(lo), f64::from(hi), 1.0, |v| format!("{v:.0}")));
+        ring = ring.child(s::value_slider(
+            ui,
+            label,
+            sig,
+            f64::from(lo),
+            f64::from(hi),
+            1.0,
+            |v| format!("{v:.0}"),
+        ));
     }
     let (f1, f2, f3) = (fs.clone(), fs.clone(), fs.clone());
-    let save = w::button(ui, t("Save to skins folder"), move || f1.act(Model::save_skin_to_folder)).variant("quiet");
-    let export = w::button(ui, t("Export…"), move || export_skin(&f2)).variant("quiet");
-    let import = w::button(ui, t("Import…"), move || {
-        crate::views::chat::open_file(&f3, t("Import skin"), vec![(t("Skin").to_owned(), vec!["fskin".to_owned()])], |f, p| f.act(move |m| m.import_skin(&p)));
+    let save = w::button(ui, t("Save to skins folder"), move || {
+        f1.act(Model::save_skin_to_folder)
     })
     .variant("quiet");
-    w::column(ui).fill_width().gap(unit * 3.0).child(editing).child(colors).child(ring).child(w::wrap(ui).gap(unit * 2.0).child(save).child(export).child(import))
+    let export = w::button(ui, t("Export…"), move || export_skin(&f2)).variant("quiet");
+    let import = w::button(ui, t("Import…"), move || {
+        crate::views::chat::open_file(
+            &f3,
+            t("Import skin"),
+            vec![(t("Skin").to_owned(), vec!["fskin".to_owned()])],
+            |f, p| f.act(move |m| m.import_skin(&p)),
+        );
+    })
+    .variant("quiet");
+    w::column(ui)
+        .fill_width()
+        .gap(unit * 3.0)
+        .child(editing)
+        .child(colors)
+        .child(ring)
+        .child(
+            w::wrap(ui)
+                .gap(unit * 2.0)
+                .child(save)
+                .child(export)
+                .child(import),
+        )
 }
 
 /// Asks where to write the skin being edited, then writes it.
@@ -202,30 +303,55 @@ fn export_skin(fs: &Fs) {
 
 /// A local skin ID that can be used as a single path component.
 fn skin_file_stem(name: &str) -> String {
-    let stem: String = name.trim().chars().take(60)
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c.to_ascii_lowercase() } else { '-' })
+    let stem: String = name
+        .trim()
+        .chars()
+        .take(60)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
         .collect();
     let stem = stem.trim_matches('-');
-    if stem.is_empty() { "custom".to_owned() } else { stem.to_owned() }
+    if stem.is_empty() {
+        "custom".to_owned()
+    } else {
+        stem.to_owned()
+    }
 }
 
 fn is_builtin_skin(id: &str) -> bool {
-    skins::builtin_ids().iter().any(|builtin| builtin.eq_ignore_ascii_case(id))
+    skins::builtin_ids()
+        .iter()
+        .any(|builtin| builtin.eq_ignore_ascii_case(id))
 }
 
-fn install_skin(dir: &Path, stem: &str, source: Option<&Path>, skin: &mut skins::Skin) -> freespeak_core::Result<(String, PathBuf)> {
+fn install_skin(
+    dir: &Path,
+    stem: &str,
+    source: Option<&Path>,
+    skin: &mut skins::Skin,
+) -> freespeak_core::Result<(String, PathBuf)> {
     std::fs::create_dir_all(dir)?;
     let source = source.and_then(|path| path.canonicalize().ok());
     let stem = skin_file_stem(stem);
     // Windows device names are reserved even when given a file extension.
     let reserved = matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
-        || ["com", "lpt"].iter().any(|prefix| stem.strip_prefix(prefix).is_some_and(|suffix| {
-            suffix.len() == 1 && suffix.as_bytes()[0].is_ascii_digit()
-        }));
+        || ["com", "lpt"].iter().any(|prefix| {
+            stem.strip_prefix(prefix)
+                .is_some_and(|suffix| suffix.len() == 1 && suffix.as_bytes()[0].is_ascii_digit())
+        });
     let start = if reserved { 2 } else { 1 };
 
     for number in start.. {
-        let id = if number == 1 { stem.clone() } else { format!("{stem}-{number}") };
+        let id = if number == 1 {
+            stem.clone()
+        } else {
+            format!("{stem}-{number}")
+        };
         let path = dir.join(format!("{id}.fskin"));
         if is_builtin_skin(&id) {
             continue;
@@ -255,7 +381,10 @@ fn install_skin(dir: &Path, stem: &str, source: Option<&Path>, skin: &mut skins:
         let result = (|| -> freespeak_core::Result<()> {
             for (index, (key, name)) in skin.asset_names.iter_mut().enumerate() {
                 // The skin parser validates the asset extensions.
-                let ext = Path::new(name).extension().and_then(|ext| ext.to_str()).unwrap_or_default();
+                let ext = Path::new(name)
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .unwrap_or_default();
                 let filename = format!("{index}.{ext}");
                 *name = format!("{asset_folder}/{filename}");
                 if let Some(bytes) = skin.assets.get(key) {
@@ -305,7 +434,10 @@ impl Model {
     /// Installs a skin and its local assets, then uses it.
     pub fn import_skin(&mut self, path: &Path) {
         let dir = freespeak_core::paths::DataDir::new(self.data_dir.clone()).skins();
-        let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("custom");
+        let stem = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("custom");
         let imported = skins::load_file(path).and_then(|mut skin| {
             install_skin(&dir, stem, Some(path), &mut skin).map(|(id, path)| (id, path, skin))
         });
@@ -329,7 +461,11 @@ impl Model {
 /// The Appearance tab.
 pub fn tab(ui: &Ui, fs: &Fs) -> El {
     let unit = ui.theme().spacing.unit;
-    let kinds = vec![(t("Like Windows").to_owned(), "auto".to_owned()), (t("Subpixel").to_owned(), "subpixel".to_owned()), (t("Grayscale").to_owned(), "grayscale".to_owned())];
+    let kinds = vec![
+        (t("Like Windows").to_owned(), "auto".to_owned()),
+        (t("Subpixel").to_owned(), "subpixel".to_owned()),
+        (t("Grayscale").to_owned(), "grayscale".to_owned()),
+    ];
     let fonts = w::column(ui)
         .fill_width()
         .gap(unit * 3.0)
@@ -348,12 +484,30 @@ pub fn tab(ui: &Ui, fs: &Fs) -> El {
         .child(s::help(ui, t("Subpixel text uses the red, green and blue stripes of each pixel for three times the detail across, like ClearType. Like Windows follows your ClearType setting. Grayscale suits screens that are rotated or not striped.")));
     // The ring is shown unless hidden; the switch says it the other way round.
     let show_ring = s::setting(fs, |s| !s.ring_hidden, |s, v| s.ring_hidden = !v);
-    let (settings, rooms, f1, f2, u) = (fs.revs.settings, fs.revs.rooms, fs.clone(), fs.clone(), ui.clone());
-    let own_colors = remedy_ui::show(ui, move || {
-        settings.get();
-        rooms.get();
-        f1.with(crate::themes::has_own_colors)
-    }, move || s::toggle(&u, &f2, t("Use the theme's own colors"), |s| s.theme_colors, |s, v| s.theme_colors = v))
+    let (settings, rooms, f1, f2, u) = (
+        fs.revs.settings,
+        fs.revs.rooms,
+        fs.clone(),
+        fs.clone(),
+        ui.clone(),
+    );
+    let own_colors = remedy_ui::show(
+        ui,
+        move || {
+            settings.get();
+            rooms.get();
+            f1.with(crate::themes::has_own_colors)
+        },
+        move || {
+            s::toggle(
+                &u,
+                &f2,
+                t("Use the theme's own colors"),
+                |s| s.theme_colors,
+                |s, v| s.theme_colors = v,
+            )
+        },
+    )
     .el();
     let skin_part = w::column(ui)
         .fill_width()
@@ -365,13 +519,23 @@ pub fn tab(ui: &Ui, fs: &Fs) -> El {
     let sec = |title: &str| s::section(ui, title);
     // Only Traditional's layout draws the ring, so its switch shows only there.
     let (settings, rooms, f1, u) = (fs.revs.settings, fs.revs.rooms, fs.clone(), ui.clone());
-    let ring = remedy_ui::show(ui, move || {
-        settings.get();
-        rooms.get();
-        f1.with(crate::themes::traditional_layout)
-    }, move || {
-        s::section(&u, t("The ring")).child(w::row(&u).fill_width().child(w::switch(&u, t("Show the ring of people while I am in a voice node"), show_ring))).into()
-    })
+    let ring = remedy_ui::show(
+        ui,
+        move || {
+            settings.get();
+            rooms.get();
+            f1.with(crate::themes::traditional_layout)
+        },
+        move || {
+            s::section(&u, t("The ring"))
+                .child(w::row(&u).fill_width().child(w::switch(
+                    &u,
+                    t("Show the ring of people while I am in a voice node"),
+                    show_ring,
+                )))
+                .into()
+        },
+    )
     .el();
     let page = w::column(ui).fill_width().gap(unit * 6.0);
     // Open on arrival: the Theme button in every theme lands here.
@@ -380,47 +544,105 @@ pub fn tab(ui: &Ui, fs: &Fs) -> El {
     let page = if cfg!(target_os = "android") {
         page.child(sec(t("Colors")).child(skin_part)).child(theme)
     } else {
-        page.child(theme).child(sec(t("Colors")).opened().child(skin_part))
+        page.child(theme)
+            .child(sec(t("Colors")).opened().child(skin_part))
     };
-    page
-        .child(sec(t("Animated backgrounds")).child(backgrounds_part(ui, fs)))
-        .child(sec(t("Interface size")).child(s::zoom_choice(ui, fs))
-            .child(s::toggle(ui, fs, t("Stronger contrast"), |s| s.stronger_contrast, |s, v| s.stronger_contrast = v))
-            .child(s::toggle(ui, fs, t("Reduce motion (hold animations on the first frame)"), |s| s.reduced_motion, |s, v| s.reduced_motion = v)))
-        .child(s::toggle_about(ui, fs, t("Lightweight graphics"),
+    page.child(sec(t("Animated backgrounds")).child(backgrounds_part(ui, fs)))
+        .child(
+            sec(t("Interface size"))
+                .child(s::zoom_choice(ui, fs))
+                .child(s::toggle(
+                    ui,
+                    fs,
+                    t("Stronger contrast"),
+                    |s| s.stronger_contrast,
+                    |s, v| s.stronger_contrast = v,
+                ))
+                .child(s::toggle(
+                    ui,
+                    fs,
+                    t("Reduce motion (hold animations on the first frame)"),
+                    |s| s.reduced_motion,
+                    |s, v| s.reduced_motion = v,
+                )),
+        )
+        .child(s::toggle_about(
+            ui,
+            fs,
+            t("Lightweight graphics"),
             t("Stops ambient motion and removes decorative gradients and shadows."),
-            |s| s.lightweight_graphics, |s, v| s.lightweight_graphics = v))
-        .child(sec(t("Panel layout"))
-            .child(s::toggle(ui, fs, t("Navigation rail on the right"), |s| s.navigation_right, |s, v| s.navigation_right = v))
-            .child(s::toggle(ui, fs, t("Node sidebar on the right"), |s| s.nodes_right, |s, v| s.nodes_right = v))
-            .child(s::toggle(ui, fs, t("Screen sharing panel on the left"), |s| s.share_panel.dock == freespeak_core::settings::PanelDock::Left, |s, v| {
-                s.share_panel.floating = false;
-                s.share_panel.dock = if v { freespeak_core::settings::PanelDock::Left } else { freespeak_core::settings::PanelDock::Theme };
-            }))
-            .child(s::slider_setting(ui, fs, t("Docked chat width"), (260.0, 640.0, 10.0),
-                |s| f64::from(s.chat_dock_width), |s, v| s.chat_dock_width = v.round() as u16, |v| format!("{v:.0} px")))
-            .child(s::slider_setting(ui, fs, t("Stacked chat height"), (25.0, 60.0, 1.0),
-                |s| f64::from(s.chat_stack_percent), |s, v| s.chat_stack_percent = v.round() as u8, |v| format!("{v:.0}%")))
-            .child(super::workspaces::settings(ui, fs)))
+            |s| s.lightweight_graphics,
+            |s, v| s.lightweight_graphics = v,
+        ))
+        .child(
+            sec(t("Panel layout"))
+                .child(s::toggle(
+                    ui,
+                    fs,
+                    t("Navigation rail on the right"),
+                    |s| s.navigation_right,
+                    |s, v| s.navigation_right = v,
+                ))
+                .child(s::toggle(
+                    ui,
+                    fs,
+                    t("Node sidebar on the right"),
+                    |s| s.nodes_right,
+                    |s, v| s.nodes_right = v,
+                ))
+                .child(s::toggle(
+                    ui,
+                    fs,
+                    t("Screen sharing panel on the left"),
+                    |s| s.share_panel.dock == freespeak_core::settings::PanelDock::Left,
+                    |s, v| {
+                        s.share_panel.floating = false;
+                        s.share_panel.dock = if v {
+                            freespeak_core::settings::PanelDock::Left
+                        } else {
+                            freespeak_core::settings::PanelDock::Theme
+                        };
+                    },
+                ))
+                .child(s::slider_setting(
+                    ui,
+                    fs,
+                    t("Docked chat width"),
+                    (260.0, 640.0, 10.0),
+                    |s| f64::from(s.chat_dock_width),
+                    |s, v| s.chat_dock_width = v.round() as u16,
+                    |v| format!("{v:.0} px"),
+                ))
+                .child(s::slider_setting(
+                    ui,
+                    fs,
+                    t("Stacked chat height"),
+                    (25.0, 60.0, 1.0),
+                    |s| f64::from(s.chat_stack_percent),
+                    |s, v| s.chat_stack_percent = v.round() as u8,
+                    |v| format!("{v:.0}%"),
+                ))
+                .child(super::workspaces::settings(ui, fs)),
+        )
         .child(sec(t("Fonts")).child(fonts))
         .child(ring)
         .child(sec(t("Editor / preview")).child(editor(ui, fs)))
 }
 
 /// The backdrop picker: the built-in effects, the person's own effect files (the profile's
-/// `backdrops` folder), and Custom effect… to add one. Rebuilt when the list of files changes;
-/// a file that does not compile says why under it.
+/// `backdrops` folder), and Custom effect… to add one. Rebuilt when a file is added (the
+/// drop-down's signals live in this bind's scope, so the bind must not re-run and leave the
+/// old button in place: choosing a backdrop used to bump the settings rev, dispose those
+/// signals, and leave the button unable to open its menu).
 fn backdrop_picker(ui: &Ui, fs: &Fs) -> El {
     use freespeak_core::settings::PrismBackdrop as Pb;
     let unit = ui.theme().spacing.unit;
-    let rev = fs.revs.settings;
     let holder = w::column(ui).fill_width().gap(unit * 2.0);
     let (h2, u, f) = (holder.clone(), ui.clone(), fs.clone());
-    // What the picker was built from: rebuilt only when the choices change, so choosing one
-    // does not rebuild the list it was chosen from.
-    let built: std::rc::Rc<std::cell::RefCell<Option<Vec<String>>>> = std::rc::Rc::new(std::cell::RefCell::new(None));
+    // Bumped when a file is imported; choosing a backdrop does not bump it.
+    let files_rev = Signal::new(0u64);
     let holder = holder.bind(move || {
-        rev.get();
+        files_rev.get();
         untrack(|| {
             let (dir, chosen) = f.with(|m| {
                 (freespeak_core::paths::DataDir::new(m.data_dir.clone()).backdrops(), m.settings.backdrop_custom.clone())
@@ -429,10 +651,6 @@ fn backdrop_picker(ui: &Ui, fs: &Fs) -> El {
             if !chosen.is_empty() && !files.contains(&chosen) && freespeak_core::settings::valid_backdrop_file(&chosen) {
                 files.push(chosen);
             }
-            if built.borrow().as_ref() == Some(&files) {
-                return;
-            }
-            *built.borrow_mut() = Some(files.clone());
             h2.clear();
             let mut options: Vec<(String, (Pb, String))> = vec![
                 (t("None").to_owned(), (Pb::None, String::new())),
@@ -463,17 +681,20 @@ fn backdrop_picker(ui: &Ui, fs: &Fs) -> El {
                     }
                 },
             );
-            let f2 = f.clone();
+            let (f2, tick) = (f.clone(), files_rev);
             let add = w::button(&u, t("Custom effect…"), move || {
-                crate::views::chat::open_file(&f2, t("Choose a backdrop effect"), vec![(t("Effect file").to_owned(), vec!["rfx".to_owned()])], |f, p| {
+                crate::views::chat::open_file(&f2, t("Choose a backdrop effect"), vec![(t("Effect file").to_owned(), vec!["rfx".to_owned()])], move |f, p| {
                     let dir = f.with(|m| freespeak_core::paths::DataDir::new(m.data_dir.clone()).backdrops());
                     match crate::backdrop::import(&dir, &p) {
-                        Ok(name) => f.act(move |m| {
-                            m.change_settings(|s| {
-                                s.prism_backdrop = Pb::Custom;
-                                s.backdrop_custom = name;
-                            })
-                        }),
+                        Ok(name) => {
+                            tick.update(|n| *n += 1);
+                            f.act(move |m| {
+                                m.change_settings(|s| {
+                                    s.prism_backdrop = Pb::Custom;
+                                    s.backdrop_custom = name;
+                                })
+                            });
+                        }
                         Err(why) => crate::backdrop::report(&f, &format!("{}: {why}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())),
                     }
                 });
@@ -506,10 +727,18 @@ fn backdrop_picker(ui: &Ui, fs: &Fs) -> El {
 fn backgrounds_part(ui: &Ui, fs: &Fs) -> El {
     use freespeak_core::settings::AnimatedBackgrounds as Ab;
     let unit = ui.theme().spacing.unit;
-    let modes = vec![(t("Full").to_owned(), Ab::Full), (t("Light").to_owned(), Ab::Light), (t("Still").to_owned(), Ab::Still)];
+    let modes = vec![
+        (t("Full").to_owned(), Ab::Full),
+        (t("Light").to_owned(), Ab::Light),
+        (t("Still").to_owned(), Ab::Still),
+    ];
     use freespeak_core::settings::BackdropQuality as Bq;
-    let qualities =
-        vec![(t("Auto").to_owned(), Bq::Auto), (t("High").to_owned(), Bq::High), (t("Low").to_owned(), Bq::Low), (t("Off").to_owned(), Bq::Off)];
+    let qualities = vec![
+        (t("Auto").to_owned(), Bq::Auto),
+        (t("High").to_owned(), Bq::High),
+        (t("Low").to_owned(), Bq::Low),
+        (t("Off").to_owned(), Bq::Off),
+    ];
     w::column(ui)
         .fill_width()
         .gap(unit * 3.0)
@@ -542,7 +771,10 @@ fn theme_part(ui: &Ui, fs: &Fs) -> El {
     let unit = ui.theme().spacing.unit;
     let rev = fs.revs.settings;
     let rooms = fs.revs.rooms;
-    let tiles = w::wrap(ui).gap(unit * 2.0).semantics(remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Group).label(t("Default theme").to_owned()));
+    let tiles = w::wrap(ui).gap(unit * 2.0).semantics(
+        remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Group)
+            .label(t("Default theme").to_owned()),
+    );
     for info in crate::themes::all() {
         let _ = tiles.clone().child(theme_tile(ui, fs, info));
     }
@@ -556,8 +788,12 @@ fn theme_part(ui: &Ui, fs: &Fs) -> El {
             let r = crate::themes::current(m);
             let (_, policy) = crate::themes::space_of(m)?;
             let id = r.space_theme?;
-            let name = crate::themes::find(&id).map(|i| t(i.name).to_owned())
-                .or_else(|| (!policy.theme_name.is_empty()).then(|| tf!("{} by {}", policy.theme_name, policy.theme_author)))
+            let name = crate::themes::find(&id)
+                .map(|i| t(i.name).to_owned())
+                .or_else(|| {
+                    (!policy.theme_name.is_empty())
+                        .then(|| tf!("{} by {}", policy.theme_name, policy.theme_author))
+                })
                 .unwrap_or(id);
             Some((name, policy.theme_policy, r.why))
         })
@@ -580,7 +816,11 @@ fn theme_part(ui: &Ui, fs: &Fs) -> El {
             let _ = children.clone().child(s::help(&u, &text));
         });
     });
-    let downloads = vec![(t("Ask first").to_owned(), "ask".to_owned()), (t("Allow").to_owned(), "allow".to_owned()), (t("Never").to_owned(), "never".to_owned())];
+    let downloads = vec![
+        (t("Ask first").to_owned(), "ask".to_owned()),
+        (t("Allow").to_owned(), "allow".to_owned()),
+        (t("Never").to_owned(), "never".to_owned()),
+    ];
     w::column(ui)
         .fill_width()
         .gap(unit * 3.0)
@@ -605,12 +845,25 @@ fn personal_theme_picker(ui: &Ui, fs: &Fs) -> El {
         f.with(|m| {
             let (hub, fp) = crate::themes::personal_theme_hub(m)?;
             let mut options = vec![
-                (t("Follow the hub or my default").to_owned(), HubTheme::Follow),
-                (t("Use my own theme in this hub").to_owned(), HubTheme::Default),
+                (
+                    t("Follow the hub or my default").to_owned(),
+                    HubTheme::Follow,
+                ),
+                (
+                    t("Use my own theme in this hub").to_owned(),
+                    HubTheme::Default,
+                ),
             ];
-            options.extend(crate::themes::all().iter().map(|info| (t(info.name).to_owned(), HubTheme::Theme(info.id.to_owned()))));
+            options.extend(
+                crate::themes::all()
+                    .iter()
+                    .map(|info| (t(info.name).to_owned(), HubTheme::Theme(info.id.to_owned()))),
+            );
             options.extend(m.custom_themes.own().iter().map(|entry| {
-                (entry.pkg.manifest.name.clone(), HubTheme::Theme(entry.id.to_owned()))
+                (
+                    entry.pkg.manifest.name.clone(),
+                    HubTheme::Theme(entry.id.to_owned()),
+                )
             }));
             if let Some(choice @ HubTheme::Theme(id)) = m.settings.hub_themes.get(&hub) {
                 if !options.iter().any(|(_, value)| value == choice) {
@@ -626,29 +879,45 @@ fn personal_theme_picker(ui: &Ui, fs: &Fs) -> El {
         let choices = choices.get();
         untrack(|| {
             out.clear();
-            let Some((hub, fp, choices)) = choices else { return };
+            let Some((hub, fp, choices)) = choices else {
+                return;
+            };
             let (names, values) = choices.into_iter().unzip();
-            let index = s::index_value(&f, values, move |m| {
-                m.settings.hub_themes.get(&hub).cloned().unwrap_or_else(|| {
-                    if m.settings.own_theme_in.contains(&fp) { HubTheme::Default } else { HubTheme::Follow }
-                })
-            }, move |m, choice| {
-                if crate::themes::personal_theme_hub(m).is_none_or(|(active, _)| active != hub) {
-                    return;
-                }
-                if let HubTheme::Theme(id) = &choice {
-                    if crate::themes::find(id).is_none() && !m.custom_themes.own().iter().any(|theme| theme.id == id) {
+            let index = s::index_value(
+                &f,
+                values,
+                move |m| {
+                    m.settings.hub_themes.get(&hub).cloned().unwrap_or_else(|| {
+                        if m.settings.own_theme_in.contains(&fp) {
+                            HubTheme::Default
+                        } else {
+                            HubTheme::Follow
+                        }
+                    })
+                },
+                move |m, choice| {
+                    if crate::themes::personal_theme_hub(m).is_none_or(|(active, _)| active != hub)
+                    {
                         return;
                     }
-                    m.themes_set_aside.remove(id);
-                    m.theme_strikes.remove(id);
-                }
-                m.change_settings(|settings| {
-                    settings.hub_themes.insert(hub, choice);
-                });
-            });
+                    if let HubTheme::Theme(id) = &choice {
+                        if crate::themes::find(id).is_none()
+                            && !m.custom_themes.own().iter().any(|theme| theme.id == id)
+                        {
+                            return;
+                        }
+                        m.themes_set_aside.remove(id);
+                        m.theme_strikes.remove(id);
+                    }
+                    m.change_settings(|settings| {
+                        settings.hub_themes.insert(hub, choice);
+                    });
+                },
+            );
             let label = t("Theme for this hub");
-            let _ = out.clone().child(w::field(&u, label, w::select(&u, label, names, index)));
+            let _ = out
+                .clone()
+                .child(w::field(&u, label, w::select(&u, label, names, index)));
         });
     })
 }
@@ -720,9 +989,30 @@ fn custom_tile(ui: &Ui, fs: &Fs, e: std::rc::Rc<crate::themes::custom::Entry>) -
         .width(220.0)
         .focusable(true)
         .child(w::text(ui, m.name.clone()).nowrap())
-        .child(w::text(ui, if m.author.is_empty() { t("Made by someone else").to_owned() } else { tf!("Made by {}", m.author) }).variant("small"))
+        .child(
+            w::text(
+                ui,
+                if m.author.is_empty() {
+                    t("Made by someone else").to_owned()
+                } else {
+                    tf!("Made by {}", m.author)
+                },
+            )
+            .variant("small"),
+        )
         .child(w::text(ui, m.description.clone()).variant("small"))
-        .child(w::text(ui, tf!("Version {} · {} · SHA-256 {}…", m.version, crate::logic::file_size(e.pkg.size()), &sha[..12])).variant("small"))
+        .child(
+            w::text(
+                ui,
+                tf!(
+                    "Version {} · {} · SHA-256 {}…",
+                    m.version,
+                    crate::logic::file_size(e.pkg.size()),
+                    &sha[..12]
+                ),
+            )
+            .variant("small"),
+        )
         .on_click(move || {
             f1.act(move |m| {
                 m.themes_set_aside.remove(id);
@@ -736,12 +1026,23 @@ fn custom_tile(ui: &Ui, fs: &Fs, e: std::rc::Rc<crate::themes::custom::Entry>) -
         let on = f2.with(|m| m.settings.ui_theme == id);
         t2.state(remedy_ui::style::States::SELECTED, on);
     });
-    let label = tf!("{} (made by {})", m.name, if m.author.is_empty() { t("someone else").to_owned() } else { m.author.clone() });
+    let label = tf!(
+        "{} (made by {})",
+        m.name,
+        if m.author.is_empty() {
+            t("someone else").to_owned()
+        } else {
+            m.author.clone()
+        }
+    );
     let f3 = fs.clone();
     tile.semantics(move || {
         rev.get();
         let on = f3.with(|m| m.settings.ui_theme == id);
-        remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Radio).action(remedy_ui::a11y::Action::Click).label(label.clone()).checked(on)
+        remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Radio)
+            .action(remedy_ui::a11y::Action::Click)
+            .label(label.clone())
+            .checked(on)
     })
 }
 
@@ -751,8 +1052,18 @@ fn theme_tile(ui: &Ui, fs: &Fs, info: &'static crate::themes::ThemeInfo) -> El {
     // Its look: the skin in use, then the theme's own tokens.
     let mut theme = fs.with(crate::app::theme_for);
     crate::themes::palette::own(|| (info.tune)(&mut theme));
-    let swatch = |c: remedy_ui::core::Color| ui.el("swatch").width(14.0).height(14.0).style(StylePatch::default().background(c).radius(7.0));
-    let colors = w::row(ui).gap(unit).child(swatch(theme.colors.bg)).child(swatch(theme.colors.panel)).child(swatch(theme.colors.accent)).child(swatch(theme.colors.text));
+    let swatch = |c: remedy_ui::core::Color| {
+        ui.el("swatch")
+            .width(14.0)
+            .height(14.0)
+            .style(StylePatch::default().background(c).radius(7.0))
+    };
+    let colors = w::row(ui)
+        .gap(unit)
+        .child(swatch(theme.colors.bg))
+        .child(swatch(theme.colors.panel))
+        .child(swatch(theme.colors.accent))
+        .child(swatch(theme.colors.text));
     let (f1, f2) = (fs.clone(), fs.clone());
     let id = info.id;
     // The tile wears the theme's colours, so its words take the theme's text and muted
@@ -766,9 +1077,17 @@ fn theme_tile(ui: &Ui, fs: &Fs, info: &'static crate::themes::ThemeInfo) -> El {
         .width(200.0)
         .focusable(true)
         .style(StylePatch::default().background(bg).foreground(text))
-        .child(w::text(ui, t(info.name).to_owned()).nowrap().style(StylePatch::default().foreground(text)))
+        .child(
+            w::text(ui, t(info.name).to_owned())
+                .nowrap()
+                .style(StylePatch::default().foreground(text)),
+        )
         .child(colors)
-        .child(w::text(ui, t(info.blurb).to_owned()).variant("small").style(StylePatch::default().foreground(muted)))
+        .child(
+            w::text(ui, t(info.blurb).to_owned())
+                .variant("small")
+                .style(StylePatch::default().foreground(muted)),
+        )
         .on_click(move || {
             f1.act(move |m| {
                 m.themes_set_aside.remove(id);
@@ -786,6 +1105,9 @@ fn theme_tile(ui: &Ui, fs: &Fs, info: &'static crate::themes::ThemeInfo) -> El {
     tile.semantics(move || {
         rev.get();
         let on = f3.with(|m| m.settings.ui_theme == id);
-        remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Radio).action(remedy_ui::a11y::Action::Click).label(label.clone()).checked(on)
+        remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Radio)
+            .action(remedy_ui::a11y::Action::Click)
+            .label(label.clone())
+            .checked(on)
     })
 }
