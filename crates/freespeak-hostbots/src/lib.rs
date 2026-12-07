@@ -683,7 +683,7 @@ impl Engine {
         if config.enabled {
             config.paused = None;
         }
-        let values = self.bots.get(&config.id).map(|r| r.store.lock().unwrap().format());
+        let values = self.bots.get(&config.id).map(|r| r.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).format());
         let state = self.bots.get(&config.id).map(Running::format_state);
         self.start(config.clone(), values.as_deref(), state.as_deref(), now)?;
         self.save_config(&config)
@@ -812,7 +812,7 @@ impl Engine {
             .map(|r| BotStatus {
                 config: r.config.clone(),
                 summaries: r.rules.iter().map(Rule::summary).collect(),
-                stored_bytes: r.store.lock().unwrap().bytes(),
+                stored_bytes: r.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).bytes(),
             })
             .collect()
     }
@@ -823,7 +823,7 @@ impl Engine {
 
     /// A saved value, for tests and the host's own views.
     pub fn value(&self, id: u32, scope: Scope, owner: &str, key: &str) -> Option<String> {
-        self.bots.get(&id)?.store.lock().unwrap().get(scope, owner, key).map(str::to_string)
+        self.bots.get(&id)?.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(scope, owner, key).map(str::to_string)
     }
 
     /// Pause a bot and say why. It stays paused until turned on again.
@@ -859,7 +859,7 @@ impl Engine {
                     r.saved_state = state;
                 }
             }
-            let mut s = r.store.lock().unwrap();
+            let mut s = r.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if s.dirty {
                 let _ = std::fs::create_dir_all(&dir);
                 if crate::storage::atomic_write(&dir.join(format!("{id}.values")), s.format().as_bytes()).is_ok() {
@@ -1024,7 +1024,7 @@ impl Engine {
                 r.due[i] = next_due(&when, now, offset);
                 if when == When::Start {
                     let key = format!("started.{}", r.rules[i].name);
-                    let mut s = r.store.lock().unwrap();
+                    let mut s = r.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     if s.get(Scope::Space, "", &key).is_some() {
                         continue;
                     }
@@ -1113,7 +1113,7 @@ impl Engine {
         if !rule.conds.is_empty() {
             // The text this bot may read: all of it (lower-cased by `handle`) or none.
             let text: &str = if ev.is_some_and(|e| !e.text().is_empty()) { &self.event_text } else { "" };
-            let store = r.store.lock().unwrap();
+            let store = r.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             for c in &rule.conds {
                 let mut held = cond_holds(c, ev, text, &mut self.glob_steps.0, &store, &r.last_run, i, now, &mut rolls);
                 // Matching gave up: a message built to be too hard to match
@@ -1150,7 +1150,7 @@ impl Engine {
                 Do::Set { scope, key, value } => {
                     let v = text_of(self, value);
                     let owner = owner_of(*scope, ev);
-                    let ok = self.bots[&id].store.lock().unwrap().set(*scope, &owner, key, Some(v));
+                    let ok = self.bots[&id].store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).set(*scope, &owner, key, Some(v));
                     if !ok {
                         self.pause(id, "its saved values are full");
                         return;
@@ -1159,7 +1159,7 @@ impl Engine {
                 Do::Add { scope, key, number } => {
                     let owner = owner_of(*scope, ev);
                     let store = self.bots[&id].store.clone();
-                    let mut s = store.lock().unwrap();
+                    let mut s = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     let v = s.number(*scope, &owner, key) + number;
                     if !s.set(*scope, &owner, key, Some(format_number(v))) {
                         drop(s);
@@ -1421,16 +1421,16 @@ impl Engine {
             }
             h if h.starts_with("value.") => {
                 let fp = &m?.fingerprint;
-                let v = store.lock().unwrap().get(Scope::Member, fp, &h[6..]).map(str::to_string);
+                let v = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(Scope::Member, fp, &h[6..]).map(str::to_string);
                 v.unwrap_or_else(|| "0".into())
             }
             h if h.starts_with("room.") => {
                 let room = ev?.room()?.to_string();
-                let v = store.lock().unwrap().get(Scope::Room, &room, &h[5..]).map(str::to_string);
+                let v = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(Scope::Room, &room, &h[5..]).map(str::to_string);
                 v.unwrap_or_else(|| "0".into())
             }
             h if h.starts_with("space.") => {
-                let v = store.lock().unwrap().get(Scope::Space, "", &h[6..]).map(str::to_string);
+                let v = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(Scope::Space, "", &h[6..]).map(str::to_string);
                 v.unwrap_or_else(|| "0".into())
             }
             "dice" => {
@@ -1462,7 +1462,7 @@ impl Engine {
                     Some((k, n)) => (k.to_string(), n.parse().unwrap_or(10usize).min(25)),
                     None => (param?.to_string(), 10),
                 };
-                let top = store.lock().unwrap().top(&key, n);
+                let top = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).top(&key, n);
                 top.iter()
                     .enumerate()
                     .map(|(i, (fp, v))| {

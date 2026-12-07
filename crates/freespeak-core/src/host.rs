@@ -430,7 +430,7 @@ impl Pending {
 
     #[cfg(test)]
     fn total(&self) -> usize {
-        self.inner.lock().unwrap().count(|s| *s != Source::Loopback)
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner).count(|s| *s != Source::Loopback)
     }
 }
 

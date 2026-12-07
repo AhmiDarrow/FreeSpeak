@@ -520,7 +520,7 @@ fn url_host(url: &str) -> Option<String> {
 fn register(sb: &mut Sandbox, ctx: &Arc<Mutex<Ctx>>) -> freespeak_lua::Result<()> {
     let c = ctx.clone();
     sb.register("app.say", move |a| {
-        let mut c = c.lock().unwrap();
+        let mut c = c.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         c.acting()?;
         let t = text(a, 0, "what it says", MAX_TEXT)?;
         c.outs.push(Out::Say(t));
@@ -528,7 +528,7 @@ fn register(sb: &mut Sandbox, ctx: &Arc<Mutex<Ctx>>) -> freespeak_lua::Result<()
     })?;
     let c = ctx.clone();
     sb.register("app.notify", move |a| {
-        let mut c = c.lock().unwrap();
+        let mut c = c.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         c.needs(Permission::Notify)?;
         let title = text(a, 0, "a notification's title", 100)?;
         let body = match arg(a, 1) {
@@ -544,7 +544,7 @@ fn register(sb: &mut Sandbox, ctx: &Arc<Mutex<Ctx>>) -> freespeak_lua::Result<()
     })?;
     let c = ctx.clone();
     sb.register("app.send", move |a| {
-        let mut c = c.lock().unwrap();
+        let mut c = c.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         c.needs(Permission::Send)?;
         if !matches!(c.handler, "on_command" | "on_button") {
             return Err("a plugin sends only when you use its commands or buttons".into());
@@ -560,7 +560,7 @@ fn register(sb: &mut Sandbox, ctx: &Arc<Mutex<Ctx>>) -> freespeak_lua::Result<()
     })?;
     let c = ctx.clone();
     sb.register("app.refresh", move |_| {
-        let mut c = c.lock().unwrap();
+        let mut c = c.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         c.acting()?;
         if !c.outs.contains(&Out::Refresh) {
             c.outs.push(Out::Refresh);
@@ -569,22 +569,22 @@ fn register(sb: &mut Sandbox, ctx: &Arc<Mutex<Ctx>>) -> freespeak_lua::Result<()
     })?;
     let c = ctx.clone();
     sb.register("app.setting", move |a| {
-        let c = c.lock().unwrap();
+        let c = c.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let k = text(a, 0, "a setting's key", 64)?;
         Ok(vec![c.settings.get(&k).map_or(Value::Nil, |v| Value::str(v.clone()))])
     })?;
     let c = ctx.clone();
-    sb.register("app.now", move |_| Ok(vec![Value::Int(c.lock().unwrap().now as i64)]))?;
+    sb.register("app.now", move |_| Ok(vec![Value::Int(c.lock().unwrap_or_else(std::sync::PoisonError::into_inner).now as i64)]))?;
 
     let c = ctx.clone();
     sb.register("store.get", move |a| {
-        let c = c.lock().unwrap();
+        let c = c.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let k = text(a, 0, "a key", 128)?;
         Ok(vec![c.store.get(&k).map_or(Value::Nil, |v| Value::str(v.clone()))])
     })?;
     let c = ctx.clone();
     sb.register("store.set", move |a| {
-        let mut c = c.lock().unwrap();
+        let mut c = c.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         c.acting()?;
         let k = text(a, 0, "a key", 128)?;
         let v = match arg(a, 1) {
@@ -608,7 +608,7 @@ fn register(sb: &mut Sandbox, ctx: &Arc<Mutex<Ctx>>) -> freespeak_lua::Result<()
     })?;
     let c = ctx.clone();
     sb.register("store.add", move |a| {
-        let mut c = c.lock().unwrap();
+        let mut c = c.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         c.acting()?;
         let k = text(a, 0, "a key", 128)?;
         let n = match arg(a, 1) {
@@ -630,7 +630,7 @@ fn register(sb: &mut Sandbox, ctx: &Arc<Mutex<Ctx>>) -> freespeak_lua::Result<()
     for (name, every) in [("timer.after", false), ("timer.every", true)] {
         let c = ctx.clone();
         sb.register(name, move |a| {
-            let mut c = c.lock().unwrap();
+            let mut c = c.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             c.acting()?;
             let n = text(a, 0, "a timer's name", 64)?;
             let s = seconds(a, 1)?;
@@ -647,7 +647,7 @@ fn register(sb: &mut Sandbox, ctx: &Arc<Mutex<Ctx>>) -> freespeak_lua::Result<()
     }
     let c = ctx.clone();
     sb.register("timer.cancel", move |a| {
-        let mut c = c.lock().unwrap();
+        let mut c = c.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         c.acting()?;
         let n = text(a, 0, "a timer's name", 64)?;
         c.timers.remove(&n);
@@ -656,7 +656,7 @@ fn register(sb: &mut Sandbox, ctx: &Arc<Mutex<Ctx>>) -> freespeak_lua::Result<()
 
     let c = ctx.clone();
     sb.register("web.get", move |a| {
-        let mut c = c.lock().unwrap();
+        let mut c = c.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         c.acting()?;
         let name = text(a, 0, "a request's name", 64)?;
         let url = text(a, 1, "the address", 2048)?;
@@ -724,7 +724,7 @@ impl Plugin {
         // Only what it asked for and was given.
         let grant = Grant { permissions: grant.permissions.iter().copied().filter(|p| manifest.permissions.contains(p)).collect(), web: grant.web.iter().filter(|h| manifest.web.contains(h)).cloned().collect() };
         {
-            let mut c = ctx.lock().unwrap();
+            let mut c = ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             c.grant = grant;
             c.settings = manifest.settings.iter().map(|f| (f.key.clone(), f.default.clone())).collect();
         }
@@ -732,7 +732,7 @@ impl Plugin {
     }
 
     pub fn grant(&self) -> Grant {
-        self.ctx.lock().unwrap().grant.clone()
+        self.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).grant.clone()
     }
 
     /// Why it is stopped, if it is.
@@ -748,7 +748,7 @@ impl Plugin {
 
     /// Its settings as the member set them (missing keys keep their defaults).
     pub fn set_settings(&mut self, values: &[(String, String)]) {
-        let mut c = self.ctx.lock().unwrap();
+        let mut c = self.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for (k, v) in values {
             if self.manifest.settings.iter().any(|f| &f.key == k) {
                 c.settings.insert(k.clone(), v.chars().take(4096).collect());
@@ -763,12 +763,12 @@ impl Plugin {
 
     /// Its store, as the app saves it.
     pub fn store_text(&self) -> String {
-        self.ctx.lock().unwrap().store.iter().map(|(k, v)| format!("{}\t{}\n", escape(k), escape(v))).collect()
+        self.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).store.iter().map(|(k, v)| format!("{}\t{}\n", escape(k), escape(v))).collect()
     }
 
     /// Its store as saved by [`Self::store_text`], within its limit.
     pub fn restore_store(&mut self, text: &str) {
-        let mut c = self.ctx.lock().unwrap();
+        let mut c = self.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         c.store.clear();
         let mut bytes = 0;
         for line in text.lines() {
@@ -787,7 +787,7 @@ impl Plugin {
             return None;
         }
         {
-            let mut c = self.ctx.lock().unwrap();
+            let mut c = self.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             c.outs.clear();
             c.handler = handler;
             c.room = room;
@@ -802,7 +802,7 @@ impl Plugin {
         let (cpu, wall) = (Duration::from_millis(self.limits.cpu_ms.into()), Duration::from_millis(self.limits.wall_ms.into()));
         self.sb.set_time_limit(Some((watchdog(cpu, wall), cpu)));
         let result = self.sb.call(MODULE, handler, args);
-        self.ctx.lock().unwrap().handler = "";
+        self.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).handler = "";
         match result {
             Ok(v) => {
                 self.failures = 0;
@@ -816,7 +816,7 @@ impl Plugin {
             Err(e) => {
                 self.failures += 1;
                 let msg = e.to_string();
-                let mut c = self.ctx.lock().unwrap();
+                let mut c = self.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 c.outs.push(Out::Error(msg.clone()));
                 drop(c);
                 if self.failures >= MAX_FAILURES {
@@ -829,11 +829,11 @@ impl Plugin {
 
     fn pause(&mut self, why: &str) {
         self.paused = Some(why.to_string());
-        self.ctx.lock().unwrap().outs.push(Out::Paused(why.to_string()));
+        self.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).outs.push(Out::Paused(why.to_string()));
     }
 
     fn take(&mut self) -> Vec<Out> {
-        std::mem::take(&mut self.ctx.lock().unwrap().outs)
+        std::mem::take(&mut self.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).outs)
     }
 
     /// Run `on_load` (each time the app starts it: timers are not saved).
@@ -890,7 +890,7 @@ impl Plugin {
     /// Run the timers that are due.
     pub fn tick(&mut self, now: u64) -> Vec<Out> {
         let due: Vec<String> = {
-            let mut c = self.ctx.lock().unwrap();
+            let mut c = self.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let names: Vec<String> = c.timers.iter().filter(|(_, (at, _))| *at <= now).map(|(n, _)| n.clone()).collect();
             for n in &names {
                 match c.timers.get(n).copied() {
@@ -914,7 +914,7 @@ impl Plugin {
 
     /// When its next timer is due.
     pub fn next_due(&self) -> Option<u64> {
-        self.ctx.lock().unwrap().timers.values().map(|(at, _)| *at).min()
+        self.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).timers.values().map(|(at, _)| *at).min()
     }
 
     /// The answer to one of its web requests.

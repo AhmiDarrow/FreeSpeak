@@ -190,7 +190,7 @@ impl LuaBot {
     }
 
     pub fn next_due(&self) -> Option<u64> {
-        let c = self.ctx.lock().unwrap();
+        let c = self.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let t = c.timers.values().map(|t| t.0).min();
         if self.started {
             t
@@ -206,7 +206,7 @@ impl LuaBot {
 
     fn call(&mut self, handler: &'static str, args: &[Value], now: u64, b: &mut Budget) -> std::result::Result<(), Failure> {
         {
-            let mut c = self.ctx.lock().unwrap();
+            let mut c = self.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             c.now = now;
             c.handler = handler;
         }
@@ -229,7 +229,7 @@ impl LuaBot {
     }
 
     fn take(&mut self) -> Vec<(Action, String, u64)> {
-        std::mem::take(&mut self.ctx.lock().unwrap().acts)
+        std::mem::take(&mut self.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).acts)
     }
 
     pub fn on_event(&mut self, ev: &Event, now: u64) -> std::result::Result<Vec<(Action, String, u64)>, Failure> {
@@ -290,7 +290,7 @@ impl LuaBot {
             self.call("on_load", &[], now, &mut b)?;
         }
         let due: Vec<String> = {
-            let mut c = self.ctx.lock().unwrap();
+            let mut c = self.ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let names: Vec<String> = c.timers.iter().filter(|(_, t)| t.0 <= now).map(|(n, _)| n.clone()).collect();
             for n in &names {
                 match c.timers.get(n).and_then(|t| t.1) {
@@ -367,7 +367,7 @@ pub fn event_value(ev: &Event) -> Value {
 fn register(sb: &mut Sandbox, ctx: &Arc<Mutex<Ctx>>, store: &Arc<Mutex<Store>>) -> freespeak_lua::Result<()> {
     // Each function pushes what the bot does; the engine counts and checks it.
     fn act(ctx: &Arc<Mutex<Ctx>>, a: Action, delay: u64) {
-        let mut c = ctx.lock().unwrap();
+        let mut c = ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let why = format!("script {}", c.handler);
         if c.acts.len() < 1000 {
             c.acts.push((a, why, delay));
@@ -453,7 +453,7 @@ fn register(sb: &mut Sandbox, ctx: &Arc<Mutex<Ctx>>, store: &Arc<Mutex<Store>>) 
         Ok(vec![])
     })?;
     let c = ctx.clone();
-    sb.register("bot.now", move |_| Ok(vec![Value::Int(c.lock().unwrap().now as i64)]))?;
+    sb.register("bot.now", move |_| Ok(vec![Value::Int(c.lock().unwrap_or_else(std::sync::PoisonError::into_inner).now as i64)]))?;
     let c = ctx.clone();
     sb.register("bot.post_home", move |a| {
         let block = arg(a, 0).as_i64().and_then(|n| u64::try_from(n).ok()).ok_or("the block must be a whole number")?;
@@ -517,11 +517,11 @@ fn register(sb: &mut Sandbox, ctx: &Arc<Mutex<Ctx>>, store: &Arc<Mutex<Store>>) 
 
     let full = || "the bot's saved values are full".to_string();
     let s = store.clone();
-    sb.register("store.get", move |a| Ok(vec![loaded(s.lock().unwrap().get(Scope::Space, "", &text(a, 0, "the key")?))]))?;
+    sb.register("store.get", move |a| Ok(vec![loaded(s.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(Scope::Space, "", &text(a, 0, "the key")?))]))?;
     let s = store.clone();
     sb.register("store.set", move |a| {
         let v = stored(arg(a, 1))?;
-        if s.lock().unwrap().set(Scope::Space, "", &text(a, 0, "the key")?, v) {
+        if s.lock().unwrap_or_else(std::sync::PoisonError::into_inner).set(Scope::Space, "", &text(a, 0, "the key")?, v) {
             Ok(vec![])
         } else {
             Err(full())
@@ -535,7 +535,7 @@ fn register(sb: &mut Sandbox, ctx: &Arc<Mutex<Ctx>>, store: &Arc<Mutex<Store>>) 
             Value::Num(n) => *n,
             _ => return Err("store.add needs a number".into()),
         };
-        let mut st = s.lock().unwrap();
+        let mut st = s.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let v = st.number(Scope::Space, "", &key) + by;
         if !st.set(Scope::Space, "", &key, Some(format_number(v))) {
             return Err(full());
@@ -544,12 +544,12 @@ fn register(sb: &mut Sandbox, ctx: &Arc<Mutex<Ctx>>, store: &Arc<Mutex<Store>>) 
     })?;
     let s = store.clone();
     sb.register("store.member_get", move |a| {
-        Ok(vec![loaded(s.lock().unwrap().get(Scope::Member, &text(a, 0, "the fingerprint")?, &text(a, 1, "the key")?))])
+        Ok(vec![loaded(s.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(Scope::Member, &text(a, 0, "the fingerprint")?, &text(a, 1, "the key")?))])
     })?;
     let s = store.clone();
     sb.register("store.member_set", move |a| {
         let v = stored(arg(a, 2))?;
-        if s.lock().unwrap().set(Scope::Member, &text(a, 0, "the fingerprint")?, &text(a, 1, "the key")?, v) {
+        if s.lock().unwrap_or_else(std::sync::PoisonError::into_inner).set(Scope::Member, &text(a, 0, "the fingerprint")?, &text(a, 1, "the key")?, v) {
             Ok(vec![])
         } else {
             Err(full())
@@ -561,7 +561,7 @@ fn register(sb: &mut Sandbox, ctx: &Arc<Mutex<Ctx>>, store: &Arc<Mutex<Store>>) 
             Value::Nil => 10,
             _ => int(a, 1, "how many")?.min(100) as usize,
         };
-        let top = s.lock().unwrap().top(&text(a, 0, "the key")?, n);
+        let top = s.lock().unwrap_or_else(std::sync::PoisonError::into_inner).top(&text(a, 0, "the key")?, n);
         let list = top
             .into_iter()
             .enumerate()
@@ -577,7 +577,7 @@ fn register(sb: &mut Sandbox, ctx: &Arc<Mutex<Ctx>>, store: &Arc<Mutex<Store>>) 
         move |a: &[Value]| -> std::result::Result<Vec<Value>, String> {
             let name = text(a, 0, "the timer's name")?;
             let secs = int(a, 1, "the seconds")? as u64;
-            let mut c = c.lock().unwrap();
+            let mut c = c.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if !c.timers.contains_key(&name) && c.timers.len() >= MAX_TIMERS {
                 return Err(format!("a bot has at most {MAX_TIMERS} timers"));
             }
@@ -591,7 +591,7 @@ fn register(sb: &mut Sandbox, ctx: &Arc<Mutex<Ctx>>, store: &Arc<Mutex<Store>>) 
     sb.register("timer.every", timer(true, ctx.clone()))?;
     let c = ctx.clone();
     sb.register("timer.cancel", move |a| {
-        c.lock().unwrap().timers.remove(&text(a, 0, "the timer's name")?);
+        c.lock().unwrap_or_else(std::sync::PoisonError::into_inner).timers.remove(&text(a, 0, "the timer's name")?);
         Ok(vec![])
     })?;
     Ok(())

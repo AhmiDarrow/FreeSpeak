@@ -92,6 +92,8 @@ pub struct Fs {
     /// How tall the safety and invite panels under the strip are now: the ring leaves them
     /// that much of the room.
     pub strip_panels: Signal<f32>,
+    /// Why the person's own backdrop effect is not drawn (empty: nothing is wrong).
+    pub backdrop_problem: Signal<String>,
     /// The app, once the window is open (for timers, the clipboard, dialogs, the tray).
     app: Rc<RefCell<Option<App>>>,
 }
@@ -120,6 +122,7 @@ impl Fs {
             room_height: Signal::new(650.0),
             share_stage_percent,
             strip_panels: Signal::new(0.0),
+            backdrop_problem: Signal::new(String::new()),
             app: Rc::new(RefCell::new(None)),
         }
     }

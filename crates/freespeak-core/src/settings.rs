@@ -429,6 +429,9 @@ pub struct Settings {
     pub prism_backdrop: PrismBackdrop,
     /// How much the backdrop may cost: Auto, High, Low or Off (a still picture).
     pub backdrop_quality: BackdropQuality,
+    /// The file name, in the profile's `backdrops` folder, of the person's own backdrop effect
+    /// (drawn when [`prism_backdrop`](Self::prism_backdrop) is Custom); empty for none.
+    pub backdrop_custom: String,
     /// Skin tone for emoji that have one: 0 is the default yellow, 1 to 5 light to dark.
     pub emoji_tone: u8,
     /// Recently used emoji names, newest first.
@@ -588,6 +591,7 @@ impl Default for Settings {
             animated_backgrounds: AnimatedBackgrounds::Full,
             prism_backdrop: PrismBackdrop::Aurora,
             backdrop_quality: BackdropQuality::Auto,
+            backdrop_custom: String::new(),
             backgrounds_slow_unfocused: true,
             backgrounds_still_on_battery: false,
             emoji_tone: 0,
@@ -819,6 +823,10 @@ impl Settings {
                 "animated_backgrounds" => s.animated_backgrounds = AnimatedBackgrounds::parse(v),
                 "prism_backdrop" => s.prism_backdrop = PrismBackdrop::parse(v),
                 "backdrop_quality" => s.backdrop_quality = BackdropQuality::parse(v),
+                "backdrop_custom" => {
+                    let name = unquote(v);
+                    s.backdrop_custom = if valid_backdrop_file(&name) { name } else { String::new() };
+                }
                 "backgrounds_slow_unfocused" => s.backgrounds_slow_unfocused = parse_bool(v),
                 "backgrounds_still_on_battery" => s.backgrounds_still_on_battery = parse_bool(v),
                 "emoji_tone" => s.emoji_tone = v.parse::<u8>().unwrap_or(0).min(5),
@@ -1064,6 +1072,9 @@ impl Settings {
         out.push_str(&format!("animated_backgrounds={}\n", self.animated_backgrounds.as_str()));
         out.push_str(&format!("prism_backdrop={}\n", self.prism_backdrop.as_str()));
         out.push_str(&format!("backdrop_quality={}\n", self.backdrop_quality.as_str()));
+        if valid_backdrop_file(&self.backdrop_custom) {
+            out.push_str(&format!("backdrop_custom=\"{}\"\n", self.backdrop_custom));
+        }
         out.push_str(&format!("backgrounds_slow_unfocused={}\n", u8::from(self.backgrounds_slow_unfocused)));
         out.push_str(&format!("backgrounds_still_on_battery={}\n", u8::from(self.backgrounds_still_on_battery)));
         out.push_str(&format!("emoji_tone={}\n", self.emoji_tone));
@@ -1255,12 +1266,37 @@ pub enum PrismBackdrop {
     Silk,
     /// Clouds drifting across the sky.
     Clouds,
+    /// A slow dark sea with light moving under it.
+    Ocean,
+    /// Stars in three depths drifting past.
+    Starfield,
+    /// A city out of focus behind rain on glass.
+    Rain,
+    /// Blobs of molten wax rising and sinking in a dark lamp.
+    Lava,
+    /// A dark forest with mist and blinking fireflies.
+    Fireflies,
+    /// The person's own effect: an `.rfx` file in the profile's backdrops folder
+    /// ([`Settings::backdrop_custom`]).
+    Custom,
 }
 
 impl PrismBackdrop {
     /// Every backdrop, in the order the settings offer them.
-    pub const ALL: [PrismBackdrop; 6] =
-        [PrismBackdrop::None, PrismBackdrop::Aurora, PrismBackdrop::Flames, PrismBackdrop::Nebula, PrismBackdrop::Silk, PrismBackdrop::Clouds];
+    pub const ALL: [PrismBackdrop; 12] = [
+        PrismBackdrop::None,
+        PrismBackdrop::Aurora,
+        PrismBackdrop::Flames,
+        PrismBackdrop::Nebula,
+        PrismBackdrop::Silk,
+        PrismBackdrop::Clouds,
+        PrismBackdrop::Ocean,
+        PrismBackdrop::Starfield,
+        PrismBackdrop::Rain,
+        PrismBackdrop::Lava,
+        PrismBackdrop::Fireflies,
+        PrismBackdrop::Custom,
+    ];
 
     /// The name saved in the settings file.
     pub fn as_str(self) -> &'static str {
@@ -1271,6 +1307,12 @@ impl PrismBackdrop {
             PrismBackdrop::Nebula => "nebula",
             PrismBackdrop::Silk => "silk",
             PrismBackdrop::Clouds => "clouds",
+            PrismBackdrop::Ocean => "ocean",
+            PrismBackdrop::Starfield => "starfield",
+            PrismBackdrop::Rain => "rain",
+            PrismBackdrop::Lava => "lava",
+            PrismBackdrop::Fireflies => "fireflies",
+            PrismBackdrop::Custom => "custom",
         }
     }
 
@@ -1279,17 +1321,55 @@ impl PrismBackdrop {
         PrismBackdrop::ALL.into_iter().find(|b| b.as_str() == v.trim()).unwrap_or_default()
     }
 
-    /// The RemedyUI effect it draws (`None` for no backdrop).
+    /// The built-in RemedyUI effect it draws (`None` for no backdrop, and for [`Custom`],
+    /// which draws the person's own file).
+    ///
+    /// [`Custom`]: PrismBackdrop::Custom
     pub fn effect(self) -> Option<&'static str> {
         match self {
-            PrismBackdrop::None => None,
+            PrismBackdrop::None | PrismBackdrop::Custom => None,
             PrismBackdrop::Aurora => Some("aurora"),
             PrismBackdrop::Flames => Some("fire"),
             PrismBackdrop::Nebula => Some("nebula"),
             PrismBackdrop::Silk => Some("mesh_gradient"),
             PrismBackdrop::Clouds => Some("clouds"),
+            PrismBackdrop::Ocean => Some("ocean"),
+            PrismBackdrop::Starfield => Some("star_drift"),
+            PrismBackdrop::Rain => Some("rain_glass"),
+            PrismBackdrop::Lava => Some("lava"),
+            PrismBackdrop::Fireflies => Some("forest_glow"),
         }
     }
+}
+
+/// The longest a person's backdrop file may be, in bytes (the engine's limit for effects
+/// from strangers).
+pub const BACKDROP_FILE_MAX: u64 = 64 * 1024;
+
+/// True when `name` is a name this app keeps a backdrop file under: a plain file name ending
+/// in `.rfx`, up to 64 characters of letters, digits, spaces, `-`, `_` and `.`, with no folder
+/// parts (so a settings file cannot point outside the backdrops folder).
+pub fn valid_backdrop_file(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".rfx") else { return false };
+    !stem.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('.')
+        && !stem.contains("..")
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))
+}
+
+/// A backdrop file name made of `name` (a file the person picked): characters this app does
+/// not keep are replaced, and the extension is `.rfx`. `None` when nothing usable is left.
+pub fn backdrop_file_name(name: &str) -> Option<String> {
+    let stem = name.strip_suffix(".rfx").or_else(|| name.strip_suffix(".RFX")).unwrap_or(name);
+    let mut stem: String = stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_') { c } else { '_' })
+        .take(56)
+        .collect();
+    stem = stem.trim().to_owned();
+    let name = format!("{stem}.rfx");
+    (!stem.is_empty() && valid_backdrop_file(&name)).then_some(name)
 }
 
 /// How much the Prism backdrop may cost.
@@ -1412,8 +1492,36 @@ mod tests {
                 assert_eq!((back.prism_backdrop, back.backdrop_quality), (b, q));
             }
         }
-        let c = Settings::parse("prism_backdrop=lava\nbackdrop_quality=ultra\n");
+        let c = Settings::parse("prism_backdrop=sparkle\nbackdrop_quality=ultra\n");
         assert_eq!((c.prism_backdrop, c.backdrop_quality), (PrismBackdrop::Aurora, BackdropQuality::Auto), "unknown falls back");
+    }
+
+    #[test]
+    fn a_custom_backdrop_is_a_plain_file_name_that_survives_a_save() {
+        let s = Settings {
+            prism_backdrop: PrismBackdrop::Custom,
+            backdrop_custom: "My dusk-2.rfx".into(),
+            ..Default::default()
+        };
+        let back = Settings::parse(&s.to_text());
+        assert_eq!((back.prism_backdrop, back.backdrop_custom.as_str()), (PrismBackdrop::Custom, "My dusk-2.rfx"));
+        // A settings file cannot point outside the backdrops folder or at a different kind of file.
+        for bad in ["../x.rfx", "a/b.rfx", "a\\b.rfx", ".hidden.rfx", "x.txt", ".rfx", "", "a..b.rfx", &"a".repeat(80)] {
+            assert!(!valid_backdrop_file(bad), "{bad:?}");
+            let read = Settings::parse(&format!("prism_backdrop=custom\nbackdrop_custom=\"{bad}\"\n"));
+            assert_eq!(read.backdrop_custom, "", "{bad:?}");
+        }
+        // A picked file's name is made into one this app keeps.
+        assert_eq!(backdrop_file_name("dusk.rfx").as_deref(), Some("dusk.rfx"));
+        assert_eq!(backdrop_file_name("my:dusk?.RFX").as_deref(), Some("my_dusk_.rfx"));
+        assert_eq!(backdrop_file_name(""), None);
+        assert_eq!(backdrop_file_name("   .rfx"), None);
+        for odd in ["..rfx", "///", "a/../b", "\u{202e}x"] {
+            assert!(backdrop_file_name(odd).is_none_or(|n| valid_backdrop_file(&n)), "{odd:?}");
+        }
+        for name in ["a.rfx", "Sea 2.rfx", "x_y-z.rfx"] {
+            assert!(valid_backdrop_file(name));
+        }
     }
 
     #[test]
