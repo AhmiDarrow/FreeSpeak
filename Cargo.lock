@@ -4368,7 +4368,7 @@ checksum = "05f62ebc12920bf41b9edfbc6256f2b79ec5c970b593b7e6f9d8dbf2aa40c1a2"
 
 [[package]]
 name = "remedy-ui"
-version = "2.0.2"
+version = "3.0.0"
 dependencies = [
  "remedy-ui-core",
  "remedy-ui-engine",
@@ -4383,7 +4383,7 @@ dependencies = [
 
 [[package]]
 name = "remedy-ui-bridge-web"
-version = "2.0.2"
+version = "3.0.0"
 dependencies = [
  "js-sys",
  "remedy-ui-core",
@@ -4394,11 +4394,11 @@ dependencies = [
 
 [[package]]
 name = "remedy-ui-build"
-version = "2.0.2"
+version = "3.0.0"
 
 [[package]]
 name = "remedy-ui-core"
-version = "2.0.2"
+version = "3.0.0"
 dependencies = [
  "accesskit",
  "cpu-time",
@@ -4415,7 +4415,7 @@ dependencies = [
 
 [[package]]
 name = "remedy-ui-engine"
-version = "2.0.2"
+version = "3.0.0"
 dependencies = [
  "ash",
  "fluent-bundle",
@@ -4441,18 +4441,18 @@ dependencies = [
 
 [[package]]
 name = "remedy-ui-fonts"
-version = "2.0.2"
+version = "3.0.0"
 
 [[package]]
 name = "remedy-ui-fonts-cjk"
-version = "2.0.2"
+version = "3.0.0"
 dependencies = [
  "remedy-ui-fonts",
 ]
 
 [[package]]
 name = "remedy-ui-macros"
-version = "2.0.2"
+version = "3.0.0"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -4462,7 +4462,7 @@ dependencies = [
 
 [[package]]
 name = "remedy-ui-media"
-version = "2.0.2"
+version = "3.0.0"
 dependencies = [
  "gif",
  "image",
@@ -4480,7 +4480,7 @@ dependencies = [
 
 [[package]]
 name = "remedy-ui-media-playback"
-version = "2.0.2"
+version = "3.0.0"
 dependencies = [
  "js-sys",
  "libloading",
@@ -4504,7 +4504,7 @@ dependencies = [
 
 [[package]]
 name = "remedy-ui-platform"
-version = "2.0.2"
+version = "3.0.0"
 dependencies = [
  "accesskit_android",
  "accesskit_winit",
@@ -4553,7 +4553,7 @@ dependencies = [
 
 [[package]]
 name = "remedy-ui-text"
-version = "2.0.2"
+version = "3.0.0"
 dependencies = [
  "core_maths",
  "fontique",
@@ -4575,7 +4575,7 @@ dependencies = [
 
 [[package]]
 name = "remedy-ui-widgets"
-version = "2.0.2"
+version = "3.0.0"
 dependencies = [
  "encoding_rs",
  "libm",

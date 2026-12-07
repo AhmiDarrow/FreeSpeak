@@ -36,4 +36,4 @@ jni = "=0.22.4"
 
 [build-dependencies]
 # Puts FreeSpeak's icon and version information into the Windows executable.
-remedy-ui-build = { path = "../../../RemedyUI/crates/remedy-ui-build", version = "2.0.2" }
+remedy-ui-build = { path = "../../../RemedyUI/crates/remedy-ui-build", version = "3.0.0" }
