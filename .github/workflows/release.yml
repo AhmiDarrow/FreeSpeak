@@ -35,7 +35,9 @@ env:
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
+    # An older Ubuntu on purpose: the program needs the C library it was built against, so a
+    # build on the newest image would not start on most other Linux systems.
+    runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -60,7 +62,13 @@ jobs:
       - name: Install-check the .deb
         run: |
           sudo dpkg -i "dist/freespeak_${FREESPEAK_VERSION}_amd64.deb" || sudo apt-get install -f -y
-          freespeak --version || freespeak --help | head -5
+          freespeak --version
+      - name: The AppImage and the installed program run (backend pair smoke)
+        run: |
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          dist/FreeSpeak-x86_64.AppImage --version
+          freespeak --pair-smoke
+          dist/FreeSpeak-x86_64.AppImage --pair-smoke
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: FreeSpeak-linux
