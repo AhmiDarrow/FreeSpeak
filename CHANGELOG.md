@@ -31,6 +31,9 @@ says so.
   what 2.0.2 had: elements turned in 3D, fading that reaches every layer inside a faded
   element, faster and safer font hinting, and fixes to scripted widgets. Cards keep the
   padding they had.
+- Two render fixes from later on RemedyUI 3.0.0's main line: a child moved in 3D stays
+  inside a clipping parent, and a colour-matrix group under a blur no longer shows a
+  tile grid.
 
 ### Fixes
 
