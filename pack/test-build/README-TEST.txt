@@ -14,9 +14,14 @@ How to try it
 
 Switching backgrounds
   Settings -> Appearance -> Animated backgrounds:
-    Backdrop:          None, Aurora, Flames, Nebula, Silk, Clouds   (Aurora is on by default)
+    Backdrop:          None, Aurora, Flames, Nebula, Silk, Clouds, Ocean, Starfield, Rain,
+                       Lava, Fireflies, and your own effects (Aurora is on by default)
     Backdrop quality:  Auto, High, Low, Off
       Auto = High with a graphics card, Low on battery or a software renderer,
              a still picture without a graphics card.
+  Your own backdrop: "Custom effect..." loads an .rfx file (see RemedyUI docs/effects/
+  backdrops.md). A copy is kept in the "backdrops" folder of the profile, and every .rfx
+  in that folder is listed in the Backdrop picker. Files are checked and run in the
+  engine's sandbox; one that does not compile shows its error under the picker.
   The backdrop holds still while FreeSpeak is minimized or in the background (with
   "Slow down while FreeSpeak is in the background" on), and under Reduce motion.

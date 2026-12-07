@@ -21,6 +21,17 @@ use crate::vad::Vad;
 
 pub const FRAME_SAMPLES: usize = freespeak_opus::FRAME_SAMPLES;
 
+/// A sender's opus decoder, made on first use. `None` if the codec could not
+/// allocate one (out of memory): that sender is skipped instead of the voice
+/// thread panicking.
+fn decoder_for(decoders: &mut HashMap<u32, freespeak_opus::Decoder>, sender: u32) -> Option<&mut freespeak_opus::Decoder> {
+    use std::collections::hash_map::Entry;
+    match decoders.entry(sender) {
+        Entry::Occupied(e) => Some(e.into_mut()),
+        Entry::Vacant(v) => freespeak_opus::Decoder::new().ok().map(|d| v.insert(d)),
+    }
+}
+
 /// `FREESPEAK_VOICE_TRACE=1` prints every playout decision to stderr, for
 /// tuning with the voice latency benchmark. Off in normal use.
 fn trace_on() -> bool {
@@ -1342,10 +1353,7 @@ impl Worker {
         let opus = self
             .open_from(frame.sender, &bound, body)
             .ok_or_else(|| Error::crypto("voice frame did not open with the sender's key"))?;
-        let dec = self
-            .decoders
-            .entry(frame.sender)
-            .or_insert_with(|| freespeak_opus::Decoder::new().expect("opus decoder"));
+        let dec = decoder_for(&mut self.decoders, frame.sender).ok_or_else(|| Error::crypto("opus decoder unavailable"))?;
         let pcm = dec.decode(Some(&opus)).map_err(|e| Error::crypto(format!("opus decode: {e}")))?;
         Ok(pcm.to_vec())
     }
@@ -1640,10 +1648,7 @@ impl Worker {
                     return None;
                 }
                 self.plc_streak.insert(sender, 0);
-                let dec = self
-                    .decoders
-                    .entry(sender)
-                    .or_insert_with(|| freespeak_opus::Decoder::new().expect("opus decoder"));
+                let dec = decoder_for(&mut self.decoders, sender)?;
                 match dec.decode(Some(&pkt.payload)) {
                     Ok(p) => {
                         let recv_ts = frame::unix_millis();
@@ -1673,10 +1678,7 @@ impl Worker {
                     .get(&sender)
                     .and_then(|j| j.peek())
                     .map(|p| p.payload.clone());
-                let dec = self
-                    .decoders
-                    .entry(sender)
-                    .or_insert_with(|| freespeak_opus::Decoder::new().expect("opus decoder"));
+                let dec = decoder_for(&mut self.decoders, sender)?;
                 let pcm = if let Some(next) = fec_pkt {
                     dec.decode_fec(&next).or_else(|_| dec.decode(None))
                 } else {

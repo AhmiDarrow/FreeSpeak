@@ -9,6 +9,7 @@ mod support;
 use std::time::{Duration, Instant};
 
 use freespeak_core::settings::{BackdropQuality, PrismBackdrop};
+use freespeak_ui::model::Screen;
 use support::*;
 
 fn rss_mb() -> f64 {
@@ -57,6 +58,14 @@ fn an_idle_hub_costs_little() {
             })
         });
         run.settle(20);
+        // `populate` has people talking and the test clock is frozen, so their meters would never fall: clear them, so what is measured is rest.
+        run.fs.act(|m| {
+            m.levels.clear();
+            if let Screen::Session(s) = &mut m.screen {
+                s.last_spoke.clear();
+            }
+        });
+        run.settle(60);
         let ui = run.app.ui().expect("window");
         let marks = std::rc::Rc::new(std::cell::Cell::new(0usize));
         let m2 = marks.clone();
