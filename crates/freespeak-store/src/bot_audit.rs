@@ -157,11 +157,18 @@ impl AuditLog {
             }
             last.insert(entry.bot_fingerprint.clone(), entry.ts);
         }
-        if let Some(dir) = self.path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        // Append, not rewrite: this runs on the host's core thread.
-        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&self.path)?;
+        // Append, not rewrite: this runs on the host's core thread. The folder
+        // is made only the first time, not looked up on every entry.
+        let open = || std::fs::OpenOptions::new().create(true).append(true).open(&self.path);
+        let mut f = match open() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(dir) = self.path.parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                open()?
+            }
+            other => other?,
+        };
         f.write_all(entry.to_line().as_bytes())?;
         // Cap the file so a noisy bot cannot fill the disk: past ~1 MiB keep the newer half.
         const CAP: u64 = 1024 * 1024;

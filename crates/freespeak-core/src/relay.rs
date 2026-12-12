@@ -1054,6 +1054,9 @@ fn host_session(
     let mut last_ping = Instant::now();
     let mut last_heard = Instant::now();
     let accepting = Arc::new(AtomicUsize::new(0));
+    // Kept across reads: a line cut by the short read timeout is finished by
+    // the next read, not dropped (and its tail then read as a line of its own).
+    let mut line = String::new();
     while !stop.load(Ordering::SeqCst) {
         if last_ping.elapsed() > Duration::from_secs(30) {
             send_line(&mut control, "PING")?;
@@ -1062,12 +1065,17 @@ fn host_session(
         if last_heard.elapsed() > Duration::from_secs(90) {
             return Err(Error::protocol("the relay stopped answering"));
         }
-        let mut line = String::new();
-        match (&mut reader).take(MAX_LINE as u64).read_line(&mut line) {
+        let room = (MAX_LINE as u64).saturating_sub(line.len() as u64);
+        if room == 0 {
+            return Err(Error::protocol("relay line too long or cut off"));
+        }
+        match (&mut reader).take(room).read_line(&mut line) {
             Ok(0) => return Err(Error::Closed),
+            Ok(_) if !line.ends_with('\n') => last_heard = Instant::now(),
             Ok(_) => {
                 last_heard = Instant::now();
-                if let Some((session, from)) = parse_new(line.trim_end()) {
+                let whole = std::mem::take(&mut line);
+                if let Some((session, from)) = parse_new(whole.trim_end()) {
                     // Anyone can ask the relay for this host, so a relay can
                     // be made to announce members faster than real ones come.
                     // Keep the threads that answer bounded; a member turned

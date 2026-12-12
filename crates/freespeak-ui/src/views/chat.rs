@@ -431,7 +431,7 @@ fn reading_controls(ui: &Ui, fs: &Fs, scroll: &El, state: remedy_ui::data::ChatS
             .semantics(Semantics::new(Role::Status).label(caption).live(A11yLive::Polite));
     });
     let tracker = Reader { ui: ui.clone(), fs: fs.clone(), scroll: scroll.clone(), state, all, rows,
-        resume, waiting, visit, room, started: Cell::new(false), requested: Cell::new(None) };
+        resume, waiting, visit, room, started: Cell::new(false), requested: Cell::new(None), missing_since: Cell::new(None) };
     Rc::new(tracker).sample_later();
     bar
 }
@@ -449,7 +449,12 @@ struct Reader {
     room: u32,
     started: Cell<bool>,
     requested: Cell<Option<(Option<u64>, std::time::Instant)>>,
+    /// When the saved row was first looked for and not found.
+    missing_since: Cell<Option<std::time::Instant>>,
 }
+
+/// How long a saved reading place that cannot be found is waited on.
+const BOOKMARK_GRACE: Duration = Duration::from_secs(5);
 
 impl Reader {
     fn sample_later(self: Rc<Self>) {
@@ -497,8 +502,15 @@ impl Reader {
                     let seek = y + (target as f32 - first as f32) * CHAT_ROW_ESTIMATE + top - view.min.y;
                     self.scroll.scroll_to_exact(Vec2::new(0.0, seek.max(0.0)));
                 }
-            } else {
-                let _ = self.load_older(false);
+            } else if !self.load_older(false) && self.missing_for_good() {
+                // The saved row is not here and there is nothing older to fetch
+                // (deleted, or past what the hub keeps): give it up rather than
+                // wait on it for good with "Jump to latest" stuck on screen.
+                self.resume.borrow_mut().take();
+                self.waiting.set_if_changed(false);
+                self.started.set(true);
+                self.state.jump_to_latest();
+                crate::text_workspace::read_position(&self.fs, self.room, None);
             }
             return;
         }
@@ -532,6 +544,21 @@ impl Reader {
         if self.ui.scroll_offset(self.scroll.id()).y < CHAT_ROW_ESTIMATE * 2.0 {
             let _ = self.load_older(false);
         }
+    }
+
+    /// Whether the saved row has been looked for long enough, with messages
+    /// on screen and nothing left to fetch, to call it gone. Messages kept on
+    /// this device can arrive a moment after the node opens.
+    fn missing_for_good(&self) -> bool {
+        if !self.all.with(|lines| lines.iter().any(|line| !matches!(line, Line::System { .. }))) {
+            return false;
+        }
+        let since = self.missing_since.get().unwrap_or_else(|| {
+            let now = std::time::Instant::now();
+            self.missing_since.set(Some(now));
+            now
+        });
+        since.elapsed() >= BOOKMARK_GRACE
     }
 
     fn load_older(&self, latest_only: bool) -> bool {

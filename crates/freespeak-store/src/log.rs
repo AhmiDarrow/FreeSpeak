@@ -380,11 +380,21 @@ fn scan_valid_end(file: &mut File) -> Result<u64> {
 /// `Ok(Some(Err(Error::TornLog)))` = torn or corrupt record.
 fn read_record(file: &mut std::io::Take<impl Read>) -> Result<Option<std::result::Result<Record, Error>>> {
     let mut prefix = [0u8; REC_PREFIX_LEN];
-    match file.read(&mut prefix) {
-        Ok(0) => return Ok(None),
-        Ok(n) if n < REC_PREFIX_LEN => return Ok(Some(Err(Error::TornLog))),
-        Ok(_) => {}
-        Err(e) => return Err(e.into()),
+    // A read may return less than asked (or be interrupted) without being at
+    // the end: only a prefix cut short by the end of the log is torn.
+    let mut got = 0;
+    while got < REC_PREFIX_LEN {
+        match file.read(&mut prefix[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    match got {
+        0 => return Ok(None),
+        n if n < REC_PREFIX_LEN => return Ok(Some(Err(Error::TornLog))),
+        _ => {}
     }
     let payload_len = u32::from_be_bytes(prefix[0..4].try_into().unwrap()) as usize;
     let expected_crc = u32::from_be_bytes(prefix[4..8].try_into().unwrap());

@@ -1038,7 +1038,44 @@ fn http_plain_get(url: &str, hops: u8) -> Result<Vec<u8>> {
         body.extend_from_slice(&tmp[..n]);
     }
     update_too_large(body.len() as u64)?;
+    if header_says_chunked(&header) {
+        return dechunk(&body);
+    }
+    // A connection that closes early must not pass for the whole file.
+    if header_content_length(&header).is_some_and(|cl| (body.len() as u64) < cl) {
+        return Err(Error::storage("the update download was cut short"));
+    }
     Ok(body)
+}
+
+/// Whether the body comes in chunks (HTTP/1.1 `Transfer-Encoding: chunked`).
+fn header_says_chunked(header: &str) -> bool {
+    header.lines().any(|l| {
+        l.split_once(':').is_some_and(|(k, v)| {
+            k.trim().eq_ignore_ascii_case("transfer-encoding") && v.split(',').any(|c| c.trim().eq_ignore_ascii_case("chunked"))
+        })
+    })
+}
+
+/// The body of a chunked response, without its chunk sizes; a body that
+/// ends before its last (empty) chunk is refused as cut short.
+fn dechunk(raw: &[u8]) -> Result<Vec<u8>> {
+    let cut = || Error::storage("the update download was cut short");
+    let mut out = Vec::with_capacity(raw.len());
+    let mut at = 0;
+    loop {
+        let eol = raw[at..].windows(2).position(|w| w == b"\r\n").ok_or_else(cut)? + at;
+        let size_line = std::str::from_utf8(&raw[at..eol]).map_err(|_| Error::protocol("the update server sent a broken download"))?;
+        let size_text = size_line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_text, 16).map_err(|_| Error::protocol("the update server sent a broken download"))?;
+        at = eol + 2;
+        if size == 0 {
+            return Ok(out);
+        }
+        let end = at.checked_add(size).filter(|&e| e + 2 <= raw.len()).ok_or_else(cut)?;
+        out.extend_from_slice(&raw[at..end]);
+        at = end + 2;
+    }
 }
 
 fn header_content_length(header: &str) -> Option<u64> {
@@ -2185,6 +2222,15 @@ mod tests {
             }
         }
         panic!("http_plain_get failed after retries: {last:?}");
+    }
+
+    #[test]
+    fn a_chunked_body_is_joined_and_a_cut_one_refused() {
+        assert_eq!(dechunk(b"4\r\nWiki\r\n5;x=y\r\npedia\r\n0\r\n\r\n").unwrap(), b"Wikipedia");
+        assert!(dechunk(b"4\r\nWiki\r\n5\r\nped").is_err());
+        assert!(dechunk(b"4\r\nWiki\r\n").is_err());
+        assert!(header_says_chunked("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked"));
+        assert!(!header_says_chunked("HTTP/1.1 200 OK\r\nContent-Length: 4"));
     }
 
     #[test]
