@@ -765,7 +765,8 @@ impl TransferManager {
         if self.keep_bytes == 0 {
             return None;
         }
-        let theirs = self.inbound.values().filter(|i| !i.held && i.sender == sender).map(|i| i.manifest.total_len).sum::<u64>()
+        let len = kept_cost(len);
+        let theirs = self.inbound.values().filter(|i| !i.held && i.sender == sender).map(|i| kept_cost(i.manifest.total_len)).sum::<u64>()
             + self.stored_by.get(&sender).copied().unwrap_or(0);
         if theirs.saturating_add(len) > (self.keep_bytes / 4).max(self.max_bytes) {
             return Some("this member has sent as much as this device takes from one member without asking".into());
@@ -780,7 +781,7 @@ impl TransferManager {
     /// place. Its pieces go either way; a file that fails leaves nothing.
     fn finish_now(&mut self, id: TransferId) -> TransferEvent {
         let ib = self.inbound.remove(&id.0).expect("a live transfer");
-        *self.stored_by.entry(ib.sender).or_default() += ib.manifest.total_len;
+        *self.stored_by.entry(ib.sender).or_default() += kept_cost(ib.manifest.total_len);
         let done = FinishJob { id, ib }.run();
         self.finished(done)
     }
@@ -793,7 +794,7 @@ impl TransferManager {
         }
         let ib = self.inbound.remove(&id.0).expect("a live transfer");
         // Counted now, so the member's share holds while it is put together.
-        *self.stored_by.entry(ib.sender).or_default() += ib.manifest.total_len;
+        *self.stored_by.entry(ib.sender).or_default() += kept_cost(ib.manifest.total_len);
         self.finishing.push(FinishJob { id, ib });
         None
     }
@@ -807,7 +808,7 @@ impl TransferManager {
     pub fn finished(&mut self, done: Finished) -> TransferEvent {
         if matches!(done.event, TransferEvent::Failed { .. }) {
             if let Some(n) = self.stored_by.get_mut(&done.sender) {
-                *n = n.saturating_sub(done.len);
+                *n = n.saturating_sub(kept_cost(done.len));
             }
         }
         done.event
@@ -1381,10 +1382,19 @@ fn folder_bytes(dir: &Path) -> u64 {
         .flatten()
         .map(|e| match e.file_type() {
             Ok(t) if t.is_dir() => folder_bytes(&e.path()),
-            _ => e.metadata().map(|m| m.len()).unwrap_or(0),
+            _ => e.metadata().map(|m| kept_cost(m.len())).unwrap_or(0),
         })
         .sum()
 }
+
+/// What a kept file counts for against the space taken without asking: at least
+/// one disk block, so a flood of empty files is not free.
+fn kept_cost(len: u64) -> u64 {
+    len.max(MIN_KEPT_COST)
+}
+
+/// The least a kept file counts for ([`kept_cost`]).
+const MIN_KEPT_COST: u64 = 4096;
 
 fn load_have(dir: &Path) -> Result<BTreeSet<u32>> {
     let p = dir.join("have.txt");
@@ -1517,7 +1527,7 @@ mod tests {
             }
         }
         // Only the file that was kept counts toward the member's share.
-        assert_eq!(rx.stored_by.get(&7).copied(), Some(10));
+        assert_eq!(rx.stored_by.get(&7).copied(), Some(kept_cost(10)));
         let _ = fs::remove_dir_all(root);
     }
 

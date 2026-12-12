@@ -41,6 +41,25 @@ enum Row {
 }
 
 fn title(category: &str) -> String {
+    let known = match category {
+        "business" => Some(t("Business")),
+        "food" => Some(t("Food")),
+        "gamer" => Some(t("Gamer")),
+        "music" => Some(t("Music")),
+        "nature" => Some(t("Nature")),
+        "originals" => Some(t("Originals")),
+        "people" => Some(t("People")),
+        "science" => Some(t("Science")),
+        "smileys" => Some(t("Smileys")),
+        "streamer" => Some(t("Streamer")),
+        "symbols" => Some(t("Symbols")),
+        "tech" => Some(t("Tech")),
+        _ => None,
+    };
+    if let Some(k) = known {
+        return k.to_owned();
+    }
+    // A category only a member's sticker names: shown as written.
     let mut c = category.replace('_', " ");
     if let Some(first) = c.get_mut(0..1) {
         first.make_ascii_uppercase();

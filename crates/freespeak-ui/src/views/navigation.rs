@@ -361,6 +361,9 @@ pub fn screen(ui: &Ui, fs: &Fs, catch_up: bool) -> El {
     let query = Signal::new(String::new());
     let filter = Signal::new(0usize);
     let selected = Signal::new(None::<usize>);
+    // The row picked with the arrow keys, kept by where it leads: a new message or unread
+    // rebuilds the list, and Enter should still open what is highlighted.
+    let picked = Signal::new(None::<Destination>);
     let source = f.clone();
     let results = Memo::new(move || {
         let q = query.get();
@@ -379,6 +382,7 @@ pub fn screen(ui: &Ui, fs: &Fs, catch_up: bool) -> El {
     let input = field.clone();
     let field = field.on_change(move || {
         selected.set_if_changed(None);
+        picked.set(None);
         query.set(input.value());
     });
     let jump = fs.clone();
@@ -405,6 +409,7 @@ pub fn screen(ui: &Ui, fs: &Fs, catch_up: bool) -> El {
             current.map_or(count - 1, |i| i.saturating_sub(1))
         };
         selected.set_if_changed(Some(index));
+        picked.set(results.with(|items| items.get(index).map(|item| item.destination.clone())));
         if let Some(row) = rows.child_elements().get(index) {
             row.scroll_into_view();
         }
@@ -417,7 +422,11 @@ pub fn screen(ui: &Ui, fs: &Fs, catch_up: bool) -> El {
         let found = results.get();
         let blank = query.get_untracked().unwrap_or_default().trim().is_empty() && filter.get_untracked().ok() == Some(0);
         untrack(|| {
-            selected.set_if_changed(None);
+            let keep = picked.get_untracked().ok().flatten().and_then(|d| found.iter().position(|item| item.destination == d));
+            if keep.is_none() {
+                picked.set(None);
+            }
+            selected.set_if_changed(keep);
             out.clear();
             if found.is_empty() {
                 let text = if catch_up && blank { t("You are caught up.") } else { t("No matching destinations.") };

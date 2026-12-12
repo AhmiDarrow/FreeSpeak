@@ -292,21 +292,31 @@ pub fn panel(ui: &Ui, fs: &Fs, win: &remedy_ui::Window) -> El {
 /// scope belongs to this form alone. Commands deliver its values on a press.
 fn panel_markup(ui: &Ui, fs: &Fs, plugin: &str, props: &freespeak_core::widget::ControlProps) -> Result<El, String> {
     use remedy_ui::markup::{self, spec, Binding, Markup, Scope, Widgets};
-    let source = props.get("source").ok_or_else(|| "ui.markup needs a layout".to_owned())?;
+    let source = props.get("source").ok_or_else(|| t("ui.markup needs a layout").to_owned())?;
     let layout = Markup::parse("plugin panel", source).map_err(|e| e.to_string())?;
     let mut count = 0;
     let mut nodes = vec![&layout.root];
     while let Some(n) = nodes.pop() {
         count += 1;
-        if count > 64 { return Err("A plugin form can contain up to 64 controls".into()); }
+        if count > 64 { return Err(t("A plugin form can contain up to 64 controls").into()); }
         nodes.extend(&n.children);
     }
     let uses = spec::check(&layout, &spec::built_in()).map_err(|e| e.to_string())?;
-    if uses.signals.len() > 24 { return Err("A plugin form can have up to 24 bindings".into()); }
+    if uses.signals.len() > 24 { return Err(t("A plugin form can have up to 24 bindings").into()); }
     let mut scope = Scope::new();
     let mut fields = Vec::new();
+    let typed = TYPED.with(|all| {
+        let mut all = all.borrow_mut();
+        let form = all.entry(plugin.to_owned()).or_default();
+        if form.0 != *source {
+            *form = (source.clone(), Default::default());
+        }
+        form.1.clone()
+    });
     for (name, kind) in uses.signals {
-        let value = props.get(&name).map(String::as_str).unwrap_or_default();
+        let sent = props.get(&name).map(String::as_str).unwrap_or_default();
+        // What was typed survives the panel being rebuilt, unless the plugin set a new value.
+        let value = typed.get(&name).filter(|(was, _)| was == sent).map_or(sent, |(_, now)| now.as_str());
         let number = || value.parse::<f64>().ok().filter(|n| n.is_finite()).unwrap_or_default();
         let binding = match kind {
             spec::Kind::Text => Binding::Text(Signal::new(value.to_owned())),
@@ -315,9 +325,18 @@ fn panel_markup(ui: &Ui, fs: &Fs, plugin: &str, props: &freespeak_core::widget::
             spec::Kind::Choice => Binding::Choice(Signal::new(value.parse::<usize>().unwrap_or_default().min(127))),
             spec::Kind::Items => Binding::Items(Signal::new(value.lines().take(128).map(str::to_owned).collect())),
             spec::Kind::Level => Binding::Level(Signal::new(Some(number().clamp(0.0, 1.0) as f32))),
-            _ => return Err(format!("Unsupported binding {name}")),
+            _ => return Err(tf!("Unsupported binding {}", name)),
         };
         scope = scope.bind(&name, binding.clone());
+        let (b, form, field, sent) = (binding.clone(), plugin.to_owned(), name.clone(), sent.to_owned());
+        let _ = remedy_ui::reactive::Effect::new(move || {
+            let Some(now) = form_value(&b) else { return };
+            TYPED.with(|all| {
+                if let Some(entry) = all.borrow_mut().get_mut(&form) {
+                    entry.1.insert(field.clone(), (sent.clone(), now));
+                }
+            });
+        });
         fields.push((name, binding));
     }
     let fields = Rc::new(fields);
@@ -326,19 +345,34 @@ fn panel_markup(ui: &Ui, fs: &Fs, plugin: &str, props: &freespeak_core::widget::
         scope = scope.command(&name, move || {
             let mut values = freespeak_core::widget::ControlProps::new();
             for (key, binding) in fields.iter() {
-                let value = match binding {
-                    Binding::Text(s) => s.with(|v| v.chars().take(4096).collect()),
-                    Binding::Flag(s) => s.get().to_string(),
-                    Binding::Number(s) => s.get().to_string(),
-                    Binding::Choice(s) => s.get().to_string(),
-                    _ => continue,
-                };
-                values.insert(key.clone(), value);
+                if let Some(value) = form_value(binding) {
+                    values.insert(key.clone(), value);
+                }
             }
             f.act_on(0, |m| m.plugin_form(&id, &action, values));
         });
     }
     markup::build_markup(ui, &layout, &scope, &Widgets::new()).map_err(|e| e.to_string())
+}
+
+/// A form field's value as a plugin is sent it; `None` for a kind it is not sent.
+fn form_value(binding: &remedy_ui::markup::Binding) -> Option<String> {
+    use remedy_ui::markup::Binding;
+    Some(match binding {
+        Binding::Text(s) => s.with(|v| v.chars().take(4096).collect()),
+        Binding::Flag(s) => s.get().to_string(),
+        Binding::Number(s) => s.get().to_string(),
+        Binding::Choice(s) => s.get().to_string(),
+        _ => return None,
+    })
+}
+
+/// A field's value as last sent by the plugin and as typed since.
+type Typed = std::collections::HashMap<String, (String, String)>;
+
+thread_local! {
+    /// Each plugin form's typed values, with the layout they belong to.
+    static TYPED: std::cell::RefCell<std::collections::HashMap<String, (String, Typed)>> = Default::default();
 }
 
 /// Component arguments are values. A named button handler goes back to the

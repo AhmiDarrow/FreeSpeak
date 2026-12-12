@@ -874,10 +874,11 @@ impl RoomRing {
             out.extend_from_slice(&l.recipients_hash);
             ids(&mut out, &l.holders);
         }
-        out.extend_from_slice(&(self.roots.len().min(MAX_KEPT_LANES) as u32).to_be_bytes());
-        for (k, r) in self.roots.iter().take(MAX_KEPT_LANES) {
-            out.extend_from_slice(k);
-            out.extend_from_slice(r);
+        let roots = self.newest_roots(MAX_KEPT_LANES);
+        out.extend_from_slice(&(roots.len() as u32).to_be_bytes());
+        for k in roots {
+            out.extend_from_slice(&k);
+            out.extend_from_slice(&self.roots[&k]);
         }
         self.ledger.encode(&mut out);
         out
@@ -936,6 +937,47 @@ impl RoomRing {
         self.ahead_ix.clear();
         self.indexed.clear();
         Ok(())
+    }
+
+    /// The ids of up to `n` roots to keep: the current generation's first, then the newest.
+    fn newest_roots(&self, n: usize) -> Vec<KeyId> {
+        let mut roots: Vec<(bool, u64, KeyId)> =
+            self.roots.keys().map(|g| (Some(*g) != self.gen_root, self.lanes.get(g).map_or(0, |l| l.created), *g)).collect();
+        roots.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+        roots.into_iter().take(n).map(|(_, _, g)| g).collect()
+    }
+
+    /// Keeps what a member's keys can make this device hold to what it would keep on
+    /// disk: past a quarter more than that, the oldest lanes and roots are let go (the
+    /// current ones stay), and the links and answers worked out for them with them.
+    fn keep_bounded(&mut self) {
+        const TRIM_AT: usize = MAX_KEPT_LANES + MAX_KEPT_LANES / 4;
+        let mut trimmed = false;
+        if self.lanes.len() > TRIM_AT {
+            let mut lanes: Vec<(bool, std::cmp::Reverse<u64>, KeyId)> =
+                self.lanes.iter().map(|(k, l)| (Some(*k) != self.current, std::cmp::Reverse(l.created), *k)).collect();
+            lanes.sort_unstable();
+            for (_, _, k) in lanes.into_iter().skip(MAX_KEPT_LANES) {
+                self.lanes.remove(&k);
+            }
+            trimmed = true;
+        }
+        if self.roots.len() > TRIM_AT {
+            let keep: HashSet<KeyId> = self.newest_roots(MAX_KEPT_LANES).into_iter().collect();
+            self.roots.retain(|k, _| keep.contains(k));
+            trimmed = true;
+        }
+        if self.chained.len() > TRIM_AT {
+            let (lanes, roots) = (&self.lanes, &self.roots);
+            self.chained.retain(|k, _| lanes.contains_key(k) || roots.contains_key(k));
+        }
+        if self.ahead_memo.borrow().len() > TRIM_AT {
+            self.ahead_memo.borrow_mut().clear();
+        }
+        if trimmed {
+            self.ahead_ix.clear();
+            self.indexed.clear();
+        }
     }
 
     /// Index the lanes ahead of the current lane and the newest roots, once each.
@@ -1015,6 +1057,7 @@ impl RoomRing {
         if from == self.me() {
             return Ok(());
         }
+        self.keep_bounded();
         let giver = self.readers.get(&from).ok_or_else(|| Error::crypto("a room key from someone who does not read the room"))?;
         let h = &msg.header;
         crate::identity::verify_ed25519(&giver.signing, &sign_payload(&self.dev.space_id, from, h), &msg.signature)?;
@@ -1533,6 +1576,37 @@ mod tests {
             }
             self.settle(q, &mut honest);
         }
+    }
+
+    #[test]
+    fn a_flood_of_old_keys_is_let_go_and_the_current_ones_stay() {
+        let mut net = Net::new(&[(1, false), (2, false)], true);
+        net.set_readers(&[1, 2]);
+        let m1 = net.send(1, "before");
+        assert!(net.reads(2, 1, &m1));
+        let ring = &mut net.peer(2).ring;
+        let (current, gen_root) = (ring.current.unwrap(), ring.gen_root.unwrap());
+        for i in 0..(MAX_KEPT_LANES * 2) as u32 {
+            let mut k: KeyId = Default::default();
+            k[..4].copy_from_slice(&i.to_be_bytes());
+            k[k.len() - 1] = 0xee;
+            ring.lanes.insert(k, Lane { key: [1; 32], created: 1, recipients_hash: [0; 32], holders: BTreeSet::new(), pos: None });
+            ring.roots.insert(k, [2; 32]);
+            ring.chained.insert(k, k);
+        }
+        ring.keep_bounded();
+        assert_eq!(ring.lanes.len(), MAX_KEPT_LANES);
+        assert_eq!(ring.roots.len(), MAX_KEPT_LANES);
+        assert!(ring.chained.len() <= MAX_KEPT_LANES * 2);
+        assert!(ring.lanes.contains_key(&current) && ring.roots.contains_key(&gen_root));
+        // What is saved keeps the current generation's root too.
+        let saved = ring.save_state();
+        let root = ring.roots[&gen_root];
+        ring.roots.clear();
+        ring.load_state(&saved).unwrap();
+        assert_eq!(ring.roots.get(&gen_root), Some(&root));
+        let m2 = net.send(1, "after");
+        assert!(net.reads(2, 1, &m2));
     }
 
     #[test]
