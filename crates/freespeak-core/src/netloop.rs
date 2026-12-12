@@ -127,11 +127,16 @@ impl Waker {
         }
     }
 
-    /// Called by the worker when it wakes: drain and allow the next wake.
+    /// Called by the worker when it wakes: drain, then allow the next wake.
+    /// In this order a wake that lands during the drain either leaves its
+    /// byte for the next wait or finds the flag still set, and its work is
+    /// taken in this same pass. Cleared first, a wake between the two would
+    /// lose its byte to the drain and leave the flag set for good, so every
+    /// later wake would wait out the poll timeout.
     fn reset(&self) {
-        self.pending.store(false, Ordering::Release);
         let mut buf = [0u8; 64];
         while self.sock.recv(&mut buf).is_ok() {}
+        self.pending.store(false, Ordering::Release);
     }
 }
 
@@ -558,9 +563,12 @@ impl Worker {
             }
         };
         link.rbuf.drain(..at);
-        // As for the write buffer: give back what one large frame took.
-        if link.rbuf.capacity() > 2 * WRITE_AHEAD {
-            link.rbuf.shrink_to(WRITE_AHEAD.max(link.rbuf.len()));
+        // As for the write buffer: give back what one large frame took, once
+        // it is read. Not while a large frame is still arriving: shrunk to
+        // its length on every read, the next read grows it again and each
+        // 16 KiB costs a copy of everything read so far.
+        if link.rbuf.capacity() > 2 * WRITE_AHEAD && link.rbuf.len() <= WRITE_AHEAD {
+            link.rbuf.shrink_to(WRITE_AHEAD);
         }
         ok
     }
@@ -634,13 +642,19 @@ impl Worker {
             return;
         }
         // Keep the buffer from growing without bound over a long session.
-        if link.wpos > WRITE_AHEAD {
+        // Move the unsent tail forward only once at least half the buffer is
+        // sent, so a large frame written in many pieces is moved a few times,
+        // not once per piece.
+        if link.wpos > WRITE_AHEAD && link.wpos * 2 >= link.wbuf.len() {
             link.wbuf.drain(..link.wpos);
             link.wpos = 0;
         }
-        // One large frame must not pin its size on every link for the rest of the session.
-        if link.wbuf.capacity() > 2 * WRITE_AHEAD {
-            link.wbuf.shrink_to(WRITE_AHEAD.max(link.wbuf.len()));
+        // One large frame must not pin its size on every link for the rest
+        // of the session. Given back once little of it is left to send.
+        if link.wbuf.capacity() > 2 * WRITE_AHEAD && link.wbuf.len() - link.wpos <= WRITE_AHEAD {
+            link.wbuf.drain(..link.wpos);
+            link.wpos = 0;
+            link.wbuf.shrink_to(WRITE_AHEAD);
         }
         let want = link.wpos < link.wbuf.len();
         if want != link.want_write {

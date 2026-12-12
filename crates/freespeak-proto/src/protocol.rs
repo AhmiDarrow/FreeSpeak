@@ -33,6 +33,12 @@ pub const AUTH_OK2: u8 = 13;
 pub const PROTOCOL: u8 = 3;
 /// What a host tells a device that speaks an older protocol.
 pub const NEEDS_NEWER_APP: &str = "This hub needs a newer FreeSpeak. Update FreeSpeak to join.";
+/// What a host tells a banned device that signs in or joins. The host writes
+/// these two out in full where it refuses (the language scanner finds texts
+/// there); a test in freespeak-core checks they match.
+pub const BANNED: &str = "you are banned from this hub";
+/// What a host tells a device that signs in after it was removed.
+pub const NOT_A_MEMBER: &str = "this device is not a member of this hub (it may have been removed)";
 /// What a device says when the host speaks an older protocol.
 pub const HOST_NEEDS_UPDATE: &str = "This host runs an older FreeSpeak. Ask them to update.";
 

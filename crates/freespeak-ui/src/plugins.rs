@@ -302,10 +302,15 @@ impl Model {
                     self.dirty |= dirty::CHAT;
                 } else {
                     self.status = Some(tf!("{}: {}", name, text));
+                    self.dirty |= dirty::BANDS;
                 }
             }
             Out::Notify { title, text } => {
-                if p.grant.has(freespeak_core::plugins::Permission::Notify) { self.notices.push((tf!("{}: {}", name, title), text)); }
+                if p.grant.has(freespeak_core::plugins::Permission::Notify) {
+                    self.notices.push((tf!("{}: {}", name, title), text));
+                    // The notifier shows what waits when the chat changes.
+                    self.dirty |= dirty::CHAT;
+                }
             }
             Out::Send { room, text } => {
                 if p.grant.has(freespeak_core::plugins::Permission::Send) && hub.is_some()
@@ -321,7 +326,7 @@ impl Model {
                 self.status = Some(tf!("{} was paused: {}", name, why));
                 let d = self.data_dir.clone();
                 self.plugins.refresh(&d);
-                self.dirty |= dirty::SETTINGS | dirty::PLUGINS | dirty::COMPOSE;
+                self.dirty |= dirty::SETTINGS | dirty::PLUGINS | dirty::COMPOSE | dirty::BANDS;
             }
             Out::Web { .. } | Out::Refresh => {}
         }

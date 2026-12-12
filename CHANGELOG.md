@@ -4,6 +4,32 @@ FreeSpeak follows `major.minor.patch`. A newer minor version can talk to the
 one before it; where something only works when both sides are new, the entry
 says so.
 
+## Unreleased
+
+### Fixes
+
+- A member the host removes or bans is told so, and FreeSpeak stops trying to sign back in.
+  Before, the notice was often lost and the app kept saying "Reconnecting" for good.
+- Chat, voice and sign-ins over TCP no longer slow down after a while on a busy host. A
+  rare race could leave a connection worker waking only on its timeout.
+- Large messages and files move between host and members with far less copying.
+- A microphone that records in stereo or at 44.1 kHz works on Windows. FreeSpeak asked
+  every microphone for mono 48 kHz and fell back to silence when it said no.
+- Sounds longer than a second play to the end.
+- Dragging a slider in Settings or Host settings saves once it rests. Before, every move
+  wrote the settings file, and on a host also told every member, which could make the
+  window stutter.
+- Host addresses and other host text are saved once you stop typing, not on every key.
+- A file transfer no longer makes the whole window redraw many times a second.
+- Key-changed and look-alike warnings, and notices from plugins, show at once.
+- An edit that could not be sent stays in the box to try again.
+- On a Mac, Command+F finds messages, Command and + or − change the size, and
+  Command+End jumps to the latest message.
+- A host keeping files for history rooms counts the space a half-sent file really takes,
+  so a member cannot fill the disk past their share.
+- A bot that sends an emoji written as an escaped JSON pair (as Python does by default)
+  is understood.
+
 ## 0.8.0
 
 ### Animated backgrounds

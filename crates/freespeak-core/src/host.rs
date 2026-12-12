@@ -1227,6 +1227,9 @@ struct HostCore {
     udp_bind_seq: HashMap<u32, u64>,
     /// The tag key of each member whose binds ask for tagged datagrams.
     udp_mac: HashMap<u32, [u8; 32]>,
+    /// Sockets of removed members, closed once their notice is sent; shut
+    /// here after a grace period in case the peer never reads it.
+    lingering: Vec<(Instant, TcpStream)>,
     leaf_to_conn: HashMap<u32, u64>,
     impair: Impair,
     rng: u64,
@@ -5607,9 +5610,13 @@ impl HostCore {
             // Best effort: the peer may already be gone, and it is being dropped either way.
             let _ = self.send_control(id, &Control::Removed);
             if let Some(c) = self.conns.remove(&id) {
-                // Stop reading so the session ends. The writer still flushes the notice above.
-                if let Some(sock) = &c.closer {
-                    let _ = sock.shutdown(std::net::Shutdown::Read);
+                // Close once the notice is written. Shutting the read side
+                // here instead made the worker see end-of-stream and drop the
+                // link before it wrote the notice, so the device never learnt
+                // it was removed and kept signing in again.
+                c.tx.close_when_sent();
+                if let Some(sock) = c.closer {
+                    self.lingering.push((Instant::now() + REMOVED_GRACE, sock));
                 }
                 release_conn(&self.conn_live);
             }
@@ -6463,6 +6470,13 @@ impl HostCore {
 
     fn sweep_unauth(&mut self) {
         let now = Instant::now();
+        self.lingering.retain(|(at, sock)| {
+            if *at > now {
+                return true;
+            }
+            let _ = sock.shutdown(std::net::Shutdown::Both);
+            false
+        });
         let stale: Vec<u64> = self
             .conns
             .iter()
@@ -6478,6 +6492,9 @@ impl HostCore {
         }
     }
 }
+
+/// How long a removed member's socket stays open for its notice to be read.
+const REMOVED_GRACE: Duration = Duration::from_secs(3);
 
 /// How often the core sweeps whole tables (half-open sessions, silent voice addresses).
 const CORE_SWEEP: Duration = Duration::from_millis(250);
@@ -7279,6 +7296,7 @@ pub fn start(config: HostConfig) -> Result<HostHandle> {
         udp_cookies: HashMap::new(),
         udp_bind_seq: HashMap::new(),
         udp_mac: HashMap::new(),
+        lingering: Vec::new(),
         leaf_to_conn: HashMap::new(),
         impair: config.impair,
         rng,

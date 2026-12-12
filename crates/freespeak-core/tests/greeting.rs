@@ -165,24 +165,40 @@ fn a_route_that_replays_the_hosts_greeting_and_goes_dead_does_not_stop_the_join(
         // Gone, without a word.
         let _ = dev.shutdown(std::net::Shutdown::Both);
     });
+    // Every connection is passed through, as a real route would: when the
+    // decoy is slow to win, the device's own staggered try of this route is
+    // opened and dropped, and its second try must still get through.
+    pass.set_nonblocking(true).unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_pass = stop.clone();
     let pass_t = std::thread::spawn(move || {
-        let (dev, _) = pass.accept().unwrap();
-        std::thread::sleep(Duration::from_millis(800));
-        let up = std::net::TcpStream::connect(host_addr).unwrap();
-        let (mut dev_r, mut up_w) = (dev.try_clone().unwrap(), up.try_clone().unwrap());
-        let (mut up_r, mut dev_w) = (up, dev);
-        let down = std::thread::spawn(move || {
-            let _ = std::io::copy(&mut up_r, &mut dev_w);
-        });
-        let _ = std::io::copy(&mut dev_r, &mut up_w);
-        let _ = up_w.shutdown(std::net::Shutdown::Both);
-        let _ = down.join();
+        while !stop_pass.load(std::sync::atomic::Ordering::SeqCst) {
+            let Ok((dev, _)) = pass.accept() else {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            };
+            dev.set_nonblocking(false).unwrap();
+            let host_addr = host_addr.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(800));
+                let up = std::net::TcpStream::connect(host_addr).unwrap();
+                let (mut dev_r, mut up_w) = (dev.try_clone().unwrap(), up.try_clone().unwrap());
+                let (mut up_r, mut dev_w) = (up, dev);
+                let down = std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut up_r, &mut dev_w);
+                });
+                let _ = std::io::copy(&mut dev_r, &mut up_w);
+                let _ = up_w.shutdown(std::net::Shutdown::Both);
+                let _ = down.join();
+            });
+        }
     });
 
     let joined = client::join(root.join("dev"), &token, Some("dev".into()));
     decoy_t.join().unwrap();
     joined.expect("the join went on over the route that works");
     host.shutdown();
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
     let _ = pass_t.join();
     let _ = std::fs::remove_dir_all(root);
 }

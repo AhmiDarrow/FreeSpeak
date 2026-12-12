@@ -130,13 +130,17 @@ impl FileStore {
 
     /// Keeps a piece `author` sent of a file begun here; a piece of any other is ignored.
     /// What it costs is counted as it comes, so a file only announced pushes nothing out.
+    /// A file costs as far as its furthest piece reaches, not the sum of its pieces: a
+    /// piece written far into an empty file fills the gap before it with zeros on most
+    /// Windows file systems, and that space is used even before anything is written there.
     pub fn put(&mut self, id: &FileId, author: u32, index: u32, sealed: &[u8]) -> Result<()> {
         let Some(k) = self.files.get(id).filter(|k| !k.whole && k.plan.author == author) else { return Ok(()) };
         let plan = k.plan;
         if k.have.contains(&index) || plan.sealed_len(index) != Some(sealed.len() as u64) {
             return Ok(());
         }
-        self.make_room(id, author, sealed.len() as u64);
+        let reach = plan.at(index) + sealed.len() as u64;
+        self.make_room(id, author, reach.saturating_sub(k.bytes));
         let path = self.data(&plan);
         if let Err(e) = write_at(&path, plan.at(index), sealed) {
             self.remove(id);
@@ -144,7 +148,7 @@ impl FileStore {
         }
         let Some(k) = self.files.get_mut(id) else { return Ok(()) };
         k.have.insert(index);
-        k.bytes += sealed.len() as u64;
+        k.bytes = k.bytes.max(reach);
         if k.have.len() as u32 == plan.pieces {
             // Not synced: a piece a crash cut short does not open, and the file says so there.
             let meta = format!("{} {} {} {}", plan.author, plan.total_len, plan.piece_size, plan.pieces);
@@ -318,6 +322,25 @@ mod tests {
         let s = FileStore::open(&dir.0, 0);
         assert!(s.whole(&a.id).is_none() && s.whole(&b.id).is_none());
         assert_eq!(fs::read_dir(dir.0.join("1")).unwrap().count(), 0, "nothing left behind");
+    }
+
+    #[test]
+    fn a_last_piece_sent_alone_costs_the_whole_file_it_reaches_across() {
+        let dir = tmp("reach");
+        let one = u64::from(P) + 16;
+        // Room for eight pieces in all, two for each member.
+        let mut s = FileStore::open(&dir.0, one * 8);
+        send(&mut s, plan(1, 1, P.into()));
+        // Member 2 announces files of two pieces and sends only the second piece of each:
+        // the file on disk reaches across both, so each counts as two.
+        for id in 10..14 {
+            let p = plan(id, 2, u64::from(P) * 2);
+            s.begin(p);
+            s.put(&p.id, 2, 1, &vec![1; p.sealed_len(1).unwrap() as usize]).unwrap();
+        }
+        let theirs: u64 = s.files.values().filter(|k| k.plan.author == 2).map(|k| k.bytes).sum();
+        assert!(theirs <= one * 2, "member 2 holds {theirs} bytes, more than their share");
+        assert!(s.whole(&[1; 16]).is_some(), "another member's file stays");
     }
 
     #[test]

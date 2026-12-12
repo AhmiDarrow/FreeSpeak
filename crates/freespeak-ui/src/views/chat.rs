@@ -404,8 +404,9 @@ fn reading_controls(ui: &Ui, fs: &Fs, scroll: &El, state: remedy_ui::data::ChatS
         crate::text_workspace::read_position(&f, room, None);
     };
     let button = w::button(ui, t("Jump to latest"), jump.clone()).variant("primary");
+    let primary = Modifiers::primary(ui.platform());
     let _ = scroll.parent().map(|el| el.on_key_capture(move |event| {
-        if event.pressed && event.key == Key::End && event.modifiers.ctrl {
+        if event.pressed && event.key == Key::End && event.modifiers == primary {
             jump();
             return true;
         }

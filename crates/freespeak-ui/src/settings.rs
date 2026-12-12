@@ -71,6 +71,33 @@ pub fn setting<T: Clone + PartialEq + 'static>(
     model_value(fs, move |m| get(&m.settings), move |m, v| m.change_settings(|s| set(s, v)))
 }
 
+/// As [`setting`], for a slider: the change takes effect as it moves and is
+/// written to disk once the slider rests ([`Model::change_settings_soon`]).
+pub fn setting_soon<T: Clone + PartialEq + 'static>(
+    fs: &Fs,
+    get: impl Fn(&Settings) -> T + 'static,
+    set: impl Fn(&mut Settings, T) + 'static,
+) -> Signal<T> {
+    model_value(fs, move |m| get(&m.settings), move |m, v| m.change_settings_soon(|s| set(s, v)))
+}
+
+/// As [`host_value`], for a slider: saved and handed to the running host once
+/// the slider rests ([`Model::persist_host_soon`]), not on every move.
+pub fn host_value_soon<T: Clone + PartialEq + 'static>(
+    fs: &Fs,
+    get: impl Fn(&freespeak_core::host_settings::HostSettings) -> T + 'static,
+    set: impl Fn(&mut freespeak_core::host_settings::HostSettings, T) + 'static,
+) -> Signal<T> {
+    model_value(
+        fs,
+        move |m| get(&m.host_settings),
+        move |m, v| {
+            set(&mut m.host_settings, v);
+            m.persist_host_soon();
+        },
+    )
+}
+
 /// A signal holding one host setting: edits are saved to the space's `host_settings`
 /// ([`Model::persist_host`]) and applied to the running host.
 pub fn host_value<T: Clone + PartialEq + 'static>(
@@ -262,7 +289,7 @@ pub fn slider_setting(
     set: impl Fn(&mut Settings, f64) + 'static,
     shown: impl Fn(f64) -> String + 'static,
 ) -> El {
-    let sig = setting(fs, get, set);
+    let sig = setting_soon(fs, get, set);
     value_slider(ui, label, sig, range.0, range.1, range.2, shown)
 }
 
@@ -329,18 +356,24 @@ pub fn host_text(
     let field = if hint.is_empty() { field } else { field.placeholder(hint.to_owned()) };
     field.set_value(&fs.with(|m| get(&m.host_settings)));
     let set = Rc::new(set);
-    let save = {
-        let (f, field) = (fs.clone(), field.clone());
+    // Typed: saved once the typing rests, so an address is not written (and
+    // taken up) a character at a time. Submitted or left: saved at once.
+    let save = |now: bool| {
+        let (f, field, set) = (fs.clone(), field.clone(), set.clone());
         Rc::new(move || {
             let (v, set) = (field.value(), set.clone());
             f.act_on(0, move |m| {
                 set(&mut m.host_settings, v);
-                m.persist_host();
+                if now {
+                    m.persist_host();
+                } else {
+                    m.persist_host_soon();
+                }
             });
         })
     };
     let el = if on_blur {
-        let (s1, s2) = (save.clone(), save.clone());
+        let (s1, s2) = (save(true), save(true));
         let field = field.on_submit(move || s1());
         field.el().on_focus_change(move |on| {
             if !on {
@@ -349,7 +382,7 @@ pub fn host_text(
         });
         field.el()
     } else {
-        let s1 = save.clone();
+        let s1 = save(false);
         field.on_change(move || s1()).el()
     };
     w::field(ui, label, el)
@@ -1165,7 +1198,7 @@ fn notifications(ui: &Ui, fs: &Fs) -> El {
 
 fn history(ui: &Ui, fs: &Fs) -> El {
     // Chat lines in memory: 200 to 50 000 on a log scale.
-    let lines = setting(fs, |s| log_pos(f64::from(s.chat_lines), 200.0, 50_000.0), |s, p| s.chat_lines = log_value(p, 200.0, 50_000.0) as u32);
+    let lines = setting_soon(fs, |s| log_pos(f64::from(s.chat_lines), 200.0, 50_000.0), |s, p| s.chat_lines = log_value(p, 200.0, 50_000.0) as u32);
     section(ui, t("History")).advanced()
         .child(slider_setting(ui, fs, t("Keep chat history on this device (days, 0 = keep all)"), (0.0, 3650.0, 1.0), |s| f64::from(s.history_days), |s, v| s.history_days = v.round() as u32, |v| format!("{v:.0}")))
         .child(help(ui, t("Older messages are removed from this device's message logs when FreeSpeak starts. Messages saved before 0.3.0 have no date and are kept.")))
@@ -1189,7 +1222,7 @@ fn sounds(ui: &Ui, fs: &Fs) -> El {
         !f.with(|m| m.settings.sounds)
     };
     // The volume is heard once the slider rests.
-    let volume = setting(fs, |s| f64::from(s.sound_volume), |s, v| s.sound_volume = v.round().clamp(0.0, 100.0) as u8);
+    let volume = setting_soon(fs, |s| f64::from(s.sound_volume), |s, v| s.sound_volume = v.round().clamp(0.0, 100.0) as u8);
     let heard = Rc::new(std::cell::Cell::new(0u64));
     let (f2, h2) = (fs.clone(), heard.clone());
     let _ = Effect::new(move || {

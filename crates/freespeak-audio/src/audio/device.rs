@@ -2,6 +2,7 @@
 //! on macOS). Built only with the `devices` feature.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use ringbuf::traits::Observer as _;
 
 use super::*;
 
@@ -93,7 +94,12 @@ pub(super) fn build_input(
         .default_input_config()
         .map_err(|e| Error::protocol(format!("input config: {e}")))?;
     let sample_format = supported.sample_format();
-    let mut cfg = preferred_config(&supported);
+    // Shared-mode capture on Windows takes only the device's own channel count (cpal
+    // converts formats for playback, not for capture), so a stereo microphone refused
+    // mono and voice fell back to silence. Ask for mono 48 kHz only where the device
+    // lists it; otherwise take its own layout and downmix and resample here.
+    let ranges: Vec<cpal::SupportedStreamConfigRange> = device.supported_input_configs().map(Iterator::collect).unwrap_or_default();
+    let mut cfg = input_config(&supported, &ranges);
     let rate = cfg.sample_rate;
     let chans = cfg.channels;
     let err_fn = on_error("input", lost);
@@ -186,6 +192,25 @@ pub(super) fn build_output(
         }
     };
     Ok(stream)
+}
+
+/// The capture layout: mono 48 kHz in 20 ms buffers where `ranges` (what the device
+/// lists) has it, else the device's own channels and rate, and its own buffer size unless
+/// 20 ms fits the sizes it takes.
+pub(super) fn input_config(supported: &cpal::SupportedStreamConfig, ranges: &[cpal::SupportedStreamConfigRange]) -> cpal::StreamConfig {
+    let mono48 = ranges.iter().any(|r| {
+        r.channels() == 1 && r.sample_format() == supported.sample_format() && (r.min_sample_rate()..=r.max_sample_rate()).contains(&48_000)
+    });
+    if mono48 {
+        return preferred_config(supported);
+    }
+    let mut cfg = supported.config();
+    let frames = (cfg.sample_rate / 50).max(1);
+    cfg.buffer_size = match supported.buffer_size() {
+        cpal::SupportedBufferSize::Range { min, max } if (*min..=*max).contains(&frames) => cpal::BufferSize::Fixed(frames),
+        _ => cpal::BufferSize::Default,
+    };
+    cfg
 }
 
 pub(super) fn preferred_config(supported: &cpal::SupportedStreamConfig) -> cpal::StreamConfig {
@@ -347,11 +372,20 @@ pub(super) fn play_clip(output_name: Option<&str>, pcm: &[Sample]) -> Result<()>
     let device = pick_device(&host, output_name, false)?;
     let ring = HeapRb::<Sample>::new(pcm.len().clamp(1, RING_CAPACITY));
     let (mut prod, cons) = ring.split();
-    prod.push_slice(&pcm[..pcm.len().min(RING_CAPACITY)]);
-    let stream = build_output(&device, cons, &Arc::new(AtomicBool::new(false)))?;
+    let mut at = prod.push_slice(pcm);
+    let lost = Arc::new(AtomicBool::new(false));
+    let stream = build_output(&device, cons, &lost)?;
     stream.play().map_err(|e| Error::protocol(format!("audio output play: {e}")))?;
-    // The clip's own length, plus room for the device's buffer to drain.
-    thread::sleep(Duration::from_millis(pcm.len() as u64 * 1000 / 48_000 + 120));
+    // A clip longer than the ring is fed as it plays, not cut at the ring's length.
+    while at < pcm.len() && !lost.load(Ordering::Relaxed) {
+        let written = prod.push_slice(&pcm[at..]);
+        at += written;
+        if written == 0 {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    // What is still in the ring, plus room for the device's buffer to drain.
+    thread::sleep(Duration::from_millis(prod.occupied_len() as u64 * 1000 / 48_000 + 120));
     Ok(())
 }
 

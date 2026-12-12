@@ -153,7 +153,7 @@ fn host_slider(
     set: impl Fn(&mut HostSettings, f64) + 'static,
     shown: impl Fn(f64) -> String + 'static,
 ) -> El {
-    let sig = s::host_value(fs, get, set);
+    let sig = s::host_value_soon(fs, get, set);
     s::value_slider(ui, label, sig, range.0, range.1, range.2, shown)
 }
 
@@ -171,7 +171,7 @@ fn host_log_slider(
         let g = get.clone();
         move |hs: &HostSettings| g(hs)
     };
-    let sig = s::host_value(fs, move |hs| s::log_pos(f64::from(get(hs)), lo, hi), move |hs, p| set(hs, s::log_value(p, lo, hi) as u32));
+    let sig = s::host_value_soon(fs, move |hs| s::log_pos(f64::from(get(hs)), lo, hi), move |hs, p| set(hs, s::log_value(p, lo, hi) as u32));
     // The number written is the setting itself, not the nearest point on the slider.
     let shown = {
         let (rev, f, get) = (fs.revs.settings, fs.clone(), std::rc::Rc::new(get_value));

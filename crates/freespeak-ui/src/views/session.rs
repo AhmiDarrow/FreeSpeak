@@ -268,6 +268,7 @@ fn trust(ui: &Ui, fs: &Fs, show_safety: Signal<bool>, ring: bool) -> Trust {
                     }
                 }
                 Some(freespeak_core::ConnectionStatus::Reconnected) => Some((t("Reconnected").to_owned(), true)),
+                Some(freespeak_core::ConnectionStatus::Ended(_)) => Some((t("Disconnected").to_owned(), false)),
                 _ => None,
             })
         })
