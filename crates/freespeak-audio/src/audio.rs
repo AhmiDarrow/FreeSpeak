@@ -280,20 +280,31 @@ pub fn mic_test_level(input_name: Option<&str>, output_name: Option<&str>, secon
     if session.backend == AudioBackendKind::Null {
         return Ok(MicTestResult::default());
     }
-    thread::sleep(Duration::from_secs(seconds.max(1)));
-    // Drain capture into a heap vec *outside* the callback, then poke it into
-    // the playback ring.
-    let mut buf = vec![0i16; RING_CAPACITY];
-    let n = session.capture_cons.pop_slice(&mut buf);
-    let peak = buf[..n].iter().map(|s| s.unsigned_abs()).max().unwrap_or(0).min(32767);
+    // The capture ring holds one second: drain it as it fills, for the whole test.
+    let secs = seconds.max(1);
+    let end = std::time::Instant::now() + Duration::from_secs(secs);
+    let mut recorded: Vec<i16> = Vec::with_capacity(RING_CAPACITY * secs as usize);
+    let mut chunk = vec![0i16; RING_CAPACITY];
+    loop {
+        thread::sleep(Duration::from_millis(50));
+        let got = session.capture_cons.pop_slice(&mut chunk);
+        recorded.extend_from_slice(&chunk[..got]);
+        if std::time::Instant::now() >= end {
+            break;
+        }
+    }
+    let n = recorded.len();
+    let peak = recorded.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0).min(32767);
+    // Play it back through the one-second playback ring, a piece at a time.
     let mut written = 0;
     while written < n {
-        written += session.playback_prod.push_slice(&buf[written..n]);
+        written += session.playback_prod.push_slice(&recorded[written..n]);
         if written < n {
             thread::sleep(Duration::from_millis(10));
         }
     }
-    thread::sleep(Duration::from_secs(seconds.max(1)));
+    // What is still in the ring plays out.
+    thread::sleep(Duration::from_secs(1));
     Ok(MicTestResult { samples: n, peak })
 }
 

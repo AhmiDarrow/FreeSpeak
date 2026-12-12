@@ -52,6 +52,19 @@ says so.
 - A member sending a great many room keys can no longer make other members' devices hold
   more and more of them; the current keys are always kept.
 - Empty files count toward the space a device keeps for files taken without asking.
+- Volume, mute and solo you set for someone stay with them when they leave and come back.
+- The microphone test in Settings plays back the whole recording, not only the first
+  moment.
+- Remove, Ban, Mute and Move in a member's menu act on that person even if someone left
+  and their place was taken while the menu was open.
+- Seats in a voice room show a new name as soon as someone changes it.
+- A quiet hub or session uses less processor time while it waits.
+- Uploads and downloads keep moving while a chat is busy. Before, they could stall until
+  the room went quiet.
+- A host that stopped while saving room keys keeps every key given after it starts
+  again.
+- Ending a screen share and starting a new one no longer lets a member send past the
+  host's screen-share limit.
 
 ### Languages
 
@@ -59,6 +72,7 @@ says so.
   languages. Companions keep their names.
 - Last-activity times on Home, emoji categories and plugin form errors are translated.
 - A saved postcard says which language it is in.
+- The push-to-talk and voice-activation labels on voice seats are translated.
 
 ## 0.8.0
 

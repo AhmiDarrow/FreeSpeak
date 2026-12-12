@@ -24,6 +24,8 @@ use crate::sealed::{self, Draft, Envelope, KeyId};
 const KEY_WAIT: Duration = Duration::from_secs(3);
 /// How long a send waits for the room's readers before it is given up.
 const READERS_WAIT: Duration = Duration::from_secs(10);
+/// How often a loop ticks the keys when no message waits for one.
+pub const KEY_TICK_EVERY: Duration = Duration::from_millis(50);
 /// Envelopes held for a key, per room and in all.
 const MAX_WAITING: usize = 256;
 const MAX_WAITING_ALL: usize = 4096;

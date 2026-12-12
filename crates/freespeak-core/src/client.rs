@@ -3292,13 +3292,20 @@ fn run_client(
 ) {
     core.announce_box_key();
     let mut stirred = Instant::now();
+    let mut keys_ticked = Instant::now();
+    let mut next_pump = Instant::now() + crate::host::XFER_PUMP_EVERY;
     while !shutdown.load(Ordering::SeqCst) {
         let mut quiet = false;
         // Cheap: it only looks at who in the room has given a key.
         core.voice_key_tick();
         core.roster_tick();
-        let out = with_lookup!(core, who, core.keys.tick(&who));
-        core.after_keys(out);
+        // A message waiting for a key goes at once; asking again and rotating need no more
+        // than a few looks a second, not one per voice packet.
+        if core.keys.waiting() || keys_ticked.elapsed() >= crate::e2e::KEY_TICK_EVERY {
+            keys_ticked = Instant::now();
+            let out = with_lookup!(core, who, core.keys.tick(&who));
+            core.after_keys(out);
+        }
         crossbeam_channel::select! {
             recv(cmd_rx) -> msg => match msg {
                 Ok(Cmd::Send { text, room_id, reply }) => {
@@ -3422,10 +3429,14 @@ fn run_client(
             },
             default(core.idle_wait(stirred)) => quiet = true,
         }
-        if quiet {
-            core.pump_transfers();
-        } else {
+        if !quiet {
             stirred = Instant::now();
+        }
+        // A busy chat keeps the loop from ever going quiet, so uploads run
+        // on their own clock as well, or they would stall while people talk.
+        if quiet || Instant::now() >= next_pump {
+            next_pump = Instant::now() + crate::host::XFER_PUMP_EVERY;
+            core.pump_transfers();
         }
         core.save_if_due(false);
     }

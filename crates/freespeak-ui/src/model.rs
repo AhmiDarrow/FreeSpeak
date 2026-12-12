@@ -217,6 +217,9 @@ pub struct Model {
     pub muted_for_me: std::collections::HashSet<u32>,
     /// People in this session whose kept volume and Mute for me were put back, by fingerprint.
     pub mix_restored: std::collections::HashSet<String>,
+    /// The leaf each person in this session had when the mix last looked: someone who
+    /// rejoins comes back on a new leaf, and their mix goes with them.
+    pub mix_leaves: std::collections::HashMap<String, u32>,
     /// When a volume or Mute for me last changed and is not saved yet: saved a moment after,
     /// so a drag writes the file once.
     pub mix_save_at: Option<Instant>,
@@ -782,6 +785,7 @@ impl Model {
             auto_join: launch.auto_join,
             muted_for_me: Default::default(),
             mix_restored: Default::default(),
+            mix_leaves: Default::default(),
             mix_save_at: None,
             settings_save_at: None,
             host_save_at: None,
@@ -942,9 +946,45 @@ impl Model {
     }
 
     /// Puts back the kept volume and Mute for me of people new to this session.
+    /// Someone who rejoined on a new leaf keeps their Mute for me, Solo and volume; a leaf
+    /// someone left, or that now belongs to someone else, keeps none of theirs.
     fn restore_mix(&mut self) {
         let Screen::Session(s) = &mut self.screen else { return };
         let mut fresh = Vec::new();
+        let current: std::collections::HashMap<String, u32> =
+            s.members.iter().filter(|m| m.leaf != s.own_leaf).map(|m| (m.fingerprint.clone(), m.leaf)).collect();
+        let mut moved = false;
+        if current != self.mix_leaves {
+            let (mut mute, mut solo) = (Vec::new(), Vec::new());
+            for (fp, old) in &self.mix_leaves {
+                if current.get(fp) != Some(old) {
+                    if self.muted_for_me.remove(old) {
+                        mute.push(fp.clone());
+                    }
+                    if self.soloed.remove(old) {
+                        solo.push(fp.clone());
+                    }
+                    self.levels.remove(old);
+                    if !current.contains_key(fp) {
+                        // Gone for now: what is kept for them is put back when they return.
+                        self.mix_restored.remove(fp);
+                    }
+                    moved = true;
+                }
+            }
+            for (fp, leaf) in &current {
+                if mute.contains(fp) {
+                    self.muted_for_me.insert(*leaf);
+                }
+                if solo.contains(fp) {
+                    self.soloed.insert(*leaf);
+                }
+                if self.mix_leaves.get(fp).is_some_and(|old| old != leaf) {
+                    moved = true;
+                }
+            }
+            self.mix_leaves = current;
+        }
         for m in &mut s.members {
             if m.leaf == s.own_leaf || self.mix_restored.contains(&m.fingerprint) {
                 continue;
@@ -958,7 +998,10 @@ impl Model {
                 fresh.push(m.leaf);
             }
         }
-        if !fresh.is_empty() {
+        if moved {
+            self.apply_mix_all();
+            self.dirty |= dirty::VOICE | dirty::MEMBERS;
+        } else if !fresh.is_empty() {
             for leaf in fresh {
                 self.apply_mix(leaf);
             }
@@ -3710,6 +3753,7 @@ impl Model {
         crate::background::platform_voice_foreground(false);
         self.muted_for_me.clear();
         self.mix_restored.clear();
+        self.mix_leaves.clear();
         self.save_mix();
         self.soloed.clear();
         self.levels.clear();

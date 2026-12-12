@@ -835,7 +835,19 @@ pub fn room_op(m: &mut Model, op: RoomOp) -> bool {
 }
 
 /// Applies a moderation step to `who` and says how it went.
-pub fn mod_op(m: &mut Model, op: ModOp, who: &str) {
+/// `who` is the member's name and fingerprint. A menu can stay open while they leave and
+/// their leaf goes to someone else: the step goes to whatever leaf that fingerprint has
+/// now, or to no one.
+pub fn mod_op(m: &mut Model, mut op: ModOp, who: &(String, String)) {
+    let (who, fp) = (who.0.as_str(), who.1.as_str());
+    let Screen::Session(s) = &m.screen else { return };
+    let Some(now) = s.members.iter().find(|r| r.fingerprint == fp).map(|r| r.leaf) else {
+        m.status = Some(tf!("{} already left.", who));
+        return;
+    };
+    if let ModOp::Kick { leaf } | ModOp::Ban { leaf } | ModOp::ServerMute { leaf, .. } | ModOp::Move { leaf, .. } | ModOp::SetRole { leaf, .. } = &mut op {
+        *leaf = now;
+    }
     let done = match &op {
         ModOp::Kick { .. } => tf!("{} was removed from the hub.", who),
         ModOp::Ban { .. } => tf!("{} was banned.", who),
@@ -1064,7 +1076,7 @@ fn member_menu(ui: &Ui, fs: &Fs, p: &MemberView, open: Signal<bool>) -> El {
     }
     col = col.child(w::text(ui, t("Moderation")).variant("caption"));
     let leaf = p.leaf;
-    let who = p.name.clone();
+    let who = (p.name.clone(), p.fp.clone());
     if !offer.is_empty() {
         let current = roles.roles.role_id_of(&p.fp);
         let names: Vec<String> = offer.iter().map(|(_, n)| n.clone()).collect();
