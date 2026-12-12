@@ -227,6 +227,9 @@ pub struct Model {
     /// Each save also hands the settings to the running host, which tells
     /// every member, so a drag does that once instead of on every move.
     pub host_save_at: Option<Instant>,
+    /// A room's people limit dragged but not yet told to the running host,
+    /// which tells every member: sent with the save once the slider rests.
+    pub room_limit_soon: Option<(u32, u32)>,
     /// Each person's last voice level (0 to 1, the frame's RMS on a speech scale) and
     /// when it was heard; read through [`Model::voice_level`], which lets it fall away.
     pub levels: HashMap<u32, (f32, Instant)>,
@@ -782,6 +785,7 @@ impl Model {
             mix_save_at: None,
             settings_save_at: None,
             host_save_at: None,
+            room_limit_soon: None,
             levels: HashMap::new(),
             soloed: Default::default(),
             theme_arg: launch.theme.clone(),
@@ -1129,6 +1133,11 @@ impl Model {
 
     pub fn persist_host(&mut self) {
         self.host_save_at = None;
+        if let Some((id, max_users)) = self.room_limit_soon.take() {
+            if let Some(h) = self.live_host() {
+                let _ = h.apply_room_op(freespeak_core::rooms::RoomOp::SetLimit { id, max_users });
+            }
+        }
         let dir = if self.editing_host_dir.as_os_str().is_empty() {
             self.data_dir.clone()
         } else {

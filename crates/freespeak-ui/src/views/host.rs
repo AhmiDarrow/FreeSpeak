@@ -52,15 +52,18 @@ impl Model {
         self.persist_host();
     }
 
-    /// Sets how many people a room holds (0 for no limit), in the settings and the host.
-    pub fn set_room_limit(&mut self, id: u32, max_users: u32) {
+    /// Sets how many people a room holds (0 for no limit), in the settings and,
+    /// once the slider rests, in the running host and the saved settings.
+    pub fn set_room_limit_soon(&mut self, id: u32, max_users: u32) {
         if let Some(r) = self.host_settings.rooms.iter_mut().find(|r| r.id == id) {
             r.max_users = max_users;
         }
-        if let Some(h) = self.live_host() {
-            let _ = h.apply_room_op(RoomOp::SetLimit { id, max_users });
+        // Another room's limit still waiting goes now, not lost under this one.
+        if self.room_limit_soon.is_some_and(|(other, _)| other != id) {
+            self.persist_host();
         }
-        self.persist_host();
+        self.room_limit_soon = Some((id, max_users));
+        self.persist_host_soon();
     }
 
     /// Makes an invite for a bot with the scopes ticked, to show for copying.
@@ -694,7 +697,7 @@ fn override_body(ui: &Ui, fs: &Fs, c: &Choices, keep: Keep) -> El {
         move |m| m.host_settings.rooms.iter().find(|r| r.id == room.get()).map_or(0.0, |r| f64::from(r.max_users)),
         move |m, v| {
             let id = untrack(|| room.get());
-            m.set_room_limit(id, v.round() as u32);
+            m.set_room_limit_soon(id, v.round() as u32);
         },
     );
     let has_room = Memo::new({

@@ -1,5 +1,6 @@
 //! Imports a single picture, FreeSpeak vector sticker, sprite sheet, or three-pose pack.
 use super::state::custom_file;
+use crate::{lang::t, tf};
 use freespeak_core::{
     art, avatar, media, storage::atomic_write, theme_pkg, update_manifest::sha256_bytes,
 };
@@ -45,11 +46,7 @@ fn read(file: &Path, limit: u64) -> Result<Vec<u8>, String> {
         .read_to_end(&mut data)
         .map_err(|e| e.to_string())?;
     if data.len() as u64 > limit {
-        return Err(format!(
-            "{} exceeds the {} byte limit",
-            file.display(),
-            limit
-        ));
+        return Err(tf!("{} exceeds the {} byte limit", file.display(), limit));
     }
     Ok(data)
 }
@@ -61,21 +58,21 @@ fn member(dir: &Path, name: &str) -> Result<PathBuf, String> {
         .components()
         .all(|c| matches!(c, std::path::Component::Normal(_)))
     {
-        return Err("Use a relative artwork path inside the pack.".into());
+        return Err(t("Use a relative artwork path inside the pack.").into());
     }
     let path = dir
         .join(relative)
         .canonicalize()
         .map_err(|e| e.to_string())?;
     if !path.starts_with(dir) || !path.is_file() {
-        return Err("Artwork must be a file inside the pack folder.".into());
+        return Err(t("Artwork must be a file inside the pack folder.").into());
     }
     Ok(path)
 }
 
 fn store(root: &Path, data: &[u8]) -> Result<String, String> {
     let id = sha256_bytes(data);
-    let path = custom_file(root, &id).ok_or("Invalid artwork identifier")?;
+    let path = custom_file(root, &id).ok_or(t("Invalid artwork identifier"))?;
     atomic_write(&path, data).map_err(|e| e.to_string())?;
     Ok(id)
 }
@@ -110,7 +107,7 @@ fn sheet(root: &Path, path: &Path) -> Result<[String; 3], String> {
     )
     .map_err(|e| e.to_string())?;
     let data = read(
-        &member(path.parent().ok_or("Missing sheet folder")?, &sheet.image)?,
+        &member(path.parent().ok_or(t("Missing sheet folder"))?, &sheet.image)?,
         8 * 1024 * 1024,
     )?;
     let image = media::decode_checked(&data, 4096, 8_388_608).map_err(|e| e.to_string())?;
@@ -121,7 +118,7 @@ fn sheet(root: &Path, path: &Path) -> Result<[String; 3], String> {
     for (i, pose) in ["idle", "play", "sleep"].iter().enumerate() {
         let Some((_, cells, fps)) = sheet.states.iter().find(|(name, ..)| name == pose) else {
             if i == 0 {
-                return Err("A mascot sheet needs an idle state.".into());
+                return Err(t("A mascot sheet needs an idle state.").into());
             }
             clips[i] = clips[0].clone();
             continue;
@@ -129,7 +126,7 @@ fn sheet(root: &Path, path: &Path) -> Result<[String; 3], String> {
         if cells.iter().any(|cell| *cell >= rows * cols)
             || u64::from(w) * u64::from(h) * cells.len() as u64 > 16_777_216
         {
-            return Err("The sheet has an invalid frame or exceeds the frame pixel budget.".into());
+            return Err(t("The sheet has an invalid frame or exceeds the frame pixel budget.").into());
         }
         let mut frames = Vec::new();
         {
@@ -180,19 +177,19 @@ pub(super) fn import(root: &Path, path: &Path) -> Result<(String, Custom), Strin
                 || pack.habitat.chars().count() > 80
             {
                 return Err(
-                    "Use a mascot name of 1–48 characters and a habitat of up to 80.".into(),
+                    t("Use a mascot name of 1–48 characters and a habitat of up to 80.").into(),
                 );
             }
             pet.name = pack.name;
             pet.habitat = pack.habitat;
-            let dir = path.parent().ok_or("Missing pack folder")?;
+            let dir = path.parent().ok_or(t("Missing pack folder"))?;
             if pack.discoveries.len() > 12
                 || pack
                     .discoveries
                     .iter()
                     .any(|line| line.trim().is_empty() || line.chars().count() > 160)
             {
-                return Err("Use up to twelve discoveries of 1-160 characters each.".into());
+                return Err(t("Use up to twelve discoveries of 1-160 characters each.").into());
             }
             pet.discoveries = pack.discoveries;
             pet.gait = pack.gait;

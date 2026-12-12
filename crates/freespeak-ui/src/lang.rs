@@ -205,6 +205,20 @@ pub fn error(e: &dyn Display) -> String {
 /// Where a language keeps the name of its plural rule in its table. No text
 /// the app asks for has a NUL in it.
 const PLURAL_KEY: &str = "\0plural";
+/// The language's code, kept in its table beside the texts.
+const CODE_KEY: &str = "\0code";
+
+/// `word` as it reads inside a sentence: lowercased, except in a language
+/// that writes its nouns with a capital (German), where it stays as it is.
+pub fn within_sentence(word: &str) -> String {
+    let table = *IN_USE.read().unwrap_or_else(|e| e.into_inner());
+    let code = table.and_then(|t| t.get(CODE_KEY).copied()).unwrap_or("en");
+    if code == "de" || code.starts_with("de-") {
+        word.to_owned()
+    } else {
+        word.to_lowercase()
+    }
+}
 /// Between the forms of a counted text in a language file.
 pub const FORMS: &str = " || ";
 
@@ -286,6 +300,16 @@ pub fn fill(english: &'static str, values: &[&dyn Display]) -> String {
 macro_rules! tf {
     ($text:literal $(, $value:expr)* $(,)?) => {
         $crate::lang::fill($text, &[$(&$value as &dyn ::std::fmt::Display),*])
+    };
+}
+
+/// A text kept for translation where `t` cannot run, such as static data
+/// built before any language is in use. It is the English as written; show
+/// it through `t` so the language in use applies.
+#[macro_export]
+macro_rules! tk {
+    ($text:literal) => {
+        $text
     };
 }
 
@@ -600,6 +624,7 @@ pub fn set(dir: &Path, code: &str) -> Result<(), String> {
             let rule = lang.plural.clone().unwrap_or_else(|| "one-other".into());
             let mut table: Table = lang.text.into_iter().map(|(k, v)| (k, &*Box::leak(v.into_boxed_str()))).collect();
             table.insert(PLURAL_KEY.to_owned(), Box::leak(rule.into_boxed_str()));
+            table.insert(CODE_KEY.to_owned(), Box::leak(code.to_owned().into_boxed_str()));
             let table: &'static Table = Box::leak(Box::new(table));
             cache.insert(code.to_owned(), table);
             table
@@ -811,8 +836,8 @@ mod tests {
         found.into_iter().collect()
     }
 
-    /// Every text the app asks a translation for: each `t("…")`, `tf!("…", …)`
-    /// and counted text (see `counted_texts`) in the window's source, read from the
+    /// Every text the app asks a translation for: each `t("…")`, `tf!("…", …)`,
+    /// text kept with `tk!` and counted text (see `counted_texts`) in the window's source, read from the
     /// files themselves, and the board editor's words.
     fn source_texts() -> Vec<String> {
         let mut found: std::collections::BTreeSet<String> = counted_texts().into_iter().collect();
@@ -824,7 +849,7 @@ mod tests {
         });
         found.extend(board.into_inner());
         for src in gui_sources() {
-            for (mark, own_word) in [("t(\"", true), ("tf!(\"", true)] {
+            for (mark, own_word) in [("t(\"", true), ("tf!(\"", true), ("tk!(\"", true)] {
                 let mut from = 0;
                 while let Some(at) = src[from..].find(mark) {
                     let start = from + at;

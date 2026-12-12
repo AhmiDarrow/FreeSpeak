@@ -8,6 +8,10 @@ use remedy_ui::{
     reactive::{untrack, Memo, Signal},
     widgets as w, El, Ui,
 };
+use crate::{
+    lang::{t, tn, translate},
+    tf, tk,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -28,11 +32,21 @@ pub(super) struct Card {
     caption: String,
 }
 
+/// Where `id` lives, in the language in use, or `fallback` for a companion that is not known.
+pub(super) fn habitat_or<'a>(book: &'a Book, id: &str, fallback: &'static str) -> &'a str {
+    if let Some(r) = resident(id) {
+        return t(r.habitat);
+    }
+    match book.custom.get(id).map(|p| p.habitat.as_str()) {
+        // The habitat an adopted mascot gets when its pack names none.
+        Some("Your habitat") => t("Your habitat"),
+        Some(own) => own,
+        None => fallback,
+    }
+}
+
 fn habitat<'a>(book: &'a Book, id: &str) -> &'a str {
-    resident(id)
-        .map(|r| r.habitat)
-        .or_else(|| book.custom.get(id).map(|p| p.habitat.as_str()))
-        .unwrap_or("Windowsill")
+    habitat_or(book, id, t("Windowsill"))
 }
 
 // Keep the chosen itinerary stable when new residents are adopted later.
@@ -64,6 +78,7 @@ pub(super) fn visit<'a>(book: &'a Book, id: &str, now: u64) -> Option<(&'a str, 
     Some((outing.route[(stop % n) as usize].as_str(), stop / n))
 }
 
+/// What a visitor finds at `host`, in English for a resident: show it through `translate`.
 fn discovery<'a>(book: &'a Book, host: &str, lap: u64) -> &'a str {
     if let Some(lines) = book
         .custom
@@ -75,60 +90,60 @@ fn discovery<'a>(book: &'a Book, host: &str, lap: u64) -> &'a str {
     }
     let lines = match host {
         "echo" => [
-            "One loose window latch taps back when you knock.",
-            "A fox-shaped patch of sun travels up the curtain.",
+            tk!("One loose window latch taps back when you knock."),
+            tk!("A fox-shaped patch of sun travels up the curtain."),
         ],
         "parcel" => [
-            "The smallest mailbox has a feather instead of a flag.",
-            "A paper glider came back carrying a seed.",
+            tk!("The smallest mailbox has a feather instead of a flag."),
+            tk!("A paper glider came back carrying a seed."),
         ],
         "wick" => [
-            "At low tide the bell rope doubles as a crab ladder.",
-            "Someone has polished a tiny porthole just for moonlight.",
+            tk!("At low tide the bell rope doubles as a crab ladder."),
+            tk!("Someone has polished a tiny porthole just for moonlight."),
         ],
         "smudge" => [
-            "A beetle in the margin has six legs and seven shoes.",
-            "The pencil shavings curl into miniature roses.",
+            tk!("A beetle in the margin has six legs and seven shoes."),
+            tk!("The pencil shavings curl into miniature roses."),
         ],
         "fader" => [
-            "The lowest key makes a loose screw sing along.",
-            "One fader is marked with a paw print instead of a number.",
+            tk!("The lowest key makes a loose screw sing along."),
+            tk!("One fader is marked with a paw print instead of a number."),
         ],
         "bonus" => [
-            "Behind the bumper is a token with teeth marks.",
-            "The prize machine owes somebody one very long ticket.",
+            tk!("Behind the bumper is a token with teeth marks."),
+            tk!("The prize machine owes somebody one very long ticket."),
         ],
         "stub" => [
-            "Someone punched a star into the last ticket.",
-            "The last train on the pocket map stops at a birdbath.",
+            tk!("Someone punched a star into the last ticket."),
+            tk!("The last train on the pocket map stops at a birdbath."),
         ],
         "dewey" => [
-            "A drop caught in a fern turns the whole jar upside down.",
-            "There is a spiral trail under the tiniest mushroom.",
+            tk!("A drop caught in a fern turns the whole jar upside down."),
+            tk!("There is a spiral trail under the tiniest mushroom."),
         ],
         "lyra" => [
-            "Two faint stars only look like ears when seen from the grass.",
-            "A loose thread of moonlight is caught on the fence.",
+            tk!("Two faint stars only look like ears when seen from the grass."),
+            tk!("A loose thread of moonlight is caught on the fence."),
         ],
         "hertz" => [
-            "Between stations a valve hums the same three notes.",
-            "The dial has one extra mark for the midnight moths.",
+            tk!("Between stations a valve hums the same three notes."),
+            tk!("The dial has one extra mark for the midnight moths."),
         ],
         "cinder" => [
-            "One marshmallow has a perfect little handprint.",
-            "An ember under the kettle looks just like a sleeping newt.",
+            tk!("One marshmallow has a perfect little handprint."),
+            tk!("An ember under the kettle looks just like a sleeping newt."),
         ],
         "riffle" => [
-            "The quietest pebble skips all the way under the reeds.",
-            "Two ripples crossed and made a leaf dance in place.",
+            tk!("The quietest pebble skips all the way under the reeds."),
+            tk!("Two ripples crossed and made a leaf dance in place."),
         ],
         "purl" => [
-            "A button sewn under the bridge is a secret tollbooth.",
-            "The map folds into a tent exactly one mouse high.",
+            tk!("A button sewn under the bridge is a secret tollbooth."),
+            tk!("The map folds into a tent exactly one mouse high."),
         ],
         _ => [
-            "Someone saved a little space beside the window.",
-            "Two sets of tracks cross on the way home.",
+            tk!("Someone saved a little space beside the window."),
+            tk!("Two sets of tracks cross on the way home."),
         ],
     };
     lines[(lap % 2) as usize]
@@ -340,23 +355,20 @@ fn scene(ui: &Ui, fs: &Fs, book: &Book, id: &str, host: &str, still: bool) -> El
                 let label = name(book, id);
                 w::wrap(ui)
                     .gap(8.0)
-                    .child(button(ui, "Call over", move || {
+                    .child(button(ui, t("Call over"), move || {
                         let now = state::now();
                         let book = f.nook.book.borrow();
                         let memory = book.memories.get(&key);
                         let answer =
                             if memory.is_some_and(|m| m.nap && now.saturating_sub(m.last) < 1800) {
-                                format!("{label} stirs, then settles back to sleep.")
+                                tf!("{} stirs, then settles back to sleep.", label)
                             } else if let Some(toy) = memory
                                 .and_then(|m| m.favorite())
                                 .and_then(|i| resident(&key).map(|r| r.toys[i]))
                             {
-                                format!(
-                                    "{label} comes over for another round of {}.",
-                                    toy.to_lowercase()
-                                )
+                                tf!("{} comes over for another round of {}.", label, crate::lang::within_sentence(t(toy)))
                             } else {
-                                format!("{label} peeks over the sill.")
+                                tf!("{} peeks over the sill.", label)
                             };
                         called.set(now);
                         reply.set(answer);
@@ -415,8 +427,8 @@ pub(super) fn window(ui: &Ui, fs: &Fs, id: &str) -> El {
             if let Some((_, lap)) = visit {
                 let _ = out
                     .clone()
-                    .child(w::text(&u, format!("Visiting {}", habitat(&book, host))))
-                    .child(w::text(&u, discovery(&book, host, lap).to_owned()).width(234.0));
+                    .child(w::text(&u, tf!("Visiting {}", habitat(&book, host))))
+                    .child(w::text(&u, translate(discovery(&book, host, lap))).width(234.0));
             }
         });
     })
@@ -425,7 +437,7 @@ pub(super) fn window(ui: &Ui, fs: &Fs, id: &str) -> El {
 pub(super) fn gate(ui: &Ui, fs: &Fs, id: &str, book: &Book) -> El {
     let mut area = w::column(ui)
         .gap(8.0)
-        .child(w::heading(ui, 3, "Garden gate"));
+        .child(w::heading(ui, 3, t("Garden gate")));
     let memory = book.memories.get(id);
     let traveling = memory.is_some_and(|m| m.outing.is_some());
     let (f, key) = (fs.clone(), id.to_owned());
@@ -438,9 +450,9 @@ pub(super) fn gate(ui: &Ui, fs: &Fs, id: &str, book: &Book) -> El {
         actions = actions.child(button(
             ui,
             if paused {
-                "Resume wandering"
+                t("Resume wandering")
             } else {
-                "Stay here"
+                t("Stay here")
             },
             move || {
                 change(&pause, |book| {
@@ -459,7 +471,7 @@ pub(super) fn gate(ui: &Ui, fs: &Fs, id: &str, book: &Book) -> El {
         ));
         let (save, who) = (fs.clone(), id.to_owned());
         actions = actions
-            .child(button(ui, "Keep a postcard", move || {
+            .child(button(ui, t("Keep a postcard"), move || {
                 change(&save, |book| {
                     let Some((host, lap)) = visit(book, &who, state::now()) else {
                         return;
@@ -474,7 +486,7 @@ pub(super) fn gate(ui: &Ui, fs: &Fs, id: &str, book: &Book) -> El {
                     album.truncate(ALBUM_SIZE);
                 })
             }))
-            .child(button(ui, "Come home", move || {
+            .child(button(ui, t("Come home"), move || {
                 change(&f, |b| {
                     b.memories.entry(key.clone()).or_default().outing = None;
                 })
@@ -484,9 +496,9 @@ pub(super) fn gate(ui: &Ui, fs: &Fs, id: &str, book: &Book) -> El {
     actions = actions.child(button(
         ui,
         if traveling {
-            "Change destination"
+            t("Change destination")
         } else {
-            "Open the gate"
+            t("Open the gate")
         },
         move || choosing.update(|v| *v = !*v),
     ));
@@ -514,7 +526,7 @@ pub(super) fn gate(ui: &Ui, fs: &Fs, id: &str, book: &Book) -> El {
         .gap(4.0)
         .child(w::text(
             ui,
-            "Pick the first stop. Your resident wanders on every seven minutes.",
+            t("Pick the first stop. Your resident wanders on every seven minutes."),
         ))
         .child(options);
     area = area
@@ -543,18 +555,18 @@ pub(super) fn gate(ui: &Ui, fs: &Fs, id: &str, book: &Book) -> El {
                     .child(w::heading(
                         &u,
                         4,
-                        format!("Postcard from {}", habitat(&book, &card.host)),
+                        tf!("Postcard from {}", habitat(&book, &card.host)),
                     ))
                     .child(scene(&u, &f, &book, &key, &card.host, true))
-                    .child(w::text(&u, card.caption.clone()))
-                    .child(button(&u, "Save postcard as HTML", move || {
+                    .child(w::text(&u, translate(&card.caption)))
+                    .child(button(&u, t("Save postcard as HTML"), move || {
                         postcard::save(&save, &who, &keepsake)
                     }));
             });
         });
         area = area.child(holder);
         if count > 1 {
-            area = area.child(button(ui, format!("Browse {count} postcards"), move || {
+            area = area.child(button(ui, tn(count as u64, "Browse {} postcard", "Browse {} postcards"), move || {
                 at.update(|n| *n = (*n + 1) % count)
             }));
         }

@@ -1,5 +1,6 @@
 //! Small, repeatable games. Every challenge also works without a timer or pointer.
 use super::{button, change, Fs, Memory};
+use crate::{lang::t, tf, tk};
 use remedy_ui::{
     core::Point,
     input::PointerPhase,
@@ -19,9 +20,9 @@ pub(super) fn finish(fs: &Fs, id: &str, note: String) {
 
 fn rhythm(ui: &Ui, fs: &Fs, id: &str, seed: u64) -> El {
     let pads = match id {
-        "wick" => ["Low bell", "Middle bell", "High bell"],
-        "fader" => ["Bass", "Clap", "Hat"],
-        _ => ["Tap", "Clap", "Knock"],
+        "wick" => [tk!("Low bell"), tk!("Middle bell"), tk!("High bell")],
+        "fader" => [tk!("Bass"), tk!("Clap"), tk!("Hat")],
+        _ => [tk!("Tap"), tk!("Clap"), tk!("Knock")],
     };
     let first = (seed % 3) as usize;
     let pattern = [
@@ -29,18 +30,18 @@ fn rhythm(ui: &Ui, fs: &Fs, id: &str, seed: u64) -> El {
         (first + 1 + (seed / 3 % 2) as usize) % 3,
         (first + 2) % 3,
     ];
-    let sequence = pattern.map(|i| pads[i]).join("  ·  ");
+    let sequence = pattern.map(|i| t(pads[i])).join("  ·  ");
     let progress = Signal::new(None::<usize>);
     let hint = Signal::new(sequence.clone());
     let cue = sequence.clone();
-    let start = button(ui, "Cover the pattern", move || {
+    let start = button(ui, t("Cover the pattern"), move || {
         progress.set(Some(0));
-        hint.set("Your turn. Play the three sounds in order.".into());
+        hint.set(t("Your turn. Play the three sounds in order.").into());
     });
     let mut controls = w::wrap(ui).gap(6.0).child(start);
     for (i, pad) in pads.into_iter().enumerate() {
         let (f, key, cue) = (fs.clone(), id.to_owned(), cue.clone());
-        controls = controls.child(button(ui, pad, move || {
+        controls = controls.child(button(ui, t(pad), move || {
             f.with(|m| {
                 if !m.smoke {
                     crate::sounds::nook_note(&m.settings, [261.6, 329.6, 392.0][i]);
@@ -51,12 +52,12 @@ fn rhythm(ui: &Ui, fs: &Fs, id: &str, seed: u64) -> El {
             };
             if pattern[step] != i {
                 progress.set(None);
-                hint.set(format!("Try again · {cue}"));
+                hint.set(tf!("Try again · {}", cue));
             } else if step == 2 {
-                finish(&f, &key, format!("A perfect duet! {cue}"));
+                finish(&f, &key, tf!("A perfect duet! {}", cue));
             } else {
                 progress.set(Some(step + 1));
-                hint.set(format!("{} of 3 beats played", step + 1));
+                hint.set(tf!("{} of 3 beats played", step + 1));
             }
         }));
     }
@@ -120,7 +121,7 @@ fn sketch(ui: &Ui, fs: &Fs) -> El {
         true
     });
     let f = fs.clone();
-    let finish_drawing = button(ui, "Let Smudge finish", move || {
+    let finish_drawing = button(ui, t("Let Smudge finish"), move || {
         let pts = points.get_untracked().unwrap_or_default();
         let (Some(a), Some(b)) = (pts.first(), pts.last()) else {
             return;
@@ -130,14 +131,14 @@ fn sketch(ui: &Ui, fs: &Fs) -> El {
             &f,
             "smudge",
             if closed {
-                "Smudge gives your loop two wheels and a tiny bicycle bell."
+                t("Smudge gives your loop two wheels and a tiny bicycle bell.")
             } else {
-                "Smudge gives your line six legs and a pair of antennae."
+                t("Smudge gives your line six legs and a pair of antennae.")
             }
             .into(),
         );
     });
-    let loop_button = button(ui, "Sketch a loop", move || {
+    let loop_button = button(ui, t("Sketch a loop"), move || {
         points.set(
             (0..=24)
                 .map(|i| {
@@ -171,20 +172,20 @@ pub(super) fn workbench(ui: &Ui, fs: &Fs, id: &str, rounds: u64) -> El {
         return sketch(ui, fs);
     }
     let (axis, verb, goal) = match id {
-        "parcel" => ("Wing angle", "Launch plane", "land on the mailbox"),
-        "bonus" => ("Flipper power", "Flip token", "bank the token"),
-        "stub" => ("Track switch", "Depart", "reach the platform"),
-        "dewey" => ("Mist height", "Spray", "join the two droplets"),
-        "lyra" => ("Star height", "Leap", "catch the star"),
-        "hertz" => ("Tuning dial", "Tune in", "find the station"),
-        "cinder" => ("Heat", "Turn the stick", "toast both sides"),
-        "riffle" => ("Launch angle", "Skip", "reach the far ripple"),
-        "purl" => ("Shield angle", "Advance", "cross the drawbridge"),
-        _ => ("Throw strength", "Toss", "land beside the toy"),
+        "parcel" => (t("Wing angle"), t("Launch plane"), t("land on the mailbox")),
+        "bonus" => (t("Flipper power"), t("Flip token"), t("bank the token")),
+        "stub" => (t("Track switch"), t("Depart"), t("reach the platform")),
+        "dewey" => (t("Mist height"), t("Spray"), t("join the two droplets")),
+        "lyra" => (t("Star height"), t("Leap"), t("catch the star")),
+        "hertz" => (t("Tuning dial"), t("Tune in"), t("find the station")),
+        "cinder" => (t("Heat"), t("Turn the stick"), t("toast both sides")),
+        "riffle" => (t("Launch angle"), t("Skip"), t("reach the far ripple")),
+        "purl" => (t("Shield angle"), t("Advance"), t("cross the drawbridge")),
+        _ => (t("Throw strength"), t("Toss"), t("land beside the toy")),
     };
     let target = (seed.wrapping_mul(17).wrapping_add(id.len() as u64 * 7) % 75 + 12) as i32;
     let value = Signal::new(50.0);
-    let hint = Signal::new(format!("{axis} · aim for {target} to {goal}."));
+    let hint = Signal::new(tf!("{} · aim for {} to {}.", axis, target, goal));
     let slider = w::slider(ui, axis, value, 0.0, 100.0, 1.0).width(168.0);
     let (f, key) = (fs.clone(), id.to_owned());
     let roll = button(ui, verb, move || {
@@ -194,16 +195,16 @@ pub(super) fn workbench(ui: &Ui, fs: &Fs, id: &str, rounds: u64) -> El {
             finish(
                 &f,
                 &key,
-                format!("Right on target! You helped {who} {goal}."),
+                tf!("Right on target! You helped {} {}.", who, goal),
             );
         } else {
-            hint.set(format!(
-                "{} · aim for {target}.",
+            hint.set(tf!("{} · aim for {}.",
                 if offset < 0 {
-                    "A little higher"
+                    t("A little higher")
                 } else {
-                    "A little lower"
-                }
+                    t("A little lower")
+                },
+                target
             ));
         }
     });

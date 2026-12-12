@@ -9,6 +9,7 @@ use remedy_ui::{
     reactive::Signal,
     widgets as w, El, Ui,
 };
+use crate::{lang::t, tf};
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -77,10 +78,10 @@ impl Repertoire {
             .iter()
             .any(|m| m.title.eq_ignore_ascii_case(title))
         {
-            return Err("A move already has that name.");
+            return Err(t("A move already has that name."));
         }
         if self.moves.len() >= LIMIT {
-            return Err("All six moves are in use. Forget one to make room.");
+            return Err(t("All six moves are in use. Forget one to make room."));
         }
         Ok(())
     }
@@ -273,10 +274,10 @@ fn editor(ui: &Ui, fs: &Fs, id: &str, book: &Book) -> El {
     });
     let mut keys = w::wrap(ui).gap(4.0);
     for (label, dx, dy) in [
-        ("Left", -51, 0),
-        ("Up", 0, -51),
-        ("Right", 51, 0),
-        ("Down", 0, 51),
+        (t("Left"), -51, 0),
+        (t("Up"), 0, -51),
+        (t("Right"), 51, 0),
+        (t("Down"), 0, 51),
     ] {
         keys = keys.child(button(ui, label, move || {
             points.update(|v| {
@@ -295,13 +296,13 @@ fn editor(ui: &Ui, fs: &Fs, id: &str, book: &Book) -> El {
         }));
     }
     keys = keys
-        .child(button(ui, "Undo point", move || {
+        .child(button(ui, t("Undo point"), move || {
             points.update(|v| {
                 v.pop();
             })
         }))
-        .child(button(ui, "Clear trail", move || points.set(Vec::new())));
-    let field = w::text_input(ui, "Move name");
+        .child(button(ui, t("Clear trail"), move || points.set(Vec::new())));
+    let field = w::text_input(ui, t("Move name"));
     let memory = book.memories.get(id);
     let next = (1..=LIMIT + 1)
         .find(|n| {
@@ -309,18 +310,18 @@ fn editor(ui: &Ui, fs: &Fs, id: &str, book: &Book) -> El {
                 !m.repertoire
                     .moves
                     .iter()
-                    .any(|r| r.title == format!("Move {n}"))
+                    .any(|r| r.title == tf!("Move {}", n))
             })
         })
         .unwrap_or(1);
-    field.set_value(&format!("Move {next}"));
+    field.set_value(&tf!("Move {}", next));
     let duration = Signal::new(3200u16);
     let mut tempos = w::wrap(ui).gap(4.0);
-    for (label, ms) in [("Quick", 1800u16), ("Steady", 3200), ("Dreamy", 5000)] {
+    for (label, ms) in [(t("Quick"), 1800u16), (t("Steady"), 3200), (t("Dreamy"), 5000)] {
         tempos = tempos.child(button(ui, label, move || duration.set(ms)));
     }
     let (import_fs, import_name) = (fs.clone(), field.clone());
-    let import = button(ui, "Import move", move || {
+    let import = button(ui, t("Import move"), move || {
         let field = import_name.clone();
         score::open(&import_fs, move |score| {
             if points.try_update(|p| *p = score.points).is_ok() {
@@ -331,14 +332,14 @@ fn editor(ui: &Ui, fs: &Fs, id: &str, book: &Book) -> El {
         });
     });
     let (f, key, input) = (fs.clone(), id.to_owned(), field.clone());
-    let teach = button(ui, "Remember this move", move || {
+    let teach = button(ui, t("Remember this move"), move || {
         let title = input.value().trim().to_owned();
         if title.is_empty() || title.chars().count() > 32 || title.chars().any(char::is_control) {
-            hint.set("Give the move a name of 1–32 characters.".into());
+            hint.set(t("Give the move a name of 1–32 characters.").into());
             return;
         }
         let Some(line) = trace(&points.get_untracked().unwrap_or_default()) else {
-            hint.set("Draw a longer trail or add a direction.".into());
+            hint.set(t("Draw a longer trail or add a direction.").into());
             return;
         };
         let trick = Trick {
@@ -364,7 +365,7 @@ fn editor(ui: &Ui, fs: &Fs, id: &str, book: &Book) -> El {
             if m.repertoire.learn(trick).is_ok() {
                 m.repertoire.cue = Some((title.clone(), now_ms()));
                 m.play(state::now());
-                m.note = format!("{who} learned {title}.");
+                m.note = tf!("{} learned {}.", who, title);
             }
         });
     });
@@ -372,7 +373,7 @@ fn editor(ui: &Ui, fs: &Fs, id: &str, book: &Book) -> El {
         .gap(6.0)
         .child(w::text(
             ui,
-            "Draw one stroke or build a trail with the arrows. The white dot marks the start.",
+            t("Draw one stroke or build a trail with the arrows. The white dot marks the start."),
         ))
         .child(pad)
         .child(keys)
@@ -381,12 +382,12 @@ fn editor(ui: &Ui, fs: &Fs, id: &str, book: &Book) -> El {
         .child(w::text(ui, move || {
             let ms = duration.get();
             let preset = match ms {
-                1800 => "Quick",
-                3200 => "Steady",
-                5000 => "Dreamy",
-                _ => "Custom",
+                1800 => t("Quick"),
+                3200 => t("Steady"),
+                5000 => t("Dreamy"),
+                _ => t("Custom"),
             };
-            format!("Tempo · {preset} ({:.1} s)", f32::from(ms) / 1000.0)
+            tf!("Tempo · {} ({} s)", preset, format!("{:.1}", f32::from(ms) / 1000.0))
         }))
         .child(w::wrap(ui).gap(4.0).child(teach).child(import))
         .child(w::text(ui, move || hint.get()))
@@ -400,9 +401,9 @@ pub(super) fn panel(ui: &Ui, fs: &Fs, id: &str, book: &Book) -> El {
                 ui,
                 move || {
                     if open.get() {
-                        "Close move workshop"
+                        t("Close move workshop")
                     } else {
-                        "Teach a move"
+                        t("Teach a move")
                     }
                     .to_owned()
                 },
@@ -428,16 +429,16 @@ pub(super) fn panel(ui: &Ui, fs: &Fs, id: &str, book: &Book) -> El {
     };
     for m in &memory.repertoire.moves {
         let (f, key, title) = (fs.clone(), id.to_owned(), m.title.clone());
-        let perform = button(ui, format!("Perform {title}"), move || {
+        let perform = button(ui, tf!("Perform {}", title), move || {
             change(&f, |b| {
                 let m = b.memories.entry(key.clone()).or_default();
                 m.repertoire.cue = Some((title.clone(), now_ms()));
                 m.play(state::now());
-                m.note = format!("You cued {title}.");
+                m.note = tf!("You cued {}.", title);
             })
         });
         let (f, key, title) = (fs.clone(), id.to_owned(), m.title.clone());
-        let forget = button(ui, format!("Forget {title}"), move || {
+        let forget = button(ui, tf!("Forget {}", title), move || {
             change(&f, |b| {
                 let m = b.memories.entry(key.clone()).or_default();
                 m.repertoire.moves.retain(|r| r.title != title);
@@ -447,7 +448,7 @@ pub(super) fn panel(ui: &Ui, fs: &Fs, id: &str, book: &Book) -> El {
             })
         });
         let (save_fs, score) = (fs.clone(), m.clone());
-        let export = button(ui, format!("Export {}", m.title), move || {
+        let export = button(ui, tf!("Export {}", m.title), move || {
             score::save(&save_fs, &score)
         });
         let dots = Signal::new(m.line.to_vec());
@@ -458,13 +459,13 @@ pub(super) fn panel(ui: &Ui, fs: &Fs, id: &str, book: &Book) -> El {
             .child(crate::settings::hide_when(forget, move || !open.get()))
             .child(crate::settings::hide_when(export, move || !open.get()));
         if m.origin != id {
-            row = row.child(w::text(ui, format!("Created by {}", name(book, &m.origin))));
+            row = row.child(w::text(ui, tf!("Created by {}", name(book, &m.origin))));
         }
         if memory.outing.is_some() {
             let (f, key, trick) = (fs.clone(), id.to_owned(), m.clone());
             row = row.child(button(
                 ui,
-                format!("Teach {} to the host", m.title),
+                tf!("Teach {} to the host", m.title),
                 move || {
                     change(&f, |book| {
                         let Some((host, _)) = visit(book, &key, state::now()) else {
@@ -479,7 +480,7 @@ pub(super) fn panel(ui: &Ui, fs: &Fs, id: &str, book: &Book) -> El {
                             .repertoire
                             .learn(trick.clone());
                         book.memories.entry(key.clone()).or_default().note = match learned {
-                            Ok(()) => format!("{who} learned {}.", trick.title),
+                            Ok(()) => tf!("{} learned {}.", who, trick.title),
                             Err(reason) => format!("{who}: {reason}"),
                         };
                     })
@@ -492,9 +493,9 @@ pub(super) fn panel(ui: &Ui, fs: &Fs, id: &str, book: &Book) -> El {
     area.child(w::row(ui).child(button(
         ui,
         if memory.repertoire.quiet {
-            "Allow spontaneous moves"
+            t("Allow spontaneous moves")
         } else {
-            "Only perform when asked"
+            t("Only perform when asked")
         },
         move || {
             change(&f, |b| {

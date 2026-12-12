@@ -48,17 +48,18 @@ impl Memory {
         self.nap = false;
     }
 
+    /// How the companion feels, in English: show it through `t`.
     pub fn mood(&self, time: u64) -> &'static str {
         if self.nap && time.saturating_sub(self.last) < 1800 {
-            "Napping"
+            crate::tk!("Napping")
         } else if self.fatigue(time) > 65 {
-            "Ready for a rest"
+            crate::tk!("Ready for a rest")
         } else if self.fed_at > 0 && time.saturating_sub(self.fed_at) < 900 {
-            "Well fed"
+            crate::tk!("Well fed")
         } else if self.rounds() >= 3 {
-            "At home with you"
+            crate::tk!("At home with you")
         } else {
-            "Curious"
+            crate::tk!("Curious")
         }
     }
 
@@ -105,7 +106,7 @@ impl Book {
     pub fn read(root: &Path) -> Result<Self, String> {
         match fs::read(root.join("nook.json")) {
             Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|e| format!("Could not read the Nook journal: {e}")),
+                .map_err(|e| crate::tf!("Could not read the Nook journal: {}", e)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.to_string()),
         }
