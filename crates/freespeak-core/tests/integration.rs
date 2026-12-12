@@ -6,16 +6,15 @@ use std::time::{Duration, Instant};
 
 use freespeak_core::client;
 use freespeak_core::host::{self, HostConfig};
-use freespeak_core::ChatMessage;
 
-fn wait_for(timeout: Duration, mut pred: impl FnMut() -> Option<ChatMessage>) -> ChatMessage {
+fn wait_for<T>(timeout: Duration, mut pred: impl FnMut() -> Option<T>) -> T {
     let start = Instant::now();
     loop {
         if let Some(m) = pred() {
             return m;
         }
         if start.elapsed() > timeout {
-            panic!("timed out waiting for a chat message");
+            panic!("timed out waiting for an expected event");
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -98,6 +97,12 @@ fn two_clients_chat_then_a_removed_member_is_cut_off() {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    // Bob is told, and stops trying to sign back in.
+    let _ = wait_for(Duration::from_secs(8), || {
+        bob.try_recv_space().filter(|ev| {
+            matches!(ev, freespeak_core::SpaceEvent::Connection(freespeak_core::ConnectionStatus::Ended(freespeak_core::EndReason::Removed)))
+        })
+    });
     bob.shutdown();
     assert!(client::chat(bob_dir).is_err(), "a removed member signed in again");
     let members = alice.snapshot().expect("alice snapshot").members;

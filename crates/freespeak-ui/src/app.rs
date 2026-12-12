@@ -185,7 +185,10 @@ pub fn open_with(app: &App, fs: &Fs, start_hidden: bool) -> Window {
         follow_model(&app2, &fs2, win, ui);
         let save = fs2.clone();
         win.on_close_request(move |_| {
-            save.act_on(0, |m| m.checkpoint_text_workspace(true));
+            save.act_on(0, |m| {
+                m.checkpoint_text_workspace(true);
+                m.flush_saves();
+            });
             true
         });
         follow_node_window(&app2, &fs2, win, ui);
@@ -655,6 +658,8 @@ impl ForegroundPtt {
 /// Keys that work on every screen: F1 for the guide, the zoom keys, and in a session the
 /// keybinds of Settings → General (a mouse button named there works as well).
 fn keys(fs: &Fs, root: &El, ptt: &ForegroundPtt) {
+    // Ctrl, or Command on a Mac: the key the app's shortcuts use.
+    let primary = Modifiers::primary(root.ui().platform());
     let fm = fs.clone();
     let mouse_ptt = ptt.clone();
     let held = std::cell::Cell::new(remedy_ui::input::Buttons::default());
@@ -745,14 +750,15 @@ fn keys(fs: &Fs, root: &El, ptt: &ForegroundPtt) {
             fs.overlay.update(|o| *o = if *o == Overlay::Help { Overlay::None } else { Overlay::Help });
             return true;
         }
-        // Ctrl+F finds messages in the hub you are in.
-        if e.modifiers.ctrl && !e.modifiers.alt && !e.modifiers.shift && matches!(&e.key, Key::Character(c) if c == "f" || c == "F") && fs.with(crate::model::Model::screen_kind) == 3 {
+        // Ctrl+F (Command+F on a Mac) finds messages in the hub you are in.
+        if e.modifiers == primary && matches!(&e.key, Key::Character(c) if c == "f" || c == "F") && fs.with(crate::model::Model::screen_kind) == 3 {
             fs.overlay.update(|o| *o = if *o == Overlay::Find { Overlay::None } else { Overlay::Find });
             return true;
         }
-        // Ctrl and + or − change the interface size in steps of ten percent, Ctrl and 0
-        // puts it back; the size is kept in the settings as before (50 to 300 percent).
-        if e.modifiers.ctrl && !e.modifiers.alt {
+        // Ctrl (Command on a Mac) and + or − change the interface size in steps of ten
+        // percent, and 0 puts it back; the size is kept in the settings as before (50 to
+        // 300 percent). Shift may be down: + is Shift and = on many keyboards.
+        if e.modifiers == primary || e.modifiers == primary.with_shift() {
             let step: Option<i32> = match &e.key {
                 Key::Character(c) if c == "=" || c == "+" => Some(10),
                 Key::Character(c) if c == "-" => Some(-10),

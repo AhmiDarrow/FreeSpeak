@@ -21,6 +21,32 @@ pub enum ConnectionStatus {
     Reconnecting { attempt: u32, wait_ms: u64 },
     /// Auth completed and the live session is up again.
     Reconnected,
+    /// The host turned this device away for good; the client stopped
+    /// retrying and the session is over.
+    Ended(EndReason),
+}
+
+/// Why the host ended a device's session for good.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndReason {
+    /// Removed from the hub.
+    Removed,
+    /// Banned from the hub.
+    Banned,
+    /// The hub needs a newer FreeSpeak.
+    NeedsNewerApp,
+}
+
+impl EndReason {
+    /// The refusal a host sends, if it is one that retrying cannot change.
+    pub fn from_refusal(reason: &str) -> Option<Self> {
+        match reason {
+            r if r == crate::protocol::BANNED => Some(Self::Banned),
+            r if r == crate::protocol::NOT_A_MEMBER => Some(Self::Removed),
+            r if r == crate::protocol::NEEDS_NEWER_APP => Some(Self::NeedsNewerApp),
+            _ => None,
+        }
+    }
 }
 
 // The policy is the big one; events are few and pass once through a channel, so boxing it
@@ -539,5 +565,20 @@ mod tests {
         let roles = roles_for_members(&s.roles);
         assert!(roles.banned().is_empty() && roles.is_muted("MUTEDMEMBER"));
         assert!(s.roles.is_banned("BANNEDCANARY"), "the host's own list is untouched");
+    }
+}
+
+#[cfg(test)]
+mod end_reason_tests {
+    use super::EndReason;
+
+    #[test]
+    fn the_host_refuses_in_the_words_a_device_knows_as_final() {
+        let host = include_str!("host.rs");
+        for (words, end) in [(crate::protocol::BANNED, EndReason::Banned), (crate::protocol::NOT_A_MEMBER, EndReason::Removed)] {
+            assert!(host.contains(&format!("Error::invite(\"{words}\")")), "host.rs no longer refuses with {words:?}");
+            assert_eq!(EndReason::from_refusal(words), Some(end));
+        }
+        assert_eq!(EndReason::from_refusal("timed out"), None);
     }
 }

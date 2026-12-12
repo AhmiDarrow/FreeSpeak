@@ -1599,6 +1599,11 @@ impl ClientCore {
         match frame.channel {
             CHANNEL_CONTROL => {
                 if let Ok(Control::Removed) = Control::decode(&frame.payload) {
+                    if !self.removed {
+                        let _ = self.space_tx.try_send(SpaceEvent::Connection(
+                            crate::space::ConnectionStatus::Ended(crate::space::EndReason::Removed),
+                        ));
+                    }
                     self.removed = true;
                     let _ = self.messages.append_durable(REC_MEMBERSHIP, b"removed");
                     if let Some(v) = &self.voice {
@@ -3265,6 +3270,14 @@ fn reconnect_loop(
                 let _ = core.space_tx.try_send(SpaceEvent::MembershipChanged);
                 return Ok(in_rx);
             }
+            // Removed, banned or too old: trying again cannot change that, and
+            // retrying for good would leave the user looking at "Reconnecting".
+            Err(Error::Invite(reason)) => {
+                let Some(end) = crate::space::EndReason::from_refusal(&reason) else { continue };
+                core.removed |= end == crate::space::EndReason::Removed;
+                let _ = core.space_tx.try_send(SpaceEvent::Connection(crate::space::ConnectionStatus::Ended(end)));
+                return Err(Error::invite(reason));
+            }
             Err(_) => continue,
         }
     }
@@ -3384,6 +3397,10 @@ fn run_client(
                     core.pause_voice_for_reconnect();
                     if let Ok(mut guard) = writer.stream.lock() {
                         *guard = None;
+                    }
+                    // The host said this device is removed: there is nothing to sign back in to.
+                    if core.removed {
+                        break;
                     }
                     match reconnect_loop(&mut core, &writer, &shutdown) {
                         Ok(next) => {

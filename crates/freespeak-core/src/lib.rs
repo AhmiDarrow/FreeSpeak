@@ -70,7 +70,7 @@ pub use rooms::{
 };
 pub use roster::{FriendRecord, Roster, SpaceRecord, FRIEND_INVITE_PREFIX, FRIEND_PORT};
 pub use skins::Skin;
-pub use space::{ConnectionStatus, SpaceEvent};
+pub use space::{ConnectionStatus, EndReason, SpaceEvent};
 pub use transfer::{
     ControlKind, TransferEvent, TransferId, TransferManager, DEFAULT_HOST_MAX_BYTES,
 };

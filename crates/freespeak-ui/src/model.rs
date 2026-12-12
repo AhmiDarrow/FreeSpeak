@@ -62,6 +62,9 @@ pub fn smoke_logic(data_dir: &Path) -> Result<String> {
 }
 
 /// Which parts of the window have something new to show since the views last looked.
+/// How long a slider rests before what it moved is saved.
+const SLIDER_REST: Duration = Duration::from_millis(400);
+
 pub mod dirty {
     pub const SCREEN: u32 = 1;
     pub const CHAT: u32 = 1 << 1;
@@ -217,6 +220,13 @@ pub struct Model {
     /// When a volume or Mute for me last changed and is not saved yet: saved a moment after,
     /// so a drag writes the file once.
     pub mix_save_at: Option<Instant>,
+    /// When a slider last moved an app setting not saved to disk yet: saved
+    /// once the slider rests, so a drag writes the file once.
+    pub settings_save_at: Option<Instant>,
+    /// When a slider last moved a host setting not saved and applied yet.
+    /// Each save also hands the settings to the running host, which tells
+    /// every member, so a drag does that once instead of on every move.
+    pub host_save_at: Option<Instant>,
     /// Each person's last voice level (0 to 1, the frame's RMS on a speech scale) and
     /// when it was heard; read through [`Model::voice_level`], which lets it fall away.
     pub levels: HashMap<u32, (f32, Instant)>,
@@ -770,6 +780,8 @@ impl Model {
             muted_for_me: Default::default(),
             mix_restored: Default::default(),
             mix_save_at: None,
+            settings_save_at: None,
+            host_save_at: None,
             levels: HashMap::new(),
             soloed: Default::default(),
             theme_arg: launch.theme.clone(),
@@ -1083,6 +1095,10 @@ impl Model {
     /// Reads the host settings of the hub kept in `dir` for editing (its rooms, roles and
     /// policy as its host last saved them).
     pub fn load_host_settings(&mut self, dir: PathBuf) -> freespeak_core::Result<()> {
+        // A slider's change waiting to be saved belongs to the hub being edited until now.
+        if self.host_save_at.is_some() {
+            self.persist_host();
+        }
         let s = HostSettings::load(&DataDir::new(dir.clone()).host_settings())?;
         if self.editing_host_dir != dir {
             self.pending_bot_invite = None;
@@ -1094,7 +1110,25 @@ impl Model {
         Ok(())
     }
 
+    /// Saves the host settings a moment from now ([`Model::persist_host`]),
+    /// for a slider still being dragged or an address still being typed.
+    pub fn persist_host_soon(&mut self) {
+        self.host_save_at = Some(Instant::now());
+    }
+
+    /// Saves now what a slider left waiting ([`Model::persist_host_soon`],
+    /// [`Model::change_settings_soon`]).
+    pub fn flush_saves(&mut self) {
+        if self.host_save_at.is_some() {
+            self.persist_host();
+        }
+        if self.settings_save_at.take().is_some() {
+            self.persist();
+        }
+    }
+
     pub fn persist_host(&mut self) {
+        self.host_save_at = None;
         let dir = if self.editing_host_dir.as_os_str().is_empty() {
             self.data_dir.clone()
         } else {
@@ -1826,14 +1860,22 @@ impl Model {
         }
         let text = s.draft.trim().to_string();
         if let Some((id, before)) = s.compose.editing.take() {
-            s.draft = before;
             if text.is_empty() {
+                s.draft = before;
                 // Emptying a message is asking to delete it.
                 s.compose.confirm_delete = Some(id);
                 self.status = Some(t("To remove the message, use Delete on it.").into());
                 return;
             }
-            self.send_edit(id, &text);
+            let typed = std::mem::replace(&mut s.draft, before.clone());
+            if !self.send_edit(id, &text) {
+                // As a failed send keeps its draft, a failed edit keeps the edit open
+                // with what was typed, to try again.
+                if let Screen::Session(s) = &mut self.screen {
+                    s.draft = typed;
+                    s.compose.editing = Some((id, before));
+                }
+            }
             return;
         }
         if text.is_empty() {
@@ -1884,9 +1926,10 @@ impl Model {
     }
 
     /// Send a changed text for one of our own messages.
-    pub fn send_edit(&mut self, id: MessageId, typed: &str) {
+    /// Sends an edit of one of our messages. False when it could not be sent.
+    pub fn send_edit(&mut self, id: MessageId, typed: &str) -> bool {
         let text = art::builtin().to_wire(typed, self.settings.emoji_tone);
-        let Screen::Session(s) = &mut self.screen else { return };
+        let Screen::Session(s) = &mut self.screen else { return false };
         let room = s.current_text_room;
         let edit = freespeak_core::bots::MessageEdit { id, room_id: room, text, cards: Vec::new(), components: Vec::new() };
         let res = match &s.live {
@@ -1897,7 +1940,10 @@ impl Model {
         // apply it there like anyone else's.
         if let Err(e) = res {
             self.error = Some(crate::lang::error(&e));
+            self.dirty |= dirty::BANDS;
+            return false;
         }
+        true
     }
 
     pub fn send_delete(&mut self, id: MessageId) {
@@ -2407,9 +2453,17 @@ impl Model {
             SpaceEvent::Transfer { event, .. } => Some(event),
             _ => None,
         }));
-        if !events.is_empty() {
-            // Rooms, roles, bots, reactions, edits, transfers: most of the window can change.
-            bits |= dirty::CHAT | dirty::ROOMS | dirty::MEMBERS | dirty::VOICE | dirty::SHARE | dirty::COMPOSE;
+        for ev in &events {
+            bits |= match ev {
+                // A file's progress shows on its line in the chat and nowhere else. These come
+                // for every piece while a file moves; marking the whole window for each made
+                // people, rooms and voice recompute many times a second during a transfer.
+                SpaceEvent::Transfer { event: TransferEvent::ChunkStored { .. } | TransferEvent::ChunkSent { .. }, .. } => dirty::CHAT,
+                // Security warnings go to the problem band.
+                SpaceEvent::KeyChanged { .. } | SpaceEvent::LookAlike { .. } => dirty::CHAT | dirty::BANDS,
+                // Rooms, roles, bots, reactions, edits, transfers: most of the window can change.
+                _ => dirty::CHAT | dirty::ROOMS | dirty::MEMBERS | dirty::VOICE | dirty::SHARE | dirty::COMPOSE,
+            };
         }
         for ev in events {
             match &ev {
@@ -2605,6 +2659,15 @@ pub fn apply_profile(
             let _ = std::fs::write(&path, &png);
         }
         *avatar_rev += 1;
+    }
+}
+
+/// What the chat says when the host ends this device's session for good.
+fn ended_text(why: freespeak_core::EndReason) -> &'static str {
+    match why {
+        freespeak_core::EndReason::Removed => t("The host removed this device from the hub."),
+        freespeak_core::EndReason::Banned => t("You are banned from this hub."),
+        freespeak_core::EndReason::NeedsNewerApp => t("This hub needs a newer FreeSpeak. Update FreeSpeak to join."),
     }
 }
 
@@ -3187,6 +3250,9 @@ pub fn apply_space(s: &mut SessionState, ev: SpaceEvent, own_leaf: u32) {
                     s.messages
                         .push(stamp(ChatLine::System(t("Reconnected to the host.").into())));
                 }
+                freespeak_core::ConnectionStatus::Ended(why) if !matches!(&s.conn, Some(freespeak_core::ConnectionStatus::Ended(_))) => {
+                    s.messages.push(stamp(ChatLine::System(ended_text(*why).into())));
+                }
                 _ => {}
             }
             s.conn = Some(st);
@@ -3630,6 +3696,7 @@ impl Model {
     }
 
     pub fn leave_session(&mut self) {
+        self.flush_saves();
         self.checkpoint_text_workspace(true);
         crate::background::platform_voice_foreground(false);
         self.muted_for_me.clear();
@@ -4122,6 +4189,14 @@ impl Model {
         if self.mix_save_at.is_some_and(|at| at.elapsed() >= Duration::from_secs(1)) {
             self.save_mix();
         }
+        if self.host_save_at.is_some_and(|at| at.elapsed() >= SLIDER_REST) {
+            self.persist_host();
+            self.dirty |= dirty::BANDS;
+        }
+        if self.settings_save_at.is_some_and(|at| at.elapsed() >= SLIDER_REST) {
+            self.settings_save_at = None;
+            self.persist();
+        }
         self.plugins_ready();
         self.tick_plugins();
         if self.custom_themes.refresh(&self.data_dir) {
@@ -4435,12 +4510,28 @@ impl Model {
 
     /// Changes the settings with `f`, saves them and applies them to the session.
     pub fn change_settings(&mut self, f: impl FnOnce(&mut Settings)) {
+        self.change_settings_with(f, true);
+    }
+
+    /// As [`Model::change_settings`], for a slider still being dragged: the
+    /// change takes effect at once and is written to disk once the slider rests.
+    pub fn change_settings_soon(&mut self, f: impl FnOnce(&mut Settings)) {
+        self.change_settings_with(f, false);
+    }
+
+    fn change_settings_with(&mut self, f: impl FnOnce(&mut Settings), save_now: bool) {
         let before = self.settings.clone();
         f(&mut self.settings);
         if self.settings == before {
             return;
         }
-        self.persist();
+        if save_now {
+            self.settings_save_at = None;
+            self.persist();
+        } else {
+            self.settings_save_at = Some(Instant::now());
+            self.dirty |= dirty::SETTINGS;
+        }
         if before.skin != self.settings.skin {
             self.apply_current_skin();
         }

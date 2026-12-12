@@ -169,6 +169,12 @@ fn parse_value(s: &str) -> Option<(Json, &str)> {
     parse_num(s)
 }
 
+/// The four hex digits at `at`, as a number.
+fn hex4(b: &[u8], at: usize) -> Option<u32> {
+    let digits = b.get(at..at + 4)?;
+    digits.iter().try_fold(0u32, |n, d| Some(n * 16 + char::from(*d).to_digit(16)?))
+}
+
 fn parse_string(s: &str) -> Option<(String, &str)> {
     let b = s.as_bytes();
     if b.first() != Some(&b'"') {
@@ -187,11 +193,26 @@ fn parse_string(s: &str) -> Option<(String, &str)> {
                     b'n' => out.push('\n'),
                     b'r' => out.push('\r'),
                     b't' => out.push('\t'),
-                    b'u' if i + 4 < b.len() => {
-                        let hex = std::str::from_utf8(&b[i + 1..i + 5]).ok()?;
-                        let cp = u32::from_str_radix(hex, 16).ok()?;
-                        out.push(char::from_u32(cp)?);
+                    b'u' => {
+                        let hi = hex4(b, i + 1)?;
                         i += 4;
+                        let cp = if (0xD800..0xDC00).contains(&hi) {
+                            // Outside the first plane (an emoji, say) JSON writes two escapes,
+                            // a high and a low surrogate; Python's json.dumps does by default.
+                            if b.get(i + 1) != Some(&b'\\') || b.get(i + 2) != Some(&b'u') {
+                                return None;
+                            }
+                            let lo = hex4(b, i + 3)?;
+                            if !(0xDC00..0xE000).contains(&lo) {
+                                return None;
+                            }
+                            i += 6;
+                            0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00)
+                        } else {
+                            hi
+                        };
+                        // A lone surrogate is no character.
+                        out.push(char::from_u32(cp)?);
                     }
                     b'/' => out.push('/'),
                     b'b' => out.push('\u{8}'),
@@ -300,6 +321,17 @@ mod tests {
         let j = Json::parse("{\"text\":\"Grüße, 世界 🎉 \\u00e9\"}").unwrap();
         assert_eq!(j, Json::obj(vec![("text", Json::s("Grüße, 世界 🎉 é"))]));
         assert!(Json::parse("\"bad \\q escape\"").is_none());
+    }
+
+    #[test]
+    fn an_escaped_emoji_is_two_surrogates_and_a_lone_one_is_refused() {
+        // What Python's json.dumps writes for "hi 😀" by default.
+        let j = Json::parse("{\"text\":\"hi \\ud83d\\ude00!\"}").unwrap();
+        assert_eq!(j, Json::obj(vec![("text", Json::s("hi 😀!"))]));
+        assert!(Json::parse("\"\\ud83d\"").is_none());
+        assert!(Json::parse("\"\\ude00\"").is_none());
+        assert!(Json::parse("\"\\ud83d\\u0041\"").is_none());
+        assert!(Json::parse("\"\\u00g1\"").is_none());
     }
 
     #[test]

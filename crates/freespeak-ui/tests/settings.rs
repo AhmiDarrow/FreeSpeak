@@ -515,6 +515,8 @@ fn appearance_saves_the_skin_the_scale_and_the_editor_writes_a_skin_file() {
     );
     step_up(&mut app, "Docked chat width");
     step_up(&mut app, "Stacked chat height");
+    // A slider saves once it rests; the settings are read as soon as it does.
+    fs.act(|m| m.flush_saves());
     let s = saved(&tmp);
     assert_eq!((s.chat_dock_width, s.chat_stack_percent), (310, 35));
     assert_eq!(s.skin, "light");
@@ -622,6 +624,7 @@ fn graphics_saves_the_renderer_the_frame_limit_and_sharing() {
         flip(&mut app, "Hardware video decoding");
         let kbps = saved(&tmp).share_kbps;
         step_up(&mut app, "Bitrate (Mbit/s)");
+        fs.act(|m| m.flush_saves());
         let s = saved(&tmp);
         assert_eq!(s.hw_decode, !hw);
         assert_eq!(s.share_kbps, kbps + 500);
@@ -690,7 +693,7 @@ fn click(app: &mut TestApp, el: &remedy_ui::El) {
 
 #[test]
 fn global_host_edits_save_the_defaults_for_new_hubs() {
-    let (tmp, mut app, _fs) = open_settings("host", Some(SettingsTab::Host));
+    let (tmp, mut app, fs) = open_settings("host", Some(SettingsTab::Host));
     assert!(
         app.find(Role::Heading(2), "Default host settings")
             .is_some(),
@@ -710,6 +713,7 @@ fn global_host_edits_save_the_defaults_for_new_hubs() {
         "127.0.0.1:7777",
     );
     step_up(&mut app, "Largest attachment");
+    fs.act(|m| m.flush_saves());
     let h = saved_host(&tmp);
     assert_eq!(h.node, freespeak_core::NodeKind::Chat);
     assert!(h.members_can_create_rooms != HostSettings::default().members_can_create_rooms);
@@ -733,6 +737,7 @@ fn global_host_edits_save_the_defaults_for_new_hubs() {
     flip(&mut app, "General");
     assert_eq!(past(&saved_host(&tmp)), vec!["General".to_owned()]);
     step_up(&mut app, "Files kept for people who were away");
+    fs.act(|m| m.flush_saves());
     assert_eq!(saved_host(&tmp).kept_files_max_bytes, 3 << 30);
     // A role's permission: the member's Kick (admin, moderator, member, guest in this order).
     let kick = checks(&app, "Kick");
@@ -788,6 +793,7 @@ fn global_host_edits_save_the_defaults_for_new_hubs() {
         "Max uses for new invite codes and expiring links (0 = unlimited)",
     );
     step_up(&mut app, "Most people connected at once");
+    fs.act(|m| m.flush_saves());
     let h = saved_host(&tmp);
     assert!(!h.screenshare_enabled);
     assert!(h.log_connections);
