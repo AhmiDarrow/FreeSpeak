@@ -390,7 +390,7 @@ fn card(ui: &Ui, fs: &Fs, c: &Card) -> El {
                 fp,
                 *online,
                 {
-                    let activity = format!("{state}  {}", roster::format_activity(f.last_activity));
+                    let activity = format!("{state}  {}", activity(f.last_activity));
                     if !f.blocked && f.unread > 0 { format!("{activity} · {}", tf!("{} unread", f.unread)) } else { activity }
                 },
                 t("Message"),
@@ -407,7 +407,7 @@ fn card(ui: &Ui, fs: &Fs, c: &Card) -> El {
                 format!(
                     "{state}  {}  \u{00b7}  {}",
                     lang::tn(u64::from(s.member_count), "{} member", "{} members"),
-                    roster::format_activity(s.last_activity)
+                    activity(s.last_activity)
                 ),
                 if *hosted { t("Open") } else { t("Rejoin") },
                 true,
@@ -814,4 +814,23 @@ fn open_modal(ui: &Ui, fs: &Fs, modal: &HomeModal) -> Option<w::Modal> {
         }
     });
     Some(m)
+}
+
+/// When a friend or hub was last active, as a card says it.
+fn activity(ts: u64) -> String {
+    if ts == 0 {
+        return t("No activity yet").to_owned();
+    }
+    let ago = roster::now_secs().saturating_sub(ts);
+    if ago < 45 {
+        t("Just now").to_owned()
+    } else if ago < 90 {
+        t("A minute ago").to_owned()
+    } else if ago < 3600 {
+        lang::tn(ago / 60, "{} minute ago", "{} minutes ago")
+    } else if ago < 36 * 3600 {
+        lang::tn(ago / 3600, "{} hour ago", "{} hours ago")
+    } else {
+        lang::tn(ago / 86400, "{} day ago", "{} days ago")
+    }
 }

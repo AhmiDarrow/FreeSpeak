@@ -40,11 +40,25 @@ says so.
 - An update download that is cut short or sent in chunks is caught before it is checked.
 - An interrupted read no longer makes FreeSpeak take a saved log for a damaged one.
 - Dragging a room's people limit tells the room's members once, when you let go.
+- Restore turns on after you pick a backup file with Browse…, without typing in the box.
+- The bar of hubs and friends shows new unread counts and new names as they change.
+- In the quick switcher and Catch up, Enter opens the row you picked with the arrow keys,
+  even when a new message arrives first.
+- What you type into a plugin's form stays when the plugin updates its panel.
+- Searching your GIF library no longer reads the folder again on every key.
+- A bot that mutes someone for a time always unmutes them, even when many actions fall
+  due at once or a script queues a great many.
+- A display name in quotes, or with a space at either end, is kept as you typed it.
+- A member sending a great many room keys can no longer make other members' devices hold
+  more and more of them; the current keys are always kept.
+- Empty files count toward the space a device keeps for files taken without asking.
 
 ### Languages
 
 - The companion corner, its games, outings and postcards, is translated into all ten
   languages. Companions keep their names.
+- Last-activity times on Home, emoji categories and plugin form errors are translated.
+- A saved postcard says which language it is in.
 
 ## 0.8.0
 

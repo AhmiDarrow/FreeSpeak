@@ -169,8 +169,9 @@ fn form(ui: &Ui, fs: &Fs, is_backup: bool, ready: Signal<bool>) -> El {
         path.set_value(&default_file());
     }
     path_len.set(path.value().trim().len());
+    // Typing and Browse… both change the path; Browse sets it without an on_change.
     let p2 = path.clone();
-    let path = path.on_change(move || path_len.set(p2.value().trim().len()));
+    path.observe_text(move || path_len.set(p2.value().trim().len()));
     let (f0, p3) = (fs.clone(), path.clone());
     let browse_btn = w::button(ui, t("Browse…"), move || browse(&f0, &p3, is_backup)).variant("quiet").disabled(move || busy.get());
     let path_row = w::row(ui).fill_width().gap(unit * 2.0).align(Align::Center).child(path.el().grow(1.0)).child(browse_btn);

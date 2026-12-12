@@ -367,11 +367,17 @@ pub fn event_value(ev: &Event) -> Value {
 fn register(sb: &mut Sandbox, ctx: &Arc<Mutex<Ctx>>, store: &Arc<Mutex<Store>>) -> freespeak_lua::Result<()> {
     // Each function pushes what the bot does; the engine counts and checks it.
     fn act(ctx: &Arc<Mutex<Ctx>>, a: Action, delay: u64) {
+        acts(ctx, vec![(a, delay)]);
+    }
+    /// Actions that go together, such as a mute and the unmute that ends it: all of them
+    /// or, past the limit of 1000, none.
+    fn acts(ctx: &Arc<Mutex<Ctx>>, list: Vec<(Action, u64)>) {
         let mut c = ctx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let why = format!("script {}", c.handler);
-        if c.acts.len() < 1000 {
-            c.acts.push((a, why, delay));
+        if c.acts.len() + list.len() > 1000 {
+            return;
         }
+        let why = format!("script {}", c.handler);
+        c.acts.extend(list.into_iter().map(|(a, delay)| (a, why.clone(), delay)));
     }
     let c = ctx.clone();
     sb.register("bot.send", move |a| {
@@ -435,11 +441,12 @@ fn register(sb: &mut Sandbox, ctx: &Arc<Mutex<Ctx>>, store: &Arc<Mutex<Store>>) 
     let c = ctx.clone();
     sb.register("bot.mute", move |a| {
         let member = int(a, 0, "the member")?;
-        act(&c, Action::Mute { member, muted: true }, 0);
+        let mut list = vec![(Action::Mute { member, muted: true }, 0)];
         if !matches!(arg(a, 1), Value::Nil) {
             let secs = (int(a, 1, "the seconds")? as u64).clamp(1, super::MAX_DELAY_SECS);
-            act(&c, Action::Mute { member, muted: false }, secs);
+            list.push((Action::Mute { member, muted: false }, secs));
         }
+        acts(&c, list);
         Ok(vec![])
     })?;
     let c = ctx.clone();

@@ -791,7 +791,7 @@ impl Settings {
                 "reduced_motion" => s.reduced_motion = parse_bool(v),
                 "stronger_contrast" => s.stronger_contrast = parse_bool(v),
                 "lightweight_graphics" => s.lightweight_graphics = parse_bool(v),
-                "home_wallpaper" => s.home_wallpaper = v.to_owned(),
+                "home_wallpaper" => s.home_wallpaper = unquote(v),
                 "home_music" => s.home_music = parse_bool(v),
                 "home_feed" => s.home_feed = parse_home_feed(v),
                 "home_view" if s.home_views.len() < MAX_HOME_VIEWS => {
@@ -1441,11 +1441,25 @@ impl AnimatedBackgrounds {
 
 fn escape(v: &str) -> String {
     // Values are single-line; reject or flatten newlines.
-    v.replace('\n', " ").replace('\r', "")
+    let v = v.replace('\n', " ").replace('\r', "");
+    // A value that reading would change (spaces at an end trimmed, or quotes taken off) goes in quotes.
+    if v.trim() != v || (v.len() >= 2 && v.starts_with('"') && v.ends_with('"')) {
+        format!("\"{v}\"")
+    } else {
+        v
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_name_in_quotes_or_with_spaces_reads_back_as_typed() {
+        for name in ["\"Doc\"", " Doc ", "Doc", "a=b"] {
+            let a = Settings { display_name: name.into(), ..Settings::default() };
+            assert_eq!(Settings::parse(&a.to_text()).display_name, name);
+        }
+    }
+
     #[test]
     fn v3_settings_round_trip_and_clamp() {
         let mut a = Settings::default();

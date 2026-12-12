@@ -104,28 +104,6 @@ pub fn now_secs() -> u64 {
         .as_secs()
 }
 
-pub fn format_activity(ts: u64) -> String {
-    if ts == 0 {
-        return "No activity yet".into();
-    }
-    let now = now_secs();
-    if now < ts {
-        return "Just now".into();
-    }
-    let ago = now - ts;
-    if ago < 45 {
-        "Just now".into()
-    } else if ago < 90 {
-        "A minute ago".into()
-    } else if ago < 3600 {
-        format!("{} min ago", ago / 60)
-    } else if ago < 36 * 3600 {
-        format!("{} hr ago", ago / 3600)
-    } else {
-        format!("{} days ago", ago / 86400)
-    }
-}
-
 /// Copy (or create) the device identity into `dest`, with a role flag and name.
 pub fn install_identity(root: &Path, dest: &Path, is_host: bool, name: &str) -> Result<DeviceIdentity> {
     let root_dir = DataDir::new(root);

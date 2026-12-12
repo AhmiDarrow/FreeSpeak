@@ -97,7 +97,8 @@ pub fn rail(ui: &Ui, fs: &Fs) -> El {
     let list = w::column(ui).gap(unit * 2.0).align(Align::Center);
     let fs6 = fs.clone();
     let u = ui.clone();
-    let _ = w::for_each(&list, items, |t| t.place.clone(), move |tile_| {
+    // A tile is built once per key, so the key holds what it shows: a new name or unread count rebuilds it.
+    let _ = w::for_each(&list, items, |t| (t.place.clone(), t.name.clone(), t.unread), move |tile_| {
         let fs7 = fs6.clone();
         let place = tile_.place.clone();
         let name = tile_.name.clone();

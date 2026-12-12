@@ -993,15 +993,11 @@ impl Engine {
             // bot is paused or off (pausing keeps only those).
             {
                 let r = self.bots.get_mut(&id).unwrap();
-                let mut i = 0;
-                while i < r.later.len() {
-                    if r.later[i].0 <= now {
-                        let (_, a, why) = r.later.swap_remove(i);
-                        acts.push((a, why, 0));
-                    } else {
-                        i += 1;
-                    }
-                }
+                // In the order they fall due, so a mute and its unmute due in one tick keep theirs.
+                let (mut due, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut r.later).into_iter().partition(|l| l.0 <= now);
+                r.later = wait;
+                due.sort_by_key(|l| l.0);
+                acts.extend(due.into_iter().map(|(_, a, why)| (a, why, 0)));
             }
             if !self.live(id) {
                 for (a, why, _) in acts {

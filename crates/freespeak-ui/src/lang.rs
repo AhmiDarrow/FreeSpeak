@@ -208,11 +208,16 @@ const PLURAL_KEY: &str = "\0plural";
 /// The language's code, kept in its table beside the texts.
 const CODE_KEY: &str = "\0code";
 
+/// The code of the language in use (`en` when none is loaded).
+pub fn code() -> &'static str {
+    let table = *IN_USE.read().unwrap_or_else(|e| e.into_inner());
+    table.and_then(|t| t.get(CODE_KEY).copied()).unwrap_or("en")
+}
+
 /// `word` as it reads inside a sentence: lowercased, except in a language
 /// that writes its nouns with a capital (German), where it stays as it is.
 pub fn within_sentence(word: &str) -> String {
-    let table = *IN_USE.read().unwrap_or_else(|e| e.into_inner());
-    let code = table.and_then(|t| t.get(CODE_KEY).copied()).unwrap_or("en");
+    let code = code();
     if code == "de" || code.starts_with("de-") {
         word.to_owned()
     } else {

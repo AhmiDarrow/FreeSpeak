@@ -83,8 +83,10 @@ fn render(book: &Book, root: &Path, who: &str, card: &Card) -> Result<String, St
         escape(&name(book, &card.host))
     );
     let text = escape(&translate(&card.caption));
+    let lang = escape(crate::lang::code());
+    let dir = if crate::lang::is_rtl() { "rtl" } else { "ltr" };
     Ok(format!(
-        r#"<!doctype html><html lang="en"><meta charset="utf-8">
+        r#"<!doctype html><html lang="{lang}" dir="{dir}"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
 <title>{heading}</title><style>

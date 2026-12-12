@@ -60,16 +60,14 @@ impl Model {
     }
 }
 
-/// The library's GIFs matching `query`: starred first, then by name.
-fn entries(fs: &Fs, query: &str) -> Vec<Entry> {
+/// The library's GIFs: starred first, then by name.
+fn entries(fs: &Fs) -> Vec<Entry> {
     let lib = fs.with(Model::gif_library);
     let _ = lib.ensure();
     let favorites = lib.favorites();
     let mut list = lib.list().unwrap_or_default();
     list.sort_by_key(|e| (!favorites.contains(&e.name), e.name.to_lowercase()));
-    let q = query.trim().to_lowercase();
     list.into_iter()
-        .filter(|e| q.is_empty() || e.name.to_lowercase().contains(&q))
         .map(|e| Entry { starred: favorites.contains(&e.name), name: e.name, path: e.path, from_host: e.from_host })
         .collect()
 }
@@ -170,10 +168,18 @@ fn library_tab(ui: &Ui, fs: &Fs, open: Signal<bool>, lib_rev: Signal<u64>) -> El
     let unit = ui.theme().spacing.unit;
     let query = Signal::new(String::new());
     let f1 = fs.clone();
-    let list = Memo::new(move || {
+    // The folders are read when the library changes; typing only filters what was read.
+    let all = Memo::new(move || {
         lib_rev.get();
-        let q = query.get();
-        entries(&f1, &q)
+        entries(&f1)
+    });
+    let list = Memo::new(move || {
+        let q = query.get().trim().to_lowercase();
+        let mut found = all.get();
+        if !q.is_empty() {
+            found.retain(|e| e.name.to_lowercase().contains(&q));
+        }
+        found
     });
     let items: Signal<Vec<Entry>> = Signal::new(Vec::new());
     let _ = Effect::new(move || items.set(list.get()));
