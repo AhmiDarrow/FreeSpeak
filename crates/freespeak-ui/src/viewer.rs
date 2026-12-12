@@ -108,7 +108,8 @@ impl ShareViewer {
 #[cfg(target_os = "linux")]
 mod linux {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
+    use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+    use std::sync::Mutex;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -123,7 +124,7 @@ mod linux {
     /// The decoding thread and what it hands back.
     pub struct Viewer {
         tx: SyncSender<Vec<u8>>,
-        rx: Receiver<Result<Picture, String>>,
+        newest: Newest,
         on_gpu: Arc<AtomicBool>,
         /// The decoder was replaced: the next `push` says no, so the owner asks the sharer
         /// for a stand-alone picture to start the new one from.
@@ -133,7 +134,8 @@ mod linux {
     impl Viewer {
         pub fn new(hardware: bool) -> Result<Viewer, String> {
             let (tx, work) = sync_channel::<Vec<u8>>(BACKLOG);
-            let (out, rx) = sync_channel::<Result<Picture, String>>(2);
+            let newest: Newest = Arc::new(Mutex::new(None));
+            let out = newest.clone();
             let on_gpu = Arc::new(AtomicBool::new(false));
             let flag = on_gpu.clone();
             let want_key = Arc::new(AtomicBool::new(false));
@@ -142,7 +144,7 @@ mod linux {
                 .name("fs-screen-view".into())
                 .spawn(move || decode_loop(hardware, flag, key, work, out))
                 .map_err(|e| format!("starting the viewer thread: {e}"))?;
-            Ok(Viewer { tx, rx, on_gpu, want_key })
+            Ok(Viewer { tx, newest, on_gpu, want_key })
         }
 
         pub fn is_hardware(&self) -> bool {
@@ -155,14 +157,19 @@ mod linux {
         }
 
         pub fn latest(&self) -> Option<Result<Picture, String>> {
-            let mut newest = None;
-            loop {
-                match self.rx.try_recv() {
-                    Ok(Err(e)) => return Some(Err(e)),
-                    Ok(p) => newest = Some(p),
-                    Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => return newest,
-                }
-            }
+            self.newest.lock().unwrap_or_else(|e| e.into_inner()).take()
+        }
+    }
+
+    /// One slot the decoder overwrites, so a viewer behind sees the newest
+    /// picture rather than an older one with the newest dropped (as on Windows).
+    type Newest = Arc<Mutex<Option<Result<Picture, String>>>>;
+
+    /// Put `result` in the slot; an error waiting there stays until it is read.
+    fn offer(slot: &Newest, result: Result<Picture, String>) {
+        let mut held = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if !(matches!(*held, Some(Err(_))) && result.is_ok()) {
+            *held = Some(result);
         }
     }
 
@@ -178,12 +185,12 @@ mod linux {
         platform_host()?.video_stream_decoder(VideoCodec::H264, hardware)
     }
 
-    fn decode_loop(hardware: bool, on_gpu: Arc<AtomicBool>, want_key: Arc<AtomicBool>, work: Receiver<Vec<u8>>, out: SyncSender<Result<Picture, String>>) {
+    fn decode_loop(hardware: bool, on_gpu: Arc<AtomicBool>, want_key: Arc<AtomicBool>, work: Receiver<Vec<u8>>, out: Newest) {
         let mut dec = match open(hardware).or_else(|e| if hardware { open(false) } else { Err(e) }) {
             Ok(d) => d,
             Err(e) => {
                 // The owner reads the error with `latest`; if it is gone, nobody needs it.
-                let _ = out.send(Err(words(&e)));
+                offer(&out, Err(words(&e)));
                 return;
             }
         };
@@ -212,17 +219,14 @@ mod linux {
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
             };
             let got = pushed.and_then(|()| dec.next());
-            let send = match got {
-                Ok(Some(p)) => out.try_send(Ok(p)),
-                Ok(None) => continue,
-                Err(e) => match replace(&mut dec, e) {
-                    Ok(()) => continue,
-                    Err(words) => out.try_send(Err(words)),
-                },
-            };
-            // A full queue means the owner has newer pictures than it can show; dropping one is right.
-            if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = send {
-                return;
+            match got {
+                Ok(Some(p)) => offer(&out, Ok(p)),
+                Ok(None) => {}
+                Err(e) => {
+                    if let Err(words) = replace(&mut dec, e) {
+                        offer(&out, Err(words));
+                    }
+                }
             }
         }
     }

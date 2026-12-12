@@ -29,6 +29,16 @@ says so.
   so a member cannot fill the disk past their share.
 - A bot that sends an emoji written as an escaped JSON pair (as Python does by default)
   is understood.
+- Watching a shared screen always shows the newest picture. When the viewer fell behind
+  it could keep an older one, and a screen that then stayed still never caught up.
+- Find shows at most 50 matches, newest first, each once, and leaves out messages you
+  deleted. A common word in a long history no longer slows the window down.
+- A chat that remembered your place at a message that is gone now opens at the latest
+  message, instead of leaving "Jump to latest" on screen for good.
+- A hub reached through a relay no longer misses a member who joins while the relay's
+  line arrives in two pieces.
+- An update download that is cut short or sent in chunks is caught before it is checked.
+- An interrupted read no longer makes FreeSpeak take a saved log for a damaged one.
 
 ## 0.8.0
 

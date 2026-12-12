@@ -615,13 +615,15 @@ pub fn find_here(m: &Model, room: u32, query: &str) -> Vec<Hit> {
         })
         .collect();
     if let Live::Client(c) = &s.live {
+        let mut seen: std::collections::HashSet<[u8; 16]> = all.iter().map(|(m, _, _)| m.msg_id).collect();
         for h in c.search_here(room, query) {
-            if !all.iter().any(|(m, _, _)| m.msg_id == h.msg.msg_id) {
+            if !s.compose.deleted.contains(&h.msg.msg_id) && seen.insert(h.msg.msg_id) {
                 all.push((h.msg, std::time::UNIX_EPOCH + std::time::Duration::from_secs(h.at), h.old));
             }
         }
     }
     all.sort_by_key(|e| std::cmp::Reverse(e.1));
+    all.truncate(freespeak_core::search::MAX_RESULTS);
     all
 }
 
@@ -670,7 +672,7 @@ pub fn find_filtered(m: &Model, room: u32, query: &str, sender: &str, starting: 
     }
     if !attachments {
         if let Live::Client(client) = &s.live {
-            for hit in client.find_local_matching(room, |hit| !seen.contains(&hit.msg.msg_id) && check(&hit.msg, hit.at)) {
+            for hit in client.find_local_matching(room, |hit| !seen.contains(&hit.msg.msg_id) && !s.compose.deleted.contains(&hit.msg.msg_id) && check(&hit.msg, hit.at)) {
                 all.push((hit.msg, std::time::UNIX_EPOCH + Duration::from_secs(hit.at), hit.old));
             }
         }
@@ -709,6 +711,7 @@ pub fn saved_here(m: &Model, room: u32) -> Vec<Hit> {
     });
     let mut all: Vec<_> = all.collect();
     all.sort_by_key(|hit| std::cmp::Reverse(hit.1));
+    all.truncate(freespeak_core::search::MAX_RESULTS);
     all
 }
 
