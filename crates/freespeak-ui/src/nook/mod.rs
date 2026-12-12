@@ -16,6 +16,7 @@ mod tricks;
 use crate::{
     fs::{Fs, Overlay},
     lang::t,
+    tf, tk,
 };
 use catalog::{Resident, RESIDENTS};
 use remedy_ui::{
@@ -275,7 +276,7 @@ fn care(ui: &Ui, fs: &Fs, id: &str, memory: &Memory) -> El {
         .child(
             w::text(ui, move || {
                 tick.get();
-                snapshot.mood(state::now()).to_owned()
+                t(snapshot.mood(state::now())).to_owned()
             })
             .variant("muted"),
         )
@@ -284,40 +285,48 @@ fn care(ui: &Ui, fs: &Fs, id: &str, memory: &Memory) -> El {
 
 fn activity(ui: &Ui, fs: &Fs, id: &str, memory: &Memory) -> El {
     let r = resident(id);
-    let toys = r.map_or(["Ribbon", "Button", "Pebble"], |r| r.toys);
+    let toys = r.map_or(DEFAULT_TOYS, |r| r.toys);
     let mut area =
         w::column(ui)
             .gap(8.0)
-            .child(w::heading(ui, 3, r.map_or("Play together", |r| r.game)));
+            .child(w::heading(ui, 3, t(r.map_or(tk!("Play together"), |r| r.game))));
     let mut choices = w::wrap(ui).gap(8.0);
     for (i, label) in toys.into_iter().enumerate() {
         let (f, key) = (fs.clone(), id.to_owned());
-        choices = choices.child(button(ui, label, move || {
+        choices = choices.child(button(ui, t(label), move || {
             play_toy(&f, &key, Some(i));
         }));
     }
     if let Some(i) = memory.favorite() {
-        area = area.child(w::text(ui, format!("Favorite so far · {}", toys[i])).variant("muted"));
+        area = area.child(w::text(ui, tf!("Favorite so far · {}", t(toys[i]))).variant("muted"));
     }
     area.child(choices)
         .child(games::workbench(ui, fs, id, memory.rounds()))
 }
 
+/// The toys of a companion that is not one of the residents.
+const DEFAULT_TOYS: [&str; 3] = [tk!("Ribbon"), tk!("Button"), tk!("Pebble")];
+
+/// The keepsake of a companion that is not one of the residents.
+const DEFAULT_GIFT: &str = tk!("a friendship button");
+
+fn gift(id: &str) -> &'static str {
+    t(resident(id).map_or(DEFAULT_GIFT, |r| r.gift))
+}
+
 // A direct hub round uses the toy the resident has played with most.
 fn play_toy(fs: &Fs, id: &str, choice: Option<usize>) {
     let r = resident(id);
-    let toys = r.map_or(["Ribbon", "Button", "Pebble"], |r| r.toys);
+    let toys = r.map_or(DEFAULT_TOYS, |r| r.toys);
     change(fs, |book| {
         let m = book.memories.entry(id.to_owned()).or_default();
         let i = choice.or_else(|| m.favorite()).unwrap_or(0);
         m.toys[i] = m.toys[i].saturating_add(1);
         m.play(state::now());
-        m.note = play_result(id, i, m.rounds(), toys[i]);
+        m.note = play_result(id, i, m.rounds(), t(toys[i]));
         if m.rounds() == 3 {
-            m.note.push_str(&format!(
-                " A keepsake for your shelf: {}.",
-                r.map_or("a friendship button", |r| r.gift)
-            ));
+            m.note.push(' ');
+            m.note.push_str(&tf!("A keepsake for your shelf: {}.", gift(id)));
         }
     })
 }
@@ -325,50 +334,49 @@ fn play_toy(fs: &Fs, id: &str, choice: Option<usize>) {
 fn play_result(id: &str, choice: usize, round: u64, label: &str) -> String {
     let roll = (round % 6 + choice as u64 * 2) % 6 + 1;
     match id {
-        "echo" => format!(
-            "{label}! Echo taps back {}.",
+        "echo" => tf!("{}! Echo taps back {}.",
+            label,
             [
-                "tap, tap, pause",
-                "tap-tap, tap-tap",
-                "one long beat, one short"
+                t("tap, tap, pause"),
+                t("tap-tap, tap-tap"),
+                t("one long beat, one short")
             ][choice]
         ),
         "purl" => {
-            format!("{label}. Purl rolled a {roll} and marched {roll} spaces across the quest map.")
+            tf!("{}. Purl rolled a {} and marched {} spaces across the quest map.", label, roll, roll)
         }
         "riffle" => {
-            format!("The {label} skipped {roll} times. Riffle dives after the last ripple.")
+            tf!("The {} skipped {} times. Riffle dives after the last ripple.", label, roll)
         }
-        "smudge" => format!(
-            "Smudge turns your {} into {}.",
-            label.to_lowercase(),
-            ["a beetle", "a bicycle", "a curled-up cat"][(choice + round as usize % 3) % 3]
+        "smudge" => tf!("Smudge turns your {} into {}.",
+            crate::lang::within_sentence(label),
+            [t("a beetle"), t("a bicycle"), t("a curled-up cat")][(choice + round as usize % 3) % 3]
         ),
-        "stub" => format!("Stub returns from {label} with a freshly punched ticket."),
+        "stub" => tf!("Stub returns from {} with a freshly punched ticket.", label),
         "bonus" => {
-            format!("The token hit the {label} and bounced {roll} times before Bonus caught it.")
+            tf!("The token hit the {} and bounced {} times before Bonus caught it.", label, roll)
         }
         _ => format!(
             "{label}. {}",
-            resident(id).map_or(
-                "Your companion brings the toy back for another round.",
+            t(resident(id).map_or(
+                tk!("Your companion brings the toy back for another round."),
                 |r| r.response
-            )
+            ))
         ),
     }
 }
 
 const DECOR: [(&str, &[u8]); 3] = [
     (
-        "Window shelf",
+        tk!("Window shelf"),
         include_bytes!("../../assets/nook/shelf.webp"),
     ),
     (
-        "Reading lamp",
+        tk!("Reading lamp"),
         include_bytes!("../../assets/nook/lamp.webp"),
     ),
     (
-        "Field journal",
+        tk!("Field journal"),
         include_bytes!("../../assets/nook/journal.webp"),
     ),
 ];
@@ -376,19 +384,18 @@ const DECOR: [(&str, &[u8]); 3] = [
 fn shelf(ui: &Ui, fs: &Fs, id: &str, book: &Book) -> El {
     let decor = book.decor % DECOR.len();
     let (label, art) = DECOR[decor];
-    let deco = remedy_ui::image::image(ui, Source::Bytes(Arc::from(art)), label, Fit::Contain)
+    let deco = remedy_ui::image::image(ui, Source::Bytes(Arc::from(art)), t(label), Fit::Contain)
         .width(68.0)
         .height(68.0);
     let mut row = w::wrap(ui).gap(12.0).align(Align::Center).child(deco);
-    let mut words = label.to_string();
+    let mut words = t(label).to_string();
     if let Some(guest) = book.guest.as_ref().filter(|g| g.as_str() != id) {
         row = row.child(live(ui, fs, Some(guest.clone()), 68.0));
-        words = format!("{} is visiting {}.", name(book, guest), name(book, id));
+        words = tf!("{} is visiting {}.", name(book, guest), name(book, id));
         if book.memories.get(id).is_some_and(|m| m.rounds() >= 3) {
-            words = format!(
-                "{} brought out {} to show {}.",
+            words = tf!("{} brought out {} to show {}.",
                 name(book, id),
-                resident(id).map_or("a friendship button", |r| r.gift),
+                gift(id),
                 name(book, guest)
             );
         }
@@ -396,7 +403,7 @@ fn shelf(ui: &Ui, fs: &Fs, id: &str, book: &Book) -> El {
     let mut actions = w::wrap(ui).gap(8.0);
     for (index, (name, _)) in DECOR.iter().enumerate() {
         let f = fs.clone();
-        actions = actions.child(button(ui, *name, move || change(&f, |b| b.decor = index)));
+        actions = actions.child(button(ui, t(name), move || change(&f, |b| b.decor = index)));
     }
     let (f, key) = (fs.clone(), id.to_owned());
     let invited = book.guest.as_deref() == Some(id);
@@ -459,10 +466,7 @@ fn journal_section(ui: &Ui, fs: &Fs, render: impl Fn(&Ui, &Fs) -> El + 'static) 
 fn details(ui: &Ui, fs: &Fs, id: &str) -> El {
     let book = fs.nook.book.borrow().clone();
     let memory = book.memories.get(id).cloned().unwrap_or_default();
-    let habitat = resident(id)
-        .map(|r| r.habitat)
-        .or_else(|| book.custom.get(id).map(|pet| pet.habitat.as_str()))
-        .unwrap_or("Your habitat");
+    let habitat = outings::habitat_or(&book, id, t("Your habitat"));
     let who = name(&book, id);
     let mut details = w::column(ui)
         .gap(8.0)
@@ -470,7 +474,7 @@ fn details(ui: &Ui, fs: &Fs, id: &str) -> El {
         .child(w::heading(ui, 2, who))
         .child(care(ui, fs, id, &memory));
     if let Some(r) = resident(id) {
-        details = details.child(w::text(ui, r.character).width(240.0));
+        details = details.child(w::text(ui, t(r.character)).width(240.0));
     }
     if !memory.note.is_empty() {
         details = details.child(w::text(ui, memory.note.clone()));
@@ -478,10 +482,7 @@ fn details(ui: &Ui, fs: &Fs, id: &str) -> El {
     if memory.rounds() >= 3 {
         details = details.child(w::text(
             ui,
-            format!(
-                "Keepsake · {}",
-                resident(id).map_or("a friendship button", |r| r.gift)
-            ),
+            tf!("Keepsake · {}", gift(id)),
         ));
     }
     details
@@ -546,14 +547,13 @@ fn page_controls(ui: &Ui, fs: &Fs, selected: Signal<String>, id: &str, theme: &s
         .child(lineup)
         .child(w::text(
             ui,
-            format!(
-                "Widget companion · {} · {}",
+            tf!("Widget companion · {} · {}",
                 match book.companion(theme) {
                     id if id.is_empty() => t("None").to_owned(),
                     id => name(&book, &id),
                 },
                 if book.pinned.is_some() {
-                    "all themes"
+                    t("all themes")
                 } else {
                     theme
                 }

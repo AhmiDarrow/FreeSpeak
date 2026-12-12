@@ -1,4 +1,5 @@
 use super::{resident, Fs};
+use crate::{lang::t, tf, tk};
 use remedy_ui::{
     core::{Insets, Point},
     reactive::{untrack, Signal},
@@ -27,64 +28,64 @@ pub(super) struct Visitor {
 
 pub(super) fn reply(id: &str, action: Touch) -> &'static str {
     if action == Touch::Play {
-        return resident(id).map_or("Your companion joins in the game.", |r| r.response);
+        return t(resident(id).map_or(tk!("Your companion joins in the game."), |r| r.response));
     }
     let (call, pet) = match id {
         "echo" => (
-            "Echo follows your voice, ears first.",
-            "Echo presses one ear into your palm, then offers the other.",
+            t("Echo follows your voice, ears first."),
+            t("Echo presses one ear into your palm, then offers the other."),
         ),
         "parcel" => (
-            "Parcel banks in for a delivery.",
-            "Parcel tucks its wings and lets the mailbag slip to one side.",
+            t("Parcel banks in for a delivery."),
+            t("Parcel tucks its wings and lets the mailbag slip to one side."),
         ),
         "wick" => (
-            "Wick brings its lantern over.",
-            "Wick nestles against your wrist until the lantern stops swinging.",
+            t("Wick brings its lantern over."),
+            t("Wick nestles against your wrist until the lantern stops swinging."),
         ),
         "smudge" => (
-            "Smudge curls toward you like a doodled comma.",
-            "Smudge leaves a tiny ink thumbprint on your hand.",
+            t("Smudge curls toward you like a doodled comma."),
+            t("Smudge leaves a tiny ink thumbprint on your hand."),
         ),
         "fader" => (
-            "Fader steps over on the downbeat.",
-            "Fader taps the beat of your strokes with one paw.",
+            t("Fader steps over on the downbeat."),
+            t("Fader taps the beat of your strokes with one paw."),
         ),
         "bonus" => (
-            "Bonus shuffles over with a token.",
-            "Bonus raises its token for a high five.",
+            t("Bonus shuffles over with a token."),
+            t("Bonus raises its token for a high five."),
         ),
         "stub" => (
-            "Stub makes an unscheduled stop for you.",
-            "Stub tips its ticket wing for a scratch underneath.",
+            t("Stub makes an unscheduled stop for you."),
+            t("Stub tips its ticket wing for a scratch underneath."),
         ),
         "dewey" => (
-            "Dewey feels its way toward you.",
-            "Dewey folds its feelers, then slowly uncurls them around your finger.",
+            t("Dewey feels its way toward you."),
+            t("Dewey folds its feelers, then slowly uncurls them around your finger."),
         ),
         "lyra" => (
-            "Lyra bounds over and plants its feet.",
-            "Lyra lowers its starry ears into your hand.",
+            t("Lyra bounds over and plants its feet."),
+            t("Lyra lowers its starry ears into your hand."),
         ),
         "hertz" => (
-            "Hertz tunes in and glides over.",
-            "Hertz tilts one antenna toward your fingertip.",
+            t("Hertz tunes in and glides over."),
+            t("Hertz tilts one antenna toward your fingertip."),
         ),
         "cinder" => (
-            "Cinder brings its toasting stick along.",
-            "Cinder leans into your palm, keeping the marshmallow upright.",
+            t("Cinder brings its toasting stick along."),
+            t("Cinder leans into your palm, keeping the marshmallow upright."),
         ),
         "riffle" => (
-            "Riffle paddles over with a pebble.",
-            "Riffle rolls over and balances its pebble on its belly.",
+            t("Riffle paddles over with a pebble."),
+            t("Riffle rolls over and balances its pebble on its belly."),
         ),
         "purl" => (
-            "Purl marches over, shield at the ready.",
-            "Purl lowers its button shield for a pat on the head.",
+            t("Purl marches over, shield at the ready."),
+            t("Purl lowers its button shield for a pat on the head."),
         ),
         _ => (
-            "Your companion comes over.",
-            "Your companion settles into your hand.",
+            t("Your companion comes over."),
+            t("Your companion settles into your hand."),
         ),
     };
     if action == Touch::Call {
@@ -258,8 +259,8 @@ pub(crate) fn rail(ui: &Ui, fs: &Fs) -> El {
             let ui = u.clone();
             let popup: Rc<RefCell<Option<El>>> = Default::default();
             let showing = popup.clone();
-            let label = format!("Interact with {}", visitor.name);
-            let b = w::button(&u, "Pet", move || {
+            let label = tf!("Interact with {}", visitor.name);
+            let b = w::button(&u, t("Pet"), move || {
                 let previous = showing.borrow_mut().take();
                 if let Some(old) = previous {
                     old.remove();
@@ -271,13 +272,13 @@ pub(crate) fn rail(ui: &Ui, fs: &Fs) -> El {
                     .clone()
                     .child(w::text(&ui, move || feedback.get()))
                     .child(
-                        w::text(&ui, "Tap the roaming mascot to pet it. Tap again to play.")
+                        w::text(&ui, t("Tap the roaming mascot to pet it. Tap again to play."))
                             .variant("muted"),
                     );
                 for (action, title) in [
-                    (Touch::Call, "Call over"),
-                    (Touch::Pet, "Pet mascot"),
-                    (Touch::Play, "Play together"),
+                    (Touch::Call, t("Call over")),
+                    (Touch::Pet, t("Pet mascot")),
+                    (Touch::Play, t("Play together")),
                 ] {
                     let v = visitor.clone();
                     let panel = panel.clone();
@@ -290,7 +291,7 @@ pub(crate) fn rail(ui: &Ui, fs: &Fs) -> El {
                 }
                 let v = visitor.clone();
                 let close_menu = showing.clone();
-                let launch = format!("Start game · {}", super::hub_games::title(&v.id));
+                let launch = tf!("Start game · {}", super::hub_games::title(&v.id));
                 content = content.child(w::button(&ui, launch, move || {
                     let old = close_menu.borrow_mut().take();
                     if let Some(menu) = old {

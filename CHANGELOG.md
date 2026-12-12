@@ -39,6 +39,12 @@ says so.
   line arrives in two pieces.
 - An update download that is cut short or sent in chunks is caught before it is checked.
 - An interrupted read no longer makes FreeSpeak take a saved log for a damaged one.
+- Dragging a room's people limit tells the room's members once, when you let go.
+
+### Languages
+
+- The companion corner, its games, outings and postcards, is translated into all ten
+  languages. Companions keep their names.
 
 ## 0.8.0
 

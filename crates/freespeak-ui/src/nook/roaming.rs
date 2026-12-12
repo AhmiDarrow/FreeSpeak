@@ -1,6 +1,6 @@
 //! Optional hub policy selects the resident. Visibility and care remain local.
 use super::{button, change, live, name, resident, state, Book, Fs, Pose, RESIDENTS};
-use crate::model::Model;
+use crate::{lang::t, model::Model, tf};
 use remedy_ui::{
     a11y::{Role, Semantics},
     core::{Insets, Size},
@@ -14,9 +14,9 @@ const SIDE: f32 = 64.0;
 
 pub(crate) fn host_picker(ui: &Ui, fs: &Fs) -> El {
     let mut options = vec![
-        ("Off".into(), String::new()),
+        (t("Off").into(), String::new()),
         (
-            "Follow each member’s theme companion".into(),
+            t("Follow each member’s theme companion").into(),
             "theme".into(),
         ),
     ];
@@ -29,7 +29,7 @@ pub(crate) fn host_picker(ui: &Ui, fs: &Fs) -> El {
     let select = crate::settings::host_choice(
         ui,
         fs,
-        "Roaming mascot",
+        t("Roaming mascot"),
         options,
         |h| h.hub_mascot.clone(),
         move |h, id| {
@@ -40,7 +40,7 @@ pub(crate) fn host_picker(ui: &Ui, fs: &Fs) -> El {
             }
         },
     );
-    w::field(ui, "Roaming mascot", select)
+    w::field(ui, t("Roaming mascot"), select)
 }
 
 fn selected(m: &Model, book: &Book) -> Option<([u8; 16], String)> {
@@ -127,7 +127,7 @@ pub(super) fn controls(ui: &Ui, fs: &Fs, id: &str) -> El {
                 let custom = book.custom.get(&id).map(|p| p.clips[0].clone());
                 row = row.child(button(
                     &u,
-                    format!("Let {} roam in this hub", name(&book, &id)),
+                    tf!("Let {} roam in this hub", name(&book, &id)),
                     move || {
                         if let Some(sha) = &custom {
                             let Some(path) = state::custom_file(&f.nook.root, sha) else {
@@ -163,7 +163,7 @@ pub(super) fn controls(ui: &Ui, fs: &Fs, id: &str) -> El {
             if !choice.is_empty() {
                 if host {
                     let f = f.clone();
-                    row = row.child(button(&u, "Remove hub mascot", move || {
+                    row = row.child(button(&u, t("Remove hub mascot"), move || {
                         f.nook
                             .mascot_edit
                             .set(f.nook.mascot_edit.get().wrapping_add(1));
@@ -174,9 +174,9 @@ pub(super) fn controls(ui: &Ui, fs: &Fs, id: &str) -> El {
                 row = row.child(button(
                     &u,
                     if hidden {
-                        "Show roaming mascot on this device"
+                        t("Show roaming mascot on this device")
                     } else {
-                        "Hide roaming mascot on this device"
+                        t("Hide roaming mascot on this device")
                     },
                     move || {
                         change(&f, |b| {
@@ -190,13 +190,13 @@ pub(super) fn controls(ui: &Ui, fs: &Fs, id: &str) -> El {
                 ));
             }
             let label = match choice.as_str() {
-                "" => "Off".into(),
-                "theme" => "Theme companion".into(),
+                "" => t("Off").into(),
+                "theme" => t("Theme companion").into(),
                 id => name(&book, id),
             };
             let _ = out
                 .clone()
-                .child(w::heading(&u, 3, format!("Hub mascot · {label}")))
+                .child(w::heading(&u, 3, tf!("Hub mascot · {}", label)))
                 .child(row);
         });
     })
@@ -218,7 +218,7 @@ fn preview_sheet(path: &std::path::Path) -> Result<Vec<u8>, String> {
         .read_to_end(&mut data)
         .map_err(|e| e.to_string())?;
     if data.len() as u64 > max {
-        return Err("Mascot art is too large.".into());
+        return Err(t("Mascot art is too large.").into());
     }
     let still =
         freespeak_core::media::decode_checked(&data, 2048, 4_194_304).map_err(|e| e.to_string())?;
@@ -451,7 +451,7 @@ fn guest_art(ui: &Ui, bytes: &[u8], still: bool) -> Option<El> {
     Some(
         st::sprite(
             ui,
-            "Hub mascot",
+            t("Hub mascot"),
             sheet,
             "walk",
             st::SpriteOptions::default().scale(st::PixelScale::Fit),
@@ -535,10 +535,7 @@ fn wander(ui: &Ui, fs: &Fs, stage: &El, hub: [u8; 16], id: &str, still: bool) ->
         .height(SIDE)
         .child(image)
         .layout(|l| l.position = Position::Absolute)
-        .semantics(Semantics::new(Role::Image).label(format!(
-            "Roaming mascot: {}",
-            name(&fs.nook.book.borrow(), id)
-        )));
+        .semantics(Semantics::new(Role::Image).label(tf!("Roaming mascot: {}", name(&fs.nook.book.borrow(), id))));
     let status_body = body.clone();
     let tap_body = body.clone();
     let seed = hub
@@ -700,7 +697,7 @@ fn wander(ui: &Ui, fs: &Fs, stage: &El, hub: [u8; 16], id: &str, still: bool) ->
     let tapped = visitor.clone();
     let journal = fs.clone();
     let tap_status = tap_body.clone();
-    let label = format!("Roaming mascot: {}", visitor.name);
+    let label = tf!("Roaming mascot: {}", visitor.name);
     let canvas = super::interaction::direct_taps(ui, stage, canvas, tap_body, move |kind, at| {
         (tapped.act)(kind, at);
         if kind == super::interaction::Touch::Play {
@@ -731,7 +728,7 @@ fn wander(ui: &Ui, fs: &Fs, stage: &El, hub: [u8; 16], id: &str, still: bool) ->
         let board_pace = profile.map_or(1., |r| r.pace);
         let mut board_status = None;
         let mut status = None;
-        let label = format!("Roaming mascot: {}", name(&fs.nook.book.borrow(), &id));
+        let label = tf!("Roaming mascot: {}", name(&fs.nook.book.borrow(), &id));
         let activity =
             |f: &Fs| f.with(|m| m.session_ref().map(|s| s.hub_activity).unwrap_or_default());
         let mut attention = super::attention::Attention::new(activity(&f));
@@ -780,9 +777,9 @@ fn wander(ui: &Ui, fs: &Fs, stage: &El, hub: [u8; 16], id: &str, still: bool) ->
                     board_status = beat;
                     use super::partner::Beat;
                     let text = match beat {
-                        Some(Beat::Notice) => format!("{label}, reacting to your move"),
-                        Some(Beat::Turn) => format!("{label}, taking a board turn"),
-                        Some(Beat::Win) => format!("{label}, celebrating the win"),
+                        Some(Beat::Notice) => tf!("{}, reacting to your move", label),
+                        Some(Beat::Turn) => tf!("{}, taking a board turn", label),
+                        Some(Beat::Win) => tf!("{}, celebrating the win", label),
                         None => label.clone(),
                     };
                     let _ = status_body
@@ -851,9 +848,9 @@ fn wander(ui: &Ui, fs: &Fs, stage: &El, hub: [u8; 16], id: &str, still: bool) ->
             if direct.replace(false) || board_status.take().is_some() || cue != status {
                 status = cue;
                 let text = match cue {
-                    Some(super::attention::Cue::Join) => format!("{label}, greeting a new arrival"),
+                    Some(super::attention::Cue::Join) => tf!("{}, greeting a new arrival", label),
                     Some(super::attention::Cue::Speech) => {
-                        format!("{label}, listening to a speaker")
+                        tf!("{}, listening to a speaker", label)
                     }
                     None => label.clone(),
                 };

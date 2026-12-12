@@ -9,10 +9,11 @@ use remedy_ui::{
     reactive::{untrack, Signal},
     widgets as w, El, Ui,
 };
+use crate::{lang::t, tf, tk};
 use std::{cell::RefCell, rc::Rc};
 
 pub(super) fn title(id: &str) -> &'static str {
-    resident(id).map_or("Fetch the ribbon", |r| r.game)
+    t(resident(id).map_or(tk!("Fetch the ribbon"), |r| r.game))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -77,9 +78,9 @@ enum Board {
 }
 
 const GATES: [(i8, i8); 3] = [(1, 2), (-1, 1), (0, 0)];
-const STOPS: [&str; 4] = ["Depot", "Museum", "Market", "Terminus"];
-const STARS: [&str; 5] = ["Den", "Tail", "Wing", "Crown", "Moon"];
-const PADS: [&str; 3] = ["Tap", "Clap", "Knock"];
+const STOPS: [&str; 4] = [tk!("Depot"), tk!("Museum"), tk!("Market"), tk!("Terminus")];
+const STARS: [&str; 5] = [tk!("Den"), tk!("Tail"), tk!("Wing"), tk!("Crown"), tk!("Moon")];
+const PADS: [&str; 3] = [tk!("Tap"), tk!("Clap"), tk!("Knock")];
 
 impl Board {
     fn new(id: &str, seed: u32) -> Self {
@@ -132,24 +133,25 @@ impl Board {
         }
     }
 
+    /// The words of each control, in English: show them through `t`.
     fn controls(&self) -> &'static [&'static str] {
         use Board::*;
         match self {
-            Echo { covered: false, .. } => &["Cover rhythm"],
+            Echo { covered: false, .. } => &[tk!("Cover rhythm")],
             Echo { .. } => &PADS,
-            Parcel { .. } => &["Bank left", "Glide straight", "Bank right"],
-            Wick { .. } => &["Ring near buoy", "Ring middle buoy", "Ring far buoy"],
-            Smudge { .. } => &["Nib A", "Nib B", "Nib C", "Nib D"],
-            Fader { .. } => &["Add kick", "Add hi-hat", "Cut a kick"],
-            Bonus { .. } => &["Left bumper", "Right bumper", "Take the ramp"],
-            Stub { .. } => &["Local train", "Express train", "Stamp ticket"],
-            Dewey { .. } => &["Fill leaf", "Pour into jar", "Empty jar"],
-            Lyra { .. } => &["Hop one star", "Leap two stars"],
-            Hertz { .. } => &["Down one", "Up one", "Scan three", "Lock signal"],
-            Cinder { .. } => &["Warm over coals", "Turn stick", "Serve toast"],
-            Riffle { .. } => &["Short skip", "Long skip", "Skim to recharge"],
-            Purl { .. } => &["Raise shield", "Search chest", "Unlock keep"],
-            Fetch { .. } => &["Roll ribbon", "Toss ribbon", "Catch ribbon"],
+            Parcel { .. } => &[tk!("Bank left"), tk!("Glide straight"), tk!("Bank right")],
+            Wick { .. } => &[tk!("Ring near buoy"), tk!("Ring middle buoy"), tk!("Ring far buoy")],
+            Smudge { .. } => &[tk!("Nib A"), tk!("Nib B"), tk!("Nib C"), tk!("Nib D")],
+            Fader { .. } => &[tk!("Add kick"), tk!("Add hi-hat"), tk!("Cut a kick")],
+            Bonus { .. } => &[tk!("Left bumper"), tk!("Right bumper"), tk!("Take the ramp")],
+            Stub { .. } => &[tk!("Local train"), tk!("Express train"), tk!("Stamp ticket")],
+            Dewey { .. } => &[tk!("Fill leaf"), tk!("Pour into jar"), tk!("Empty jar")],
+            Lyra { .. } => &[tk!("Hop one star"), tk!("Leap two stars")],
+            Hertz { .. } => &[tk!("Down one"), tk!("Up one"), tk!("Scan three"), tk!("Lock signal")],
+            Cinder { .. } => &[tk!("Warm over coals"), tk!("Turn stick"), tk!("Serve toast")],
+            Riffle { .. } => &[tk!("Short skip"), tk!("Long skip"), tk!("Skim to recharge")],
+            Purl { .. } => &[tk!("Raise shield"), tk!("Search chest"), tk!("Unlock keep")],
+            Fetch { .. } => &[tk!("Roll ribbon"), tk!("Toss ribbon"), tk!("Catch ribbon")],
         }
     }
 
@@ -195,28 +197,30 @@ impl Board {
     fn status(&self) -> String {
         use Board::*;
         match self {
-            Echo { phrase, covered: false, .. } => format!("Remember Echo’s phrase: {}.", phrase.map(|i| PADS[i]).join(" · ")),
-            Echo { beat, .. } => format!("Repeat Echo’s phrase · {beat} of 3 beats."),
+            Echo { phrase, covered: false, .. } => tf!("Remember Echo’s phrase: {}.", phrase.map(|i| t(PADS[i])).join(" · ")),
+            Echo { beat, .. } => tf!("Repeat Echo’s phrase · {} of 3 beats.", beat),
             Parcel { lane, gate } => {
                 let (wind, target) = GATES[*gate];
-                format!("Mailbox {} of 3 · fly from lane {} to {}. Wind {}.", gate+1, lane+1,target+1,match wind {1 => "pushes right", -1 => "pushes left", _ => "is still"})
+                let wind = match wind {1 => t("pushes right"), -1 => t("pushes left"), _ => t("is still")};
+                tf!("Mailbox {} of 3 · fly from lane {} to {}. Wind {}.", gate + 1, lane + 1, target + 1, wind)
             }
-            Wick { low, high, .. } => format!("Find the ferry in the fog. Near bell {low} · middle bell {} · far bell {high}.", (low+high)/2),
-            Smudge { at, lines } => format!("Draw AB, BC, CA and AD once each. Nib at {} · {} of 4 lines.", ["A","B","C","D"][*at], lines.count_ones()),
-            Fader { bass, hat } => format!("Mix 2 kicks and 3 hats. Each kick also opens one hat. Current mix: {bass} kicks · {hat} hats."),
-            Bonus { points, combo } => format!("Bank exactly 11. Bumpers score 2 or 3. The ramp scores 4 after a left bumper. Score {points} · ramp {}.", if *combo {"lit"} else {"dark"}),
-            Stub { station, stamped } => format!("Stamp your ticket at Museum, then reach Terminus. Local travels one stop, express two. Depot → Museum → Market → Terminus → Depot. At {} · ticket {}.", STOPS[*station], if *stamped {"stamped"} else {"blank"}),
-            Dewey { leaf, jar } => format!("Leave exactly 2 drops in the leaf. Leaf {leaf}/5 · jar {jar}/3. Pour until the jar is full."),
-            Lyra { star, lit } => format!("Light all five stars without landing twice. Finish at Moon. At {} · lit: {}.", STARS[*star], (0..5).filter(|i| lit & (1 << i) != 0).map(|i| STARS[i]).collect::<Vec<_>>().join(", ")),
-            Hertz { dial, station } => format!("Tune by ear, then lock. Dial {dial}/9 · {}.", match (dial-station).abs() {0=>"clear music",1=>"a faint melody",2=>"a hint of rhythm",_=>"static"}),
-            Cinder { toast, side } => format!("Toast each side twice, then serve. Side A {} / 2 · side B {} / 2 · {} faces the coals.",toast[0],toast[1],["A","B"][*side]),
-            Riffle { ripple, power } => format!("Reach ripple 6. Skip 1 or 2 for that much power. Recharge on even ripples. Ripple {ripple}/6 · power {power}/4."),
-            Purl { room, key } => format!("{} · {}.", ["A bramble guards the bridge", "A chest stands by the keep", "The keep door is locked"][*room], if *key {"holding the brass key"} else {"button shield ready"}),
-            Fetch { distance } => format!("Land the ribbon three steps away, then catch it. Distance {distance}."),
+            Wick { low, high, .. } => tf!("Find the ferry in the fog. Near bell {} · middle bell {} · far bell {}.", low, (low + high) / 2, high),
+            Smudge { at, lines } => tf!("Draw AB, BC, CA and AD once each. Nib at {} · {} of 4 lines.", ["A", "B", "C", "D"][*at], lines.count_ones()),
+            Fader { bass, hat } => tf!("Mix 2 kicks and 3 hats. Each kick also opens one hat. Current mix: {} kicks · {} hats.", bass, hat),
+            Bonus { points, combo } => tf!("Bank exactly 11. Bumpers score 2 or 3. The ramp scores 4 after a left bumper. Score {} · ramp {}.", points, if *combo { t("lit") } else { t("dark") }),
+            Stub { station, stamped } => tf!("Stamp your ticket at Museum, then reach Terminus. Local travels one stop, express two. Depot → Museum → Market → Terminus → Depot. At {} · ticket {}.", t(STOPS[*station]), if *stamped { t("stamped") } else { t("blank") }),
+            Dewey { leaf, jar } => tf!("Leave exactly 2 drops in the leaf. Leaf {}/5 · jar {}/3. Pour until the jar is full.", leaf, jar),
+            Lyra { star, lit } => tf!("Light all five stars without landing twice. Finish at Moon. At {} · lit: {}.", t(STARS[*star]), (0..5).filter(|i| lit & (1 << i) != 0).map(|i| t(STARS[i])).collect::<Vec<_>>().join(", ")),
+            Hertz { dial, station } => tf!("Tune by ear, then lock. Dial {}/9 · {}.", dial, match (dial - station).abs() { 0 => t("clear music"), 1 => t("a faint melody"), 2 => t("a hint of rhythm"), _ => t("static") }),
+            Cinder { toast, side } => tf!("Toast each side twice, then serve. Side A {} / 2 · side B {} / 2 · {} faces the coals.", toast[0], toast[1], ["A", "B"][*side]),
+            Riffle { ripple, power } => tf!("Reach ripple 6. Skip 1 or 2 for that much power. Recharge on even ripples. Ripple {}/6 · power {}/4.", ripple, power),
+            Purl { room, key } => format!("{} · {}.", [t("A bramble guards the bridge"), t("A chest stands by the keep"), t("The keep door is locked")][*room], if *key { t("holding the brass key") } else { t("button shield ready") }),
+            Fetch { distance } => tf!("Land the ribbon three steps away, then catch it. Distance {}.", distance),
         }
     }
 
-    // Invalid moves leave a playable position and a short clue. Completion is explicit.
+    // Invalid moves leave a playable position and a short clue (in English: show
+    // it through `t`). Completion is explicit.
     fn turn(&mut self, action: usize) -> (bool, &'static str) {
         use Board::*;
         if action >= self.controls().len() {
@@ -237,14 +241,14 @@ impl Board {
                 } else {
                     *beat = 0;
                     *covered = false;
-                    return (false, "Echo plays the phrase again.");
+                    return (false, tk!("Echo plays the phrase again."));
                 }
             }
             Parcel { lane, gate } => {
                 let (wind, target) = GATES[*gate];
                 let landing = (*lane + action as i8 - 1 + wind).clamp(0, 2);
                 if landing != target {
-                    return (false, "Parcel circles for another approach.");
+                    return (false, tk!("Parcel circles for another approach."));
                 }
                 *lane = landing;
                 *gate += 1;
@@ -254,11 +258,11 @@ impl Board {
                 let middle = [*low, (*low + *high) / 2, *high][action];
                 if middle < *buoy {
                     *low = middle + 1;
-                    return (false, "Wick hears the ferry farther out.");
+                    return (false, tk!("Wick hears the ferry farther out."));
                 }
                 if middle > *buoy {
                     *high = middle - 1;
-                    return (false, "The ferry answers closer to shore.");
+                    return (false, tk!("The ferry answers closer to shore."));
                 }
                 true
             }
@@ -271,14 +275,14 @@ impl Board {
                     _ => 0,
                 };
                 if edge == 0 || *lines & edge != 0 {
-                    return (false, "Follow an unused line.");
+                    return (false, tk!("Follow an unused line."));
                 }
                 *lines |= edge;
                 *at = action;
                 if action == 3 && *lines != 15 {
                     *at = 0;
                     *lines = 0;
-                    return (false, "That was the tail! Draw the loop first.");
+                    return (false, tk!("That was the tail! Draw the loop first."));
                 }
                 *lines == 15
             }
@@ -295,21 +299,21 @@ impl Board {
             }
             Bonus { points, combo } => {
                 if action == 2 && !*combo {
-                    return (false, "Light the ramp with the left bumper.");
+                    return (false, tk!("Light the ramp with the left bumper."));
                 }
                 *points += [2, 3, 4][action];
                 *combo = action == 0;
                 if *points > 11 {
                     *points = 0;
                     *combo = false;
-                    return (false, "Tilt! Bonus feeds you a fresh token.");
+                    return (false, tk!("Tilt! Bonus feeds you a fresh token."));
                 }
                 *points == 11
             }
             Stub { station, stamped } => {
                 if action == 2 {
                     if *station != 1 {
-                        return (false, "The stamp is at Museum.");
+                        return (false, tk!("The stamp is at Museum."));
                     }
                     *stamped = true;
                 } else {
@@ -334,7 +338,7 @@ impl Board {
                 if *lit & (1 << next) != 0 || (next == 4 && lit.count_ones() != 4) {
                     *star = 0;
                     *lit = 1;
-                    return (false, "Lyra returns to Den. Save Moon for last.");
+                    return (false, tk!("Lyra returns to Den. Save Moon for last."));
                 }
                 *star = next;
                 *lit |= 1 << next;
@@ -345,7 +349,7 @@ impl Board {
                     0 => *dial = (*dial + 9) % 10,
                     1 => *dial = (*dial + 1) % 10,
                     2 => *dial = (*dial + 3) % 10,
-                    _ => return (*dial == *station, "Listen for clear music before locking."),
+                    _ => return (*dial == *station, tk!("Listen for clear music before locking.")),
                 }
                 false
             }
@@ -355,24 +359,24 @@ impl Board {
                         toast[*side] += 1;
                         if toast[*side] > 2 {
                             *toast = [0, 0];
-                            return (false, "A singed edge! Cinder offers a fresh marshmallow.");
+                            return (false, tk!("A singed edge! Cinder offers a fresh marshmallow."));
                         }
                     }
                     1 => *side = 1 - *side,
-                    _ => return (*toast == [2, 2], "Both sides need to be golden."),
+                    _ => return (*toast == [2, 2], tk!("Both sides need to be golden.")),
                 }
                 false
             }
             Riffle { ripple, power } => {
                 if action == 2 {
                     if *ripple % 2 != 0 {
-                        return (false, "The still pools are on even ripples.");
+                        return (false, tk!("The still pools are on even ripples."));
                     }
                     *power = 4;
                 } else {
                     let cost = action as u8 + 1;
                     if cost > *power || *ripple + cost > 6 {
-                        return (false, "Try a shorter skip or recharge.");
+                        return (false, tk!("Try a shorter skip or recharge."));
                     }
                     *power -= cost;
                     *ripple += cost;
@@ -387,7 +391,7 @@ impl Board {
                         *room = 2;
                     }
                     (2, 2) if *key => return (true, ""),
-                    _ => return (false, "Purl points back at the obstacle."),
+                    _ => return (false, tk!("Purl points back at the obstacle.")),
                 }
                 false
             }
@@ -395,7 +399,7 @@ impl Board {
                 match action {
                     0 => *distance = (*distance + 1) % 5,
                     1 => *distance = (*distance + 2) % 5,
-                    _ => return (*distance == 3, "Aim three steps away."),
+                    _ => return (*distance == 3, tk!("Aim three steps away.")),
                 }
                 false
             }
@@ -460,7 +464,7 @@ impl Round {
         let (won, hint) = board.turn(action);
         if !won && prior == *board {
             self.message.set(
-                format!("{hint} Your turn. {}", board.status())
+                tf!("{} Your turn. {}", t(hint), board.status())
                     .trim_start()
                     .into(),
             );
@@ -473,7 +477,7 @@ impl Round {
             v.partner
                 .borrow_mut()
                 .play(target, false, true, v.still, || {});
-            self.finish("You finish the round.");
+            self.finish(t("You finish the round."));
             return;
         }
 
@@ -489,7 +493,7 @@ impl Round {
         };
         self.busy.set(true);
         self.message.set(
-            format!("{hint} {} chooses {choice}. {}", v.name, board.status())
+            tf!("{} {} chooses {}. {}", t(hint), v.name, t(choice), board.status())
                 .trim_start()
                 .into(),
         );
@@ -499,12 +503,12 @@ impl Round {
             let Some(round) = weak.upgrade().filter(|r| r.visitor.playing.get()) else {
                 return;
             };
-            let lead = format!("{} played {choice}.", round.visitor.name);
+            let lead = tf!("{} played {}.", round.visitor.name, t(choice));
             let changed = prior.controls() != next.controls();
             if !win {
                 round
                     .message
-                    .set(format!("{lead} Your turn. {}", next.status()));
+                    .set(tf!("{} Your turn. {}", lead, next.status()));
             }
             *round.board.borrow_mut() = next;
             round.diagram.repaint();
@@ -541,18 +545,14 @@ fn game_panel(ui: &Ui, fs: &Fs, visitor: Rc<Visitor>) -> El {
         .get(&visitor.id)
         .map_or(0, |m| m.games);
     let board = Board::new(&visitor.id, seed);
-    let message = Signal::new(format!(
-        "{} Your turn. {}",
-        strategy::Player::style(&board),
-        board.status()
-    ));
+    let message = Signal::new(tf!("{} Your turn. {}", strategy::Player::style(&board), board.status()));
     let busy = Signal::new(false);
     let board = Rc::new(RefCell::new(board));
     let weak = Rc::downgrade(&visitor);
     let diagram = diagram::view(ui, board.clone())
         .semantics(
             remedy_ui::a11y::Semantics::new(remedy_ui::a11y::Role::Image)
-                .label(format!("{} game board", visitor.name)),
+                .label(tf!("{} game board", visitor.name)),
         )
         .on_resize(move |_| {
             if let Some(v) = weak.upgrade().filter(|v| v.still && v.playing.get()) {
@@ -589,13 +589,13 @@ fn game_panel(ui: &Ui, fs: &Fs, visitor: Rc<Visitor>) -> El {
             for (i, label) in round.board.borrow().controls().iter().enumerate() {
                 let round = round.clone();
                 let _ = row.clone().child(
-                    super::button(&u, *label, move || round.play(i)).disabled(move || busy.get()),
+                    super::button(&u, t(label), move || round.play(i)).disabled(move || busy.get()),
                 );
             }
         });
     });
     let v = visitor.clone();
-    let close = super::button(ui, "Close game", move || {
+    let close = super::button(ui, t("Close game"), move || {
         v.game_open.set(false);
     });
     let heading = w::wrap(ui)

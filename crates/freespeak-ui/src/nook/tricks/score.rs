@@ -1,5 +1,6 @@
 //! A portable movement score. It contains a name, timing and coordinates only.
 use super::{trace, Dot, Fs, Trick};
+use crate::lang::t;
 use serde::{Deserialize, Serialize};
 use std::{io::Read, path::PathBuf};
 
@@ -18,7 +19,7 @@ fn decode(reader: impl Read) -> Result<Score, String> {
         .read_to_end(&mut data)
         .map_err(|e| e.to_string())?;
     if data.len() > 8192 {
-        return Err("Move files may contain up to 8 KiB.".into());
+        return Err(t("Move files may contain up to 8 KiB.").into());
     }
     let score: Score = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
     if score.title.trim().is_empty()
@@ -28,18 +29,18 @@ fn decode(reader: impl Read) -> Result<Score, String> {
         || !(2..=256).contains(&score.points.len())
         || trace(&score.points).is_none()
     {
-        return Err("Use a name of 1–32 characters, a 1–8 second tempo and a drawable trail of 2–256 points.".into());
+        return Err(t("Use a name of 1–32 characters, a 1–8 second tempo and a drawable trail of 2–256 points.").into());
     }
     Ok(score)
 }
 
 fn dialog(save: bool) -> remedy_ui::host::FileDialog {
     let mut dlg = remedy_ui::host::FileDialog::default();
-    dlg.title = if save { "Export move" } else { "Import move" }.into();
+    dlg.title = if save { t("Export move") } else { t("Import move") }.into();
     dlg.save = save;
-    dlg.filters = vec![("Nook movement score".into(), vec!["nookmove".into()])];
+    dlg.filters = vec![(t("Nook movement score").into(), vec!["nookmove".into()])];
     if save {
-        dlg.file_name = Some("Movement.nookmove".into());
+        dlg.file_name = Some(format!("{}.nookmove", t("Movement")));
     }
     dlg
 }
@@ -92,7 +93,7 @@ pub(super) fn save(fs: &Fs, trick: &Trick) {
                     move |result| {
                         f.act(|m| match result {
                             Ok(path) => {
-                                m.status = Some(format!("Saved move to {}", path.display()))
+                                m.status = Some(crate::tf!("Saved move to {}", path.display()))
                             }
                             Err(e) => m.error = Some(e),
                         })
