@@ -1362,6 +1362,8 @@ struct HostCore {
     home_log: std::collections::VecDeque<(u64, Vec<u64>)>,
     /// Each role's view of the current version, as sent.
     home_views: HashMap<(u32, bool), String>,
+    /// The view of Home each member was last sent (see [`HostCore::send_home`]).
+    home_sent: HashMap<u32, (u32, bool)>,
     /// Home's live data: stored acts per block, folded on first use.
     home_store: crate::chatstore::ChatStore,
     home_blocks: HashMap<u64, crate::home_data::BlockState>,
@@ -1375,6 +1377,7 @@ struct HostCore {
     /// Home acts and data fetches per member, and fetches of Home itself.
     home_rate: crate::bots::SlotLimiter,
     home_get_rate: crate::bots::SlotLimiter,
+    home_data_rate: crate::bots::SlotLimiter,
 }
 
 /// A block's log is folded into one snapshot record after this many acts,
@@ -1383,6 +1386,8 @@ const HOME_COMPACT_EVERY: u32 = 1000;
 
 /// Edits kept to merge against.
 const HOME_LOG: usize = 128;
+/// Home data reads a member may make at once: a whole Home's worth of blocks, and the values.
+const HOME_DATA_BURST: f64 = (crate::home::MAX_BLOCKS + 16) as f64;
 
 /// Load Home, or make the starter one. A Home that does not read is kept
 /// aside (`home.fsh.broken`), not lost, and the starter takes its place.
@@ -2918,16 +2923,33 @@ impl HostCore {
     fn send_home(&mut self, member: u32, have: u64) {
         let Some(&conn) = self.leaf_to_conn.get(&member) else { return };
         let version = self.home.version;
-        if have == version {
+        let view = self.home_view_of(member);
+        // "Unchanged" only when the member also has the view of their role now: a role
+        // change shows them other pages without Home itself changing.
+        if have == version && self.home_sent.get(&member) == Some(&view) {
             self.send_to_conn(conn, protocol::encode_app_home(version, ""));
             return;
         }
-        let fp = self.fingerprint_of(member);
-        let role = self.host_settings.roles.role_id_of(&fp);
-        let everything = self.host_settings.roles.has(&fp, None, roles::PERM_EDIT_HOME);
         let home = &self.home;
-        let text = self.home_views.entry((role, everything)).or_insert_with(|| home.for_role(role, everything).format()).clone();
+        let text = self.home_views.entry(view).or_insert_with(|| home.for_role(view.0, view.1).format()).clone();
+        self.home_sent.insert(member, view);
         self.send_to_conn(conn, protocol::encode_app_home(version, &text));
+    }
+
+    /// Which view of Home `member` gets: their role, and whether they see everything
+    /// (they may edit it).
+    fn home_view_of(&self, member: u32) -> (u32, bool) {
+        let fp = self.fingerprint_of(member);
+        (self.host_settings.roles.role_id_of(&fp), self.host_settings.roles.has(&fp, None, roles::PERM_EDIT_HOME))
+    }
+
+    /// After roles changed: members holding Home get it again where their view changed.
+    fn refresh_home_views(&mut self) {
+        self.home_sent.retain(|leaf, _| self.leaf_to_conn.contains_key(leaf));
+        let stale: Vec<u32> = self.home_sent.iter().filter(|(leaf, view)| self.home_view_of(**leaf) != **view).map(|(l, _)| *l).collect();
+        for leaf in stale {
+            self.send_home(leaf, 0);
+        }
     }
 
     /// Apply an edit made against version `base`. A newer Home is fine when
@@ -3077,6 +3099,26 @@ impl HostCore {
     /// same id starts empty.
     fn drop_removed_blocks(&mut self, next: &crate::home::Home) {
         let keep: std::collections::HashSet<u64> = next.block_ids().into_iter().collect();
+        // Votes are kept by a choice's place in the list: when the choices were reordered or
+        // some taken out, the old votes would count for other choices, so they go. Choices
+        // only added at the end keep them.
+        let choices = |b: &crate::home::Block| -> Vec<String> {
+            b.setting("choices").unwrap_or("").lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect()
+        };
+        let mut recount = Vec::new();
+        for id in self.home.block_ids() {
+            if let (Some(old), Some(new)) = (self.home.block(id), next.block(id)) {
+                if old.kind == "poll" && new.kind == "poll" && !choices(new).starts_with(&choices(old)) {
+                    recount.push(id);
+                }
+            }
+        }
+        for id in recount {
+            self.home_store.drop_room(id);
+            self.home_blocks.remove(&id);
+            self.home_acts.remove(&id);
+            self.home_dirty.insert(id);
+        }
         for id in self.home.block_ids() {
             if !keep.contains(&id) {
                 self.home_store.drop_room(id);
@@ -3654,7 +3696,9 @@ impl HostCore {
             }
             Ok(protocol::AppPayload::Home { .. }) | Ok(protocol::AppPayload::HomeRejected { .. }) => {}
             Ok(protocol::AppPayload::HomeDataGet { block }) => {
-                if sender_leaf != self.self_id && self.home_rate.allow(sender_leaf) {
+                // Reads have a budget of their own: opening a big Home must not use up what
+                // a member has for voting or posting, nor leave blocks past the first few empty.
+                if sender_leaf != self.self_id && self.home_data_rate.allow(sender_leaf) {
                     let conn = self.leaf_to_conn.get(&sender_leaf).copied();
                     if let (Some(conn), Ok(view)) = (conn, self.home_view(sender_leaf, block)) {
                         self.send_to_conn(conn, protocol::encode_app_home_data(block, &view.format()));
@@ -4975,6 +5019,7 @@ impl HostCore {
     /// (one member's new role), the whole state when roles themselves did.
     fn publish_roles(&mut self) -> Result<()> {
         self.readers_dirty = true;
+        self.refresh_home_views();
         let full = self.host_settings.roles.clone();
         // Members get theirs without the ban list (`space::roles_for_members`).
         let state = space::roles_for_members(&full);
@@ -5643,7 +5688,7 @@ impl HostCore {
         self.app_relay.remove(&leaf);
         self.key_relay.remove(&leaf);
         self.bot_rate.forget(leaf);
-        for rate in [&mut self.history_rate, &mut self.roster_rate, &mut self.profile_rate, &mut self.key_rate, &mut self.keys_get_rate, &mut self.home_rate, &mut self.home_get_rate] {
+        for rate in [&mut self.history_rate, &mut self.roster_rate, &mut self.profile_rate, &mut self.key_rate, &mut self.keys_get_rate, &mut self.home_rate, &mut self.home_get_rate, &mut self.home_data_rate] {
             rate.forget(leaf);
         }
         self.held_whispers.remove(&leaf);
@@ -7383,6 +7428,7 @@ pub fn start(config: HostConfig) -> Result<HostHandle> {
         home,
         home_log: std::collections::VecDeque::new(),
         home_views: HashMap::new(),
+        home_sent: HashMap::new(),
         home_store: crate::chatstore::ChatStore::open(dir_for_home_data),
         home_blocks: HashMap::new(),
         home_dirty: std::collections::BTreeSet::new(),
@@ -7390,6 +7436,7 @@ pub fn start(config: HostConfig) -> Result<HostHandle> {
         home_floor: home_version_at_start,
         home_rate: crate::bots::SlotLimiter::new(20.0, 4.0),
         home_get_rate: crate::bots::SlotLimiter::new(5.0, 0.5),
+        home_data_rate: crate::bots::SlotLimiter::new(HOME_DATA_BURST, 8.0),
     };
     if let Some(p) = home_problem {
         core.note_problem(&p);

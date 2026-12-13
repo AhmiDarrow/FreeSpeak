@@ -177,11 +177,12 @@ pub fn may_add_widgets(s: &SessionState) -> bool {
 }
 
 /// The blocks whose live data a view needs: posts and events, polls, and the values the
-/// host and its bots publish when any block shows them.
-fn data_blocks(home: &Home) -> Vec<u64> {
+/// host and its bots publish when any block shows them. `page` limits it to one page.
+fn data_blocks(home: &Home, page: Option<u64>) -> Vec<u64> {
     let mut out = Vec::new();
     let mut values = false;
-    for b in home.pages.iter().flat_map(|p| &p.sections).flat_map(|s| &s.blocks) {
+    let pages = home.pages.iter().filter(|p| page.is_none_or(|id| p.id == id));
+    for b in pages.flat_map(|p| &p.sections).flat_map(|s| &s.blocks) {
         match b.kind.as_str() {
             "feed" | "events" | "poll" => out.push(b.id),
             "stats" | "feed-bot" | "built" => values = true,
@@ -231,7 +232,7 @@ fn refresh(s: &SessionState, h: &mut HomeState) {
     if h.stale || h.home.is_none() {
         fetch_home(s, h);
     } else if let Some(home) = &h.home {
-        for b in data_blocks(home) {
+        for b in data_blocks(home, Some(h.page)) {
             fetch_data(s, h, b);
         }
     }
@@ -239,12 +240,13 @@ fn refresh(s: &SessionState, h: &mut HomeState) {
 
 /// Home arrived: keep it, forget data of blocks that are gone, and ask for the data shown.
 fn set_home(s: &SessionState, h: &mut HomeState, home: Home) {
-    let wanted = data_blocks(&home);
-    let keep: HashSet<u64> = wanted.iter().copied().collect();
+    let keep: HashSet<u64> = data_blocks(&home, None).into_iter().collect();
     h.data.retain(|b, _| keep.contains(b));
     if h.landing_on_refresh || !home.pages.iter().any(|p| p.id == h.page) {
         h.page = landing_page(&home, h.start_page);
     }
+    // Only the page on screen: the others are asked for when they are opened.
+    let wanted = data_blocks(&home, Some(h.page));
     h.landing_on_refresh = false;
     h.home = Some(home);
     h.asked = None;
@@ -303,7 +305,7 @@ pub fn apply(s: &SessionState, ev: SpaceEvent) {
             h.data_rev += 1;
         }
         SpaceEvent::HomeDataChanged { block, .. } => {
-            let wanted = h.home.as_ref().is_some_and(|home| data_blocks(home).contains(&block));
+            let wanted = h.home.as_ref().is_some_and(|home| data_blocks(home, Some(h.page)).contains(&block));
             if h.shown && wanted {
                 fetch_data(s, h, block);
             }
@@ -392,7 +394,14 @@ pub fn pump(s: &SessionState) {
 pub fn set_page(s: &SessionState, id: u64) {
     with_state(s, |h| {
         h.landing_on_refresh = false;
+        let changed = h.page != id;
         h.page = id;
+        if changed && h.shown {
+            let wanted = h.home.as_ref().map(|home| data_blocks(home, Some(id))).unwrap_or_default();
+            for b in wanted {
+                fetch_data(s, h, b);
+            }
+        }
     });
 }
 

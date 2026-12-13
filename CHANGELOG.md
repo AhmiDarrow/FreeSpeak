@@ -80,6 +80,16 @@ says so.
   it.
 - `freespeak-server` exits with an error if its host stops, so a service manager can
   start it again.
+- A plugin script that returns the same large text many times is stopped cleanly instead
+  of using up memory.
+- Home updates for a member as soon as their role changes, so blocks meant for a role
+  show or hide without reopening Home.
+- Polls, sign-up sheets and other live blocks load on every page of a big Home, and
+  loading them no longer counts against how often you can vote or post there.
+- Votes on a poll start over when its choices are reordered or removed, so no vote moves
+  to a different choice.
+- In `freespeak chat` and `freespeak voice`, a mistyped command prints the error and
+  carries on. Before, it ended the session.
 
 ### Languages
 
