@@ -99,6 +99,11 @@ thread_local! {
     static STATES: RefCell<HashMap<PathBuf, HomeState>> = RefCell::new(HashMap::new());
 }
 
+/// Lets go of the Home kept for the session that is closing.
+pub fn forget() {
+    STATES.with(|all| all.borrow_mut().clear());
+}
+
 /// Runs `f` on the Home of session `s` (made when the session is new to it).
 fn with_state<T>(s: &SessionState, f: impl FnOnce(&mut HomeState) -> T) -> T {
     let key = s.session_dir.clone();

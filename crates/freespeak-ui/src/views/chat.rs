@@ -1477,13 +1477,15 @@ fn preview(ui: &Ui, path: &std::path::Path, flags: u32, animate: bool, name: &st
 }
 
 /// The size a received picture of `size` is shown at: scaled up to 220 px wide, or down to
-/// 360; 220 by about two thirds of that while its size is not known.
+/// 360, and never taller than 480; 220 by about two thirds of that while its size is not known.
 pub fn preview_size(size: Option<(u32, u32)>) -> (f32, f32) {
-    let (max_w, min_w) = (360.0f32, 220.0f32);
+    let (max_w, min_w, max_h) = (360.0f32, 220.0f32, 480.0f32);
     match size {
-        Some((w, h)) if w > 0 => {
+        Some((w, h)) if w > 0 && h > 0 => {
             let (w, h) = (w as f32, h as f32);
             let k = if w < min_w { min_w / w } else { (max_w / w).min(1.0) };
+            // A tall, thin picture is shown narrower rather than as a row taller than the window.
+            let k = k.min(max_h / h);
             (w * k, h * k)
         }
         _ => (min_w, min_w * 0.66),
