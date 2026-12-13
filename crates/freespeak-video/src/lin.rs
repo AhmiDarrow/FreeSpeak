@@ -37,10 +37,27 @@ fn session() -> Session {
     }
 }
 
-/// What the portal offers, asked once (a D-Bus round trip).
+/// What the portal offers (a D-Bus round trip). An answer that offers something
+/// is kept; "nothing" is asked again after a while, since right after login the
+/// portal may not be running yet.
 fn portal_offers() -> (bool, bool) {
     static OFFERS: OnceLock<(bool, bool)> = OnceLock::new();
-    *OFFERS.get_or_init(lin_portal::offered_sources)
+    static NOTHING_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    if let Some(o) = OFFERS.get() {
+        return *o;
+    }
+    let mut asked = NOTHING_AT.lock().unwrap_or_else(|e| e.into_inner());
+    if asked.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(10)) {
+        return (false, false);
+    }
+    let offers = lin_portal::offered_sources();
+    if offers != (false, false) {
+        let _ = OFFERS.set(offers);
+        *asked = None;
+    } else {
+        *asked = Some(std::time::Instant::now());
+    }
+    offers
 }
 
 /// True where the desktop's own dialog picks what is shared (Wayland): FreeSpeak then lists
