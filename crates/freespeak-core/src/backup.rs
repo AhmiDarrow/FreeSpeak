@@ -75,6 +75,11 @@ const SKIP: &[&str] = &[
     "commits.bin",
 ];
 
+/// Names left out only at the top of the data folder. On Android the app's files folder
+/// is the data folder, and holds a downloaded update, staging space and the built-in
+/// themes' art, all of which the app makes again.
+const TOP_SKIP: &[&str] = &["updates", "tmp", "assets"];
+
 fn skipped(name: &str) -> bool {
     SKIP.contains(&name) || name.ends_with(".tmp") || name.ends_with(".lock")
 }
@@ -146,7 +151,7 @@ fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>, total: &mu
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
         let name = e.file_name().to_string_lossy().into_owned();
-        if skipped(&name) {
+        if skipped(&name) || (dir == root && TOP_SKIP.contains(&name.as_str())) {
             continue;
         }
         let path = e.path();
@@ -500,6 +505,13 @@ pub fn finish_pending_restore(data_dir: &Path) -> Result<Option<PathBuf>> {
     }
     // Keep the staged restore eligible for retry until it is installed.
     let _ = fs::remove_file(data_dir.join(READY_MARKER));
+    // What backups leave out because the app makes it again (Android's theme art and
+    // staging space, set up before this runs) moves over from the old folder.
+    for name in TOP_SKIP {
+        if !data_dir.join(name).exists() {
+            let _ = fs::rename(old.join(name), data_dir.join(name));
+        }
+    }
     Ok(Some(old))
 }
 
@@ -546,6 +558,11 @@ mod tests {
         fs::write(data.join("spaces/abc/home/data/posts"), b"a post").unwrap();
         fs::write(data.join("spaces/abc/connections.log"), b"name fingerprint").unwrap();
         fs::write(data.join("spaces/abc/connections.old.log"), b"name fingerprint").unwrap();
+        // What Android keeps beside the data: a downloaded update, staging, theme art.
+        for (dir, name) in [("updates", "update.apk"), ("tmp", "part"), ("assets", "forest.png")] {
+            fs::create_dir_all(data.join(dir)).unwrap();
+            fs::write(data.join(dir).join(name), b"made again").unwrap();
+        }
         let file = root.join("me.fsbackup");
         let sum = create_with_rounds(&data, &file, "correct horse battery", MIN_ROUNDS).unwrap();
         assert_eq!(sum.files, 5, "the 3 identity files plus room history and Home's posts");
@@ -581,6 +598,7 @@ mod tests {
         assert_eq!(fs::read(data.join("spaces/abc/rooms/1/0.log")).unwrap(), b"plain chat", "room history is restored");
         assert_eq!(fs::read(data.join("spaces/abc/home/data/posts")).unwrap(), b"a post", "Home's posts are restored");
         assert_eq!(fs::read(old.join("identity.bin")).unwrap(), b"other");
+        assert_eq!(fs::read(data.join("assets/forest.png")).unwrap(), b"made again", "theme art carries over");
         assert!(!data.join(READY_MARKER).exists());
         assert!(!restore_pending(&data));
         let _ = fs::remove_dir_all(root);

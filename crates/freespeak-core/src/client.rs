@@ -1540,7 +1540,7 @@ impl ClientCore {
 
     /// Keep a chat line this device opened, for search.
     fn keep(&self, m: &ChatMessage, at: u64) {
-        LocalSearch::preload(&self.found, m.room_id);
+        LocalSearch::load_soon(&self.found, m.room_id);
         if let Ok(mut f) = self.found.lock() {
             f.put(m, at);
         }
@@ -2845,14 +2845,14 @@ impl ClientCore {
                 let _ = self.space_tx.try_send(crate::space::SpaceEvent::Bot(ev));
             }
             BotPayload::Edit(e) => {
-                LocalSearch::preload(&self.found, e.room_id);
+                LocalSearch::load_soon(&self.found, e.room_id);
                 if let Ok(mut f) = self.found.lock() {
                     f.edit(e.room_id, e.id, sender_leaf, &e.text);
                 }
                 let _ = self.space_tx.try_send(crate::space::SpaceEvent::Bot(BotEvent::MessageEdit { edit: e, fingerprint: fp.to_string() }));
             }
             BotPayload::Delete(d) => {
-                LocalSearch::preload(&self.found, d.room_id);
+                LocalSearch::load_soon(&self.found, d.room_id);
                 if let Ok(mut f) = self.found.lock() {
                     f.delete(d.room_id, d.id);
                 }

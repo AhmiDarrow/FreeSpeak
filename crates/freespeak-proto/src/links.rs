@@ -151,7 +151,15 @@ fn extract_tag(html: &str, prop: &str) -> Option<String> {
     let nlow = needle.to_ascii_lowercase();
     let n2 = needle2.to_ascii_lowercase();
     let pos = lower.find(&nlow).or_else(|| lower.find(&n2))?;
-    let window = &html[pos.saturating_sub(80)..(pos + 240).min(html.len())];
+    let mut start = pos.saturating_sub(80);
+    while !html.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = (pos + 240).min(html.len());
+    while !html.is_char_boundary(end) {
+        end += 1;
+    }
+    let window = &html[start..end];
     attr_content(window)
 }
 
@@ -279,6 +287,12 @@ fn find_double_crlf(buf: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tag_beside_letters_of_any_width_is_read() {
+        let html = format!("{}<meta property=\"og:title\" content=\"Café\">{}", "é".repeat(60), "ü".repeat(200));
+        assert_eq!(extract_tag(&html, "og:title").as_deref(), Some("Café"));
+    }
 
     #[test]
     fn finds_http_urls_and_ignores_noise() {

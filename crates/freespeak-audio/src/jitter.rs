@@ -153,7 +153,7 @@ impl JitterBuffer {
     /// The packet after `next_seq`, if it is already queued.
     pub fn peek_following(&self) -> Option<&Packet> {
         let next = self.next_seq?;
-        self.packets.range((next + 1)..).next().map(|(_, p)| p)
+        self.packets.range(next.checked_add(1)?..).next().map(|(_, p)| p)
     }
 
     /// Drop the next sequence if it is present, or skip a hole, so the
@@ -237,6 +237,9 @@ impl JitterBuffer {
                 self.next_seq = None;
                 self.start_deadline_ms = None;
                 self.max_transit_ms = 0;
+                // The new stream's delay is measured afresh, not against the old one's.
+                self.last_transit_ms = None;
+                self.jitter_est_ms = 0.0;
             }
         }
         let started = self.next_seq.is_some();

@@ -501,6 +501,9 @@ pub const WEB_PER_MINUTE: u32 = 12;
 /// Longest wait, timeout or repeat a rule or script may ask for.
 pub const MAX_DELAY_SECS: u64 = 366 * 86_400;
 
+/// How many remembered cooldowns a bot keeps before the ones that ran out are dropped.
+const LAST_RUN_PRUNE_AT: usize = 4096;
+
 struct Running {
     config: BotConfig,
     // Shared, so running a rule does not copy it.
@@ -1125,6 +1128,14 @@ impl Engine {
                     return;
                 }
             }
+        }
+        // A cooldown that has run out is the same as none: forget those before the map grows
+        // with every member who ever set a rule off.
+        if r.last_run.len() >= LAST_RUN_PRUNE_AT {
+            let longest = |rule: usize| -> u64 {
+                rules.get(rule).map_or(0, |ru| ru.conds.iter().filter_map(|c| match c { Cond::Cooldown { secs, .. } => Some(*secs), _ => None }).max().unwrap_or(0))
+            };
+            r.last_run.retain(|(rule, _), t| now.saturating_sub(*t) < longest(*rule));
         }
         // Over the share, nothing is remembered: no cooldowns, no values.
         for c in rule.conds.iter().filter(|_| !self.over_cap) {

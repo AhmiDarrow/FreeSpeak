@@ -146,7 +146,15 @@ pub struct LocalSearch {
     older: HashMap<u32, Older>,
     /// Rooms with a page of [`Self::older`]'s fetch on its way.
     awaiting: HashSet<u32>,
+    /// Records for rooms not read from disk yet, applied once they are (see [`Self::load_soon`]).
+    pending: HashMap<u32, Vec<Vec<u8>>>,
+    /// Rooms being read on a thread of their own.
+    loading: HashSet<u32>,
 }
+
+/// Records held for one unread room at most: a room is read in moments, so this is only
+/// a bound for a disk that has stopped answering.
+const PENDING_MAX: usize = 20_000;
 
 /// All of a room's records kept on this device, opened and applied in order: every message
 /// stays searchable (a cap would drop the oldest). [`LocalSearch::preload`] does this off the lock.
@@ -172,8 +180,46 @@ impl LocalSearch {
     }
 
     fn room(&mut self, id: u32) -> &mut Room {
-        let store = &mut self.store;
-        self.rooms.entry(id).or_insert_with(|| store.as_mut().and_then(|(s, key)| load(s, key, id)).unwrap_or_default())
+        self.ensure(id);
+        self.rooms.entry(id).or_default()
+    }
+
+    /// Reads `id` if it is not held yet, then applies what arrived for it meanwhile.
+    fn ensure(&mut self, id: u32) {
+        if !self.rooms.contains_key(&id) {
+            let store = &mut self.store;
+            let r = store.as_mut().and_then(|(s, key)| load(s, key, id)).unwrap_or_default();
+            self.rooms.insert(id, r);
+        }
+        if let Some(recs) = self.pending.remove(&id) {
+            for rec in recs {
+                self.record(id, rec);
+            }
+        }
+    }
+
+    /// For the network thread: reads `room` on a thread of its own, so a long history never
+    /// holds up chat and voice. What arrives for it meanwhile waits in memory, and is applied
+    /// (and written) once the room is read, so nothing is written twice.
+    pub fn load_soon(found: &std::sync::Arc<std::sync::Mutex<LocalSearch>>, room: u32) {
+        let start = found.lock().is_ok_and(|mut f| f.store.is_some() && !f.rooms.contains_key(&room) && f.loading.insert(room));
+        if !start {
+            return;
+        }
+        let found2 = found.clone();
+        let read = move || {
+            LocalSearch::preload(&found2, room);
+            if let Ok(mut f) = found2.lock() {
+                f.loading.remove(&room);
+                f.ensure(room);
+            }
+        };
+        if std::thread::Builder::new().name("freespeak-search-load".into()).spawn(read).is_err() {
+            if let Ok(mut f) = found.lock() {
+                f.loading.remove(&room);
+            }
+            LocalSearch::preload(found, room);
+        }
     }
 
     /// Reads `room` from disk without holding `found`, so a long history does not keep the
@@ -192,10 +238,18 @@ impl LocalSearch {
         let Some(r) = load(&mut ChatStore::open(root), &key, room) else { return };
         if let Ok(mut f) = found.lock() {
             f.rooms.entry(room).or_insert(r);
+            f.ensure(room);
         }
     }
 
     fn record(&mut self, room: u32, rec: Vec<u8>) {
+        if self.loading.contains(&room) && !self.rooms.contains_key(&room) {
+            let held = self.pending.entry(room).or_default();
+            if held.len() < PENDING_MAX {
+                held.push(rec);
+            }
+            return;
+        }
         let Some(change) = self.room(room).apply(room, &rec) else { return };
         // A newest message joins the index in place; anything else out of order builds it again.
         match change {
@@ -429,6 +483,26 @@ mod tests {
         LocalSearch::preload(&found, 1);
         let texts: Vec<_> = found.lock().unwrap().search(1, "raid").into_iter().map(|h| h.msg.text).collect();
         assert_eq!(texts, ["raid again", "raid snacks"]);
+
+        // Read on a thread of its own: what arrives while the room is read waits, then is
+        // applied once, so a message heard again is not written twice.
+        let found = std::sync::Arc::new(std::sync::Mutex::new(LocalSearch::open(&dir)));
+        {
+            let mut f = found.lock().unwrap();
+            f.loading.insert(1);
+            f.put(&msg(6, 5, 6000, "raid at dawn"), 6);
+            f.put(&msg(5, 5, 5000, "raid again"), 5);
+            assert!(!f.rooms.contains_key(&1), "nothing is read on the network thread");
+            f.loading.remove(&1);
+        }
+        LocalSearch::load_soon(&found, 1);
+        let texts = |found: &std::sync::Mutex<LocalSearch>| -> Vec<String> {
+            found.lock().unwrap().search(1, "raid").into_iter().map(|h| h.msg.text).collect()
+        };
+        assert_eq!(texts(&found), ["raid at dawn", "raid again", "raid snacks"]);
+        found.lock().unwrap().store.as_mut().unwrap().0.close_writers();
+        let again = std::sync::Mutex::new(LocalSearch::open(&dir));
+        assert_eq!(texts(&again), ["raid at dawn", "raid again", "raid snacks"], "kept once each");
         let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -244,10 +244,21 @@ pub fn parse_sha256sums(text: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Hashes a file a piece at a time, so an installer never sits in memory whole.
 pub fn sha256_file(path: &Path) -> Result<String> {
-    let bytes =
-        fs::read(path).map_err(|e| Error::storage(format!("read {}: {e}", path.display())))?;
-    Ok(hex_lower(&Sha256::digest(bytes)))
+    use std::io::Read;
+    let fail = |e: std::io::Error| Error::storage(format!("read {}: {e}", path.display()));
+    let mut f = fs::File::open(path).map_err(fail)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(fail)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(hex_lower(&h.finalize()))
 }
 
 pub fn verify_sha256(path: &Path, sums_text: &str) -> Result<()> {

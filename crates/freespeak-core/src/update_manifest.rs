@@ -506,8 +506,7 @@ pub fn check_android_package(apk: &Path) -> Result<()> {
     let want = ANDROID_PACKAGE_SHA256.lock().unwrap_or_else(|e| e.into_inner()).clone();
     // No checked package at all is never a match.
     let want = want.unwrap_or_default();
-    let bytes = fs::read(apk).map_err(|e| Error::storage(format!("could not open {}: {e}", apk.display())))?;
-    let got = sha256_bytes(&bytes);
+    let got = crate::update::sha256_file(apk)?;
     if got != want {
         return Err(Error::crypto(format!("SHA256 mismatch for {}: expected {want}, got {got}", apk.display())));
     }
