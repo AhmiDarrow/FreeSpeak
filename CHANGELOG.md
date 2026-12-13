@@ -4,7 +4,7 @@ FreeSpeak follows `major.minor.patch`. A newer minor version can talk to the
 one before it; where something only works when both sides are new, the entry
 says so.
 
-## Unreleased
+## 0.8.1
 
 ### Fixes
 
