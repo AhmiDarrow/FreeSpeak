@@ -112,6 +112,12 @@ says so.
   hold.
 - `freespeak-server loadtest` refuses a rate of 0, stops on time at low rates, and counts
   every message under heavy load.
+- Scrolling back through a busy room shows the older messages. Before, the app could drop
+  each older page as soon as it arrived and keep asking for the next one.
+- A hub you leave and open again shows its current Home, not the one from your last visit.
+- A very tall, thin picture in chat is shown at a sensible height instead of as a row
+  taller than the window.
+- A volume or "Mute for me" change made just before closing the window is kept.
 
 ### Languages
 

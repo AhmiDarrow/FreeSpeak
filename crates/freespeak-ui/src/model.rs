@@ -1172,6 +1172,8 @@ impl Model {
         if self.settings_save_at.take().is_some() {
             self.persist();
         }
+        // A volume or "Mute for me" changed in the last moment, before the window closes.
+        self.save_mix();
     }
 
     pub fn persist_host(&mut self) {
@@ -2825,16 +2827,63 @@ pub fn message_in_room(line: &ChatLine, room: u32) -> bool {
     }
 }
 
+/// The room a line belongs to, or None for a notice that belongs to none.
+fn line_room(line: &ChatLine) -> Option<u32> {
+    match line {
+        ChatLine::System(_) => None,
+        ChatLine::Text(m) => Some(resolve_text_room(m.room_id)),
+        ChatLine::File(f) => Some(resolve_text_room(f.room_id)),
+        ChatLine::Transfer(tr) => Some(resolve_text_room(tr.room_id)),
+    }
+}
+
+/// Most lines the open room keeps while someone reads back through it, whatever the setting.
+const OPEN_ROOM_MOST: usize = 20_000;
+
 /// Drop the oldest lines once the list is long, with the reactions that pointed at them.
+/// Lines of the open room go last: those are the older pages someone just scrolled back
+/// to, and cutting them would only fetch them again. A room that loses lines starts its
+/// paging over, so going back to it fills the gap instead of skipping it.
 pub fn trim_history(s: &mut SessionState, keep: usize) {
     let keep = keep.clamp(200, 50_000);
     if s.messages.len() <= keep {
         return;
     }
-    let cut = s.messages.len() - keep + keep / 5;
-    for entry in s.messages.drain(..cut) {
+    let open = s.current_text_room;
+    let mut cut = s.messages.len() - keep + keep / 5;
+    let open_held = s.messages.iter().filter(|e| line_room(&e.line) == Some(open)).count();
+    let mut open_cut = open_held.saturating_sub(OPEN_ROOM_MOST.max(keep));
+    let mut kept = Vec::with_capacity(s.messages.len());
+    let mut touched = std::collections::HashSet::new();
+    for entry in std::mem::take(&mut s.messages) {
+        let room = line_room(&entry.line);
+        let go = if room == Some(open) {
+            let go = open_cut > 0;
+            open_cut = open_cut.saturating_sub(1);
+            go
+        } else {
+            cut > 0
+        };
+        if !go {
+            kept.push(entry);
+            continue;
+        }
+        cut = cut.saturating_sub(1);
+        if let Some(r) = room {
+            touched.insert(r);
+        }
         if let ChatLine::Text(m) = &entry.line {
             s.reactions.remove(&m.msg_id);
+        }
+    }
+    s.messages = kept;
+    for r in touched {
+        if r == open {
+            // Only past the hard cap: what is gone of the open room is not asked for again.
+            s.history.done.insert(r);
+        } else {
+            s.history.oldest.remove(&r);
+            s.history.done.remove(&r);
         }
     }
 }
@@ -3757,6 +3806,9 @@ impl Model {
         self.save_mix();
         self.soloed.clear();
         self.levels.clear();
+        // A hub opened again starts its Home afresh, even where the new session lands at
+        // the old one's address.
+        crate::home::forget();
         let screen = std::mem::replace(&mut self.screen, Screen::Home);
         let Screen::Session(mut s) = screen else {
             if matches!(screen, Screen::Connecting { .. }) {
