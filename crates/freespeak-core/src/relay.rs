@@ -647,7 +647,6 @@ fn register_host(
     let writer = Arc::new(Mutex::new(stream.try_clone()?));
     // Held until "OK" is out, so no member's "NEW" can reach the host first.
     let mut w = writer.lock().unwrap_or_else(|p| p.into_inner());
-    let sessions = Arc::new(AtomicUsize::new(0));
     let ended = Arc::new(AtomicBool::new(false));
     {
         let mut map = hosts.lock().map_err(|_| Error::protocol("relay lock"))?;
@@ -655,6 +654,12 @@ fn register_host(
         if !map.contains_key(&id) && (map.len() >= MAX_HOSTS || from_here >= per_address_cap) {
             return send_line(&mut stream, "ERR relay full");
         }
+        // A host that connects again keeps its count of joined members, and of them per
+        // address: those members are still joined, so the limits go on counting them.
+        let (sessions, per_address) = match map.get(&id) {
+            Some(old) => (old.sessions.clone(), old.per_address.clone()),
+            None => (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(HashMap::new()))),
+        };
         // A host that connects again replaces its old connection.
         if let Some(old) = map.insert(
             id.clone(),
@@ -665,7 +670,7 @@ fn register_host(
                 waiting: HashMap::new(),
                 sessions: sessions.clone(),
                 ended: ended.clone(),
-                per_address: Arc::new(Mutex::new(HashMap::new())),
+                per_address,
             },
         ) {
             let _ = old.control.shutdown(Shutdown::Both);

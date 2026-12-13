@@ -2991,7 +2991,17 @@ impl ClientCore {
                             );
                         }
                     }
-                    _ => break,
+                    Ok(None) => break,
+                    Err(e) => {
+                        if self.xfer.is_outbound(id) {
+                            let (cancel, ev) = space::unreadable_out(&mut self.xfer, id, &e);
+                            if let Some(cancel) = cancel {
+                                let _ = self.send_payload_flags(cancel, true);
+                            }
+                            space::emit(&space_tx, ev, leaf, &pseudo, &fp);
+                        }
+                        break;
+                    }
                 }
             }
         }

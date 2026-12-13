@@ -157,6 +157,9 @@ pub fn run(args: &[String]) -> Result<()> {
     if members < 2 {
         return Err("--members must be at least 2".into());
     }
+    if !(rate > 0.0 && rate.is_finite()) {
+        return Err("--rate must be more than 0".into());
+    }
 
     // The host: one given, or one started here with joins opened up.
     let (addr, invite, local, dir) = match arg_value(args, "--host") {
@@ -221,18 +224,21 @@ pub fn run(args: &[String]) -> Result<()> {
     let sent = Arc::new(AtomicU64::new(0));
     let per_sender = rate / senders.min(n_in) as f64;
     let mut threads = Vec::new();
+    // Each reader blocks on its socket and ends when the socket is shut at the end; a read
+    // timeout could cut a frame in half and lose its place in the stream.
+    let mut socks = Vec::new();
     for (i, m) in members_in.into_iter().enumerate() {
         let Member { sock, keys, id } = m;
         let Keys { to_host, to_device, .. } = keys;
         let mut reader = sock.try_clone()?;
-        reader.set_read_timeout(Some(Duration::from_millis(500)))?;
+        socks.push(sock.try_clone()?);
         let (rstats, rstop) = (stats.clone(), stop.clone());
         let mut to_device = to_device;
         threads.push(
             std::thread::Builder::new().stack_size(256 << 10).spawn(move || {
                 let (stats, stop) = (rstats, rstop);
                 while !stop.load(Ordering::Relaxed) {
-                    let Ok(f) = to_device.read(&mut reader, 1 << 24) else { continue };
+                    let Ok(f) = to_device.read(&mut reader, 1 << 24) else { break };
                     if f.channel != CHANNEL_APPLICATION || f.sender == id {
                         continue;
                     }
@@ -267,8 +273,12 @@ pub fn run(args: &[String]) -> Result<()> {
                     seq += 1;
                     sent.fetch_add(1, Ordering::Relaxed);
                     next += gap;
-                    if let Some(d) = next.checked_duration_since(Instant::now()) {
-                        std::thread::sleep(d);
+                    // In short naps, so a slow rate still stops when the test does.
+                    while let Some(d) = next.checked_duration_since(Instant::now()) {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        std::thread::sleep(d.min(Duration::from_millis(100)));
                     }
                 }
             })?);
@@ -291,6 +301,9 @@ pub fn run(args: &[String]) -> Result<()> {
     if !l.is_empty() {
         let at = |q: f64| l[((l.len() - 1) as f64 * q) as usize];
         println!("fan-out latency: p50 {} ms, p99 {} ms, max {} ms", at(0.5), at(0.99), l[l.len() - 1]);
+    }
+    for s in &socks {
+        let _ = s.shutdown(std::net::Shutdown::Both);
     }
     for t in threads {
         let _ = t.join();

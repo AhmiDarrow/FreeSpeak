@@ -216,12 +216,17 @@ fn a_member_finds_older_messages_after_fetching_them() {
         let n = app.reader_view().into_iter().find(|n| n.role == Role::Button && n.name.as_deref() == Some(name));
         n.is_some_and(|n| app.ui().is_some_and(|ui| ui.accessibility_action(n.id, Action::Click)))
     };
-    // The key to the room can come after the first pages: press again until found.
+    // The key to the room can come after the first pages: press again until found. The
+    // match can show a moment before the fetch is marked finished, so wait for both.
+    let finished = |app: &TestApp| app.reader_view().into_iter().filter_map(|n| n.name).any(|n| n.starts_with("Searched every older message"));
     for _ in 0..20 {
-        if hits(&app).iter().any(|h| h.ends_with("zanzibar early bird")) {
+        let found = hits(&app).iter().any(|h| h.ends_with("zanzibar early bird"));
+        if found && finished(&app) {
             break;
         }
-        press(&mut app, "Search older messages too");
+        if !found {
+            press(&mut app, "Search older messages too");
+        }
         turn(&mut app, &mut host, 20);
     }
     let found = hits(&app);
