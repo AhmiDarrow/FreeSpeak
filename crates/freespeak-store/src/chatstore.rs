@@ -49,6 +49,42 @@ struct RoomLog {
 pub struct ChatStore {
     root: PathBuf,
     rooms: HashMap<u64, RoomLog>,
+    /// Full segments read lately (see [`Sealed`]).
+    sealed: Sealed,
+}
+
+/// The few full segments read most lately, newest last. A full segment is
+/// never written again, so paging back through a room reads and checks each
+/// one once rather than once a page.
+#[derive(Default)]
+struct Sealed(Vec<(PathBuf, std::sync::Arc<Vec<Stored>>)>);
+
+/// Most full segments kept read.
+const SEALED_KEPT: usize = 3;
+
+impl Sealed {
+    /// The messages of segment `path`; `full` says it is written no more.
+    fn read(&mut self, path: PathBuf, full: bool) -> Result<std::sync::Arc<Vec<Stored>>> {
+        if let Some(i) = self.0.iter().position(|(p, _)| *p == path) {
+            let hit = self.0.remove(i);
+            let msgs = hit.1.clone();
+            self.0.push(hit);
+            return Ok(msgs);
+        }
+        let msgs = std::sync::Arc::new(log::read_file(&path)?.into_iter().filter_map(decode).collect::<Vec<_>>());
+        if full {
+            if self.0.len() >= SEALED_KEPT {
+                self.0.remove(0);
+            }
+            self.0.push((path, msgs.clone()));
+        }
+        Ok(msgs)
+    }
+
+    /// Forget what was read under `dir` (its segments are being deleted).
+    fn forget(&mut self, dir: &Path) {
+        self.0.retain(|(p, _)| !p.starts_with(dir));
+    }
 }
 
 fn segment_path(dir: &Path, first: u64) -> PathBuf {
@@ -118,28 +154,26 @@ impl RoomLog {
 
     /// Up to `limit` messages before `before` (0: the newest), oldest first,
     /// and whether there are earlier ones.
-    fn before(&mut self, before: u64, limit: usize) -> Result<(Vec<Stored>, bool)> {
+    fn before(&mut self, sealed: &mut Sealed, before: u64, limit: usize) -> Result<(Vec<Stored>, bool)> {
         // Reads need no fsync: appends are unbuffered writes, which reads see at once.
         let before = if before == 0 { u64::MAX } else { before };
         let mut out: Vec<Stored> = Vec::new();
         let mut bytes = 0usize;
+        let last = self.segments.len().saturating_sub(1);
         for (i, &first) in self.segments.iter().enumerate().rev() {
             if first >= before {
                 continue;
             }
-            let mut msgs: Vec<Stored> = log::read_file(&segment_path(&self.dir, first))?
-                .into_iter()
-                .filter_map(decode)
-                .filter(|m| m.seq < before)
-                .collect();
-            while let Some(m) = msgs.pop() {
+            // Every segment but the newest is full.
+            let msgs = sealed.read(segment_path(&self.dir, first), i < last)?;
+            for m in msgs.iter().rev().filter(|m| m.seq < before) {
                 // At least one, however large: a big message must not wall off everything before it.
                 if out.len() >= limit || (!out.is_empty() && bytes + m.payload.len() > MAX_FETCH_BYTES) {
                     out.reverse();
                     return Ok((out, true));
                 }
                 bytes += m.payload.len();
-                out.push(m);
+                out.push(m.clone());
             }
             if out.len() >= limit {
                 out.reverse();
@@ -153,6 +187,23 @@ impl RoomLog {
     /// Delete segments whose newest message is older than `cutoff` (never
     /// the one being written).
     fn prune(&mut self, cutoff: std::time::SystemTime) -> usize {
+        // A room writes into one segment until it fills, which a quiet room
+        // may never do. Once that segment's first message is past retention
+        // it is closed and a new one begun, so it can go in turn once its
+        // newest message is old too (the room's numbering carries on).
+        if let Some(&last) = self.segments.last().filter(|&&f| f < self.next_seq) {
+            let cut = cutoff.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let first_at = log::read_file(&segment_path(&self.dir, last))
+                .ok()
+                .and_then(|recs| recs.into_iter().find_map(decode))
+                .map(|m| m.at);
+            if first_at.is_some_and(|at| at > 0 && at < cut)
+                && AppendLog::open(segment_path(&self.dir, self.next_seq)).is_ok()
+            {
+                self.writer = None;
+                self.segments.push(self.next_seq);
+            }
+        }
         let mut removed = 0;
         while self.segments.len() > 1 {
             let path = segment_path(&self.dir, self.segments[0]);
@@ -169,7 +220,7 @@ impl RoomLog {
 
 impl ChatStore {
     pub fn open(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into(), rooms: HashMap::new() }
+        Self { root: root.into(), rooms: HashMap::new(), sealed: Sealed::default() }
     }
 
     fn room(&mut self, room: u64) -> Result<&mut RoomLog> {
@@ -191,7 +242,10 @@ impl ChatStore {
     /// Up to `limit` (at most [`MAX_FETCH`]) messages before `before` (0:
     /// the newest), oldest first, and whether earlier ones exist.
     pub fn before(&mut self, room: u64, before: u64, limit: usize) -> Result<(Vec<Stored>, bool)> {
-        self.room(room)?.before(before, limit.clamp(1, MAX_FETCH))
+        let mut sealed = std::mem::take(&mut self.sealed);
+        let got = self.room(room).and_then(|r| r.before(&mut sealed, before, limit.clamp(1, MAX_FETCH)));
+        self.sealed = sealed;
+        got
     }
 
     /// The messages with these numbers (reading only their segments),
@@ -253,6 +307,7 @@ impl ChatStore {
     /// durable, before the old segments are deleted, so a crash between
     /// keeps one or the other. Numbering goes on. Returns its number.
     pub fn compact(&mut self, room: u64, author: u32, payload: &[u8]) -> Result<u64> {
+        self.sealed.forget(&self.root.join(room.to_string()));
         let r = self.room(room)?;
         if let Some(w) = r.writer.as_mut() {
             w.sync()?;
@@ -273,6 +328,7 @@ impl ChatStore {
     /// Forget a deleted room's messages.
     pub fn drop_room(&mut self, room: u64) {
         self.rooms.remove(&room);
+        self.sealed.forget(&self.root.join(room.to_string()));
         let _ = std::fs::remove_dir_all(self.root.join(room.to_string()));
     }
 
@@ -287,6 +343,7 @@ impl ChatStore {
             .map(|d| d.filter_map(|e| e.ok()).filter_map(|e| e.file_name().to_str().and_then(|n| n.parse().ok())).collect())
             .unwrap_or_default();
         let mut removed = 0;
+        self.sealed = Sealed::default();
         for id in ids {
             if let Ok(r) = self.room(id) {
                 removed += r.prune(cutoff);
@@ -350,6 +407,67 @@ mod tests {
         assert!(!more);
         assert_eq!(s.before(4, 0, 10).unwrap().0.len(), 1);
         assert_eq!(s.before(9, 0, 10).unwrap(), (Vec::new(), false), "an empty node");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Paging back through full segments gives the same messages as reading
+    /// them afresh, and a room made again after it was dropped shows only its
+    /// new messages.
+    #[test]
+    fn full_segments_read_once_still_page_right() {
+        let dir = tmp("sealed");
+        let mut s = ChatStore::open(&dir);
+        let big = vec![b'x'; 600 << 10];
+        for i in 1..=20u32 {
+            let mut p = format!("m{i}:").into_bytes();
+            p.extend_from_slice(&big);
+            s.append(2, 1, &p).unwrap();
+        }
+        assert!(s.room(2).unwrap().segments.len() >= 3, "several segments");
+        let mut seen = Vec::new();
+        let mut before = 0;
+        for _ in 0..2 {
+            loop {
+                let (page, more) = s.before(2, before, 3).unwrap();
+                seen.extend(page.iter().rev().map(|m| m.seq));
+                assert!(page.iter().all(|m| m.payload.starts_with(format!("m{}:", m.seq).as_bytes())));
+                if !more {
+                    break;
+                }
+                before = page[0].seq;
+            }
+            before = 0;
+        }
+        let once: Vec<u64> = (1..=20).rev().collect();
+        assert_eq!(seen, [once.clone(), once].concat(), "both passes read every message once, in order");
+        s.drop_room(2);
+        s.append(2, 1, b"fresh").unwrap();
+        let (page, more) = s.before(2, 0, 10).unwrap();
+        assert_eq!((page.len(), more), (1, false));
+        assert_eq!(page[0].payload, b"fresh");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A quiet room's only segment still goes once it is past retention, and
+    /// the room's numbering carries on after it.
+    #[test]
+    fn a_quiet_rooms_history_passes_retention_too() {
+        let dir = tmp("retain");
+        let mut s = ChatStore::open(&dir);
+        for i in 1..=3u32 {
+            s.append(5, 1, format!("old {i}").as_bytes()).unwrap();
+        }
+        // Everything so far is older than this.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(120);
+        assert_eq!(s.room(5).unwrap().prune(later), 1, "the old segment went");
+        assert_eq!(s.before(5, 0, 10).unwrap(), (Vec::new(), false));
+        assert_eq!(s.append(5, 1, b"new").unwrap(), 4, "numbering goes on");
+        assert_eq!(s.room(5).unwrap().prune(std::time::SystemTime::now() - std::time::Duration::from_secs(60)), 0, "nothing new goes");
+        drop(s);
+        let mut s = ChatStore::open(&dir);
+        let (kept, _) = s.before(5, 0, 10).unwrap();
+        assert_eq!(kept.iter().map(|m| m.seq).collect::<Vec<_>>(), vec![4]);
+        assert_eq!(s.append(5, 1, b"after").unwrap(), 5);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -422,11 +540,12 @@ mod tests {
         // A fetch stops at the byte cap and says there is more.
         let (got, more) = s.before(1, 0, 100).unwrap();
         assert!(got.len() < 30 && more && got.iter().map(|m| m.payload.len()).sum::<usize>() <= MAX_FETCH_BYTES);
-        // Nothing is old yet; with everything "old", all but the newest go.
+        // Nothing is old yet; with everything "old", every segment goes (the
+        // one being written is closed first, and a fresh one carries on).
         assert_eq!(s.prune(30), 0);
         let room = s.room(1).unwrap();
         let removed = room.prune(std::time::SystemTime::now() + std::time::Duration::from_secs(60));
-        assert_eq!(removed, segs - 1);
+        assert_eq!(removed, segs);
         assert_eq!(s.append(1, 1, b"still writing").unwrap(), 31);
         let _ = std::fs::remove_dir_all(dir);
     }

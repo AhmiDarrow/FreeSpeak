@@ -40,6 +40,8 @@ fn token_matches(token: &str, given: &str) -> bool {
 
 /// Most API clients connected at once (each has a thread).
 const MAX_CLIENTS: usize = 32;
+/// How often a signed-in client's thread wakes to pass on events.
+const CLIENT_WAKE: Duration = Duration::from_millis(25);
 /// Most events waiting for one client; one that falls this far behind is let go.
 const MAX_QUEUED: usize = 1024;
 /// A client that takes no bytes for this long is let go.
@@ -87,7 +89,11 @@ pub fn serve_ws(
                 });
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(50));
+                // Wait on events rather than sleep, so they go out as they happen.
+                if let Ok(line) = ev_rx.recv_timeout(Duration::from_millis(50)) {
+                    outs.extend(join_rx.try_iter());
+                    outs.retain(|tx| tx.try_send(line.clone()).is_ok());
+                }
             }
             Err(_) => {
                 thread::sleep(Duration::from_millis(100));
@@ -124,8 +130,27 @@ fn handle_client(
     let _ = stream.set_nodelay(true);
     stream.set_read_timeout(Some(Duration::from_millis(200)))?;
     stream.set_write_timeout(Some(WRITE_WAIT))?;
+    // A client may connect and only then read its token, so its first bytes
+    // can come late or a few at a time: wait for enough of them, up to the
+    // same time a hello is given.
     let mut peek = [0u8; 4];
-    let n = stream.peek(&mut peek).unwrap_or_default();
+    let started = std::time::Instant::now();
+    let n = loop {
+        let n = match stream.peek(&mut peek) {
+            Ok(0) => return Ok(()),
+            Ok(n) => n,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => 0,
+            Err(e) => return Err(e),
+        };
+        let decided = n == peek.len() || (n >= 1 && peek[0] != b'G');
+        if decided || started.elapsed() > HELLO_WAIT {
+            break n;
+        }
+        if n > 0 {
+            // peek returns what is there at once; give the rest a moment.
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
     if (n >= 3 && &peek[..3] == b"GET") || (n >= 4 && &peek[..4] == b"GET ") {
         ws_handshake_and_loop(&mut stream, token, req_tx, join)
     } else if n >= 1 && peek[0] == b'{' {
@@ -226,6 +251,9 @@ fn ndjson_loop(
     ]);
     writeln!(stream, "{}", hello.encode())?;
     line.clear();
+    // Once signed in, events are written between reads: wake often enough
+    // that they reach the client promptly.
+    stream.set_read_timeout(Some(CLIENT_WAKE))?;
     loop {
         flush(&out_rx, |msg| writeln!(stream, "{msg}"))?;
         match read_line_bounded(&mut reader, &mut line) {
@@ -323,6 +351,7 @@ fn ws_handshake_and_loop(
     write_ws_text(stream, &hello.encode())?;
     // Nothing that happened before the token was checked is passed on.
     let out_rx = subscribe(join);
+    stream.set_read_timeout(Some(CLIENT_WAKE))?;
     loop {
         flush(&out_rx, |msg| write_ws_text(stream, msg))?;
         match read_ws_text(&mut reader) {
@@ -452,20 +481,31 @@ fn read_ws_text(reader: &mut BufReader<TcpStream>) -> std::io::Result<Option<Str
     Ok(Some(String::from_utf8_lossy(&data).into_owned()))
 }
 
+/// A request's `room_id`: `missing` when it gives none, and nothing (the
+/// request is dropped) when it is not a whole number a room can have, so a
+/// typo never posts into another room.
+fn room_id(j: &Json, missing: Option<u32>) -> Option<u32> {
+    match j.get("room_id") {
+        None => missing,
+        Some(Json::Num(n)) => u32::try_from(*n).ok(),
+        Some(_) => None,
+    }
+}
+
 pub fn parse_req(line: &str) -> Option<ApiReq> {
     let j = Json::parse(line)?;
     let op = j.get("op")?.as_str()?;
     match op {
         "send" => Some(ApiReq::Send {
-            room_id: j.get("room_id").and_then(|v| v.as_i64()).unwrap_or(1) as u32,
+            room_id: room_id(&j, Some(1))?,
             text: j.get("text")?.as_str()?.to_string(),
         }),
         "join_room" => Some(ApiReq::JoinRoom {
-            room_id: j.get("room_id")?.as_i64()? as u32,
+            room_id: room_id(&j, None)?,
         }),
         "start_voice" => Some(ApiReq::StartVoice),
         "send_card" => Some(ApiReq::SendCard {
-            room_id: j.get("room_id").and_then(|v| v.as_i64()).unwrap_or(1) as u32,
+            room_id: room_id(&j, Some(1))?,
             text: j.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             title: j.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             description: j.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string(),
@@ -604,6 +644,39 @@ mod tests {
         // Commands wait in a bounded queue.
         assert_eq!(req_tx.capacity(), Some(MAX_QUEUED));
         stop.store(true, Ordering::SeqCst);
+    }
+
+    /// A client that connects and only writes a moment later, or sends its
+    /// first bytes one at a time, is still heard.
+    #[test]
+    fn a_late_or_trickled_first_line_is_heard() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let stop = Arc::new(AtomicBool::new(false));
+        let (addr, _req_tx, _ev_tx, req_rx) = start_server("127.0.0.1:0", token, stop.clone()).unwrap();
+        let mut c = TcpStream::connect(addr).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        c.write_all(format!("{{\"op\":\"auth\",\"token\":\"{token}\"}}\n{{\"op\":\"send\",\"text\":\"late\"}}\n").as_bytes()).unwrap();
+        let req = req_rx.recv_timeout(Duration::from_secs(5)).expect("a late client is heard");
+        assert!(matches!(req, ApiReq::Send { ref text, .. } if text == "late"));
+        let mut w = TcpStream::connect(addr).unwrap();
+        w.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        w.write_all(b"G").unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        w.write_all(b"ET / HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        let _ = BufReader::new(w).read_line(&mut answer);
+        assert!(answer.starts_with("HTTP/1.1 401"), "a handshake sent a byte at a time is answered: {answer:?}");
+        stop.store(true, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_room_that_is_not_a_room_number_is_refused() {
+        assert!(matches!(parse_req(r#"{"op":"send","text":"x"}"#), Some(ApiReq::Send { room_id: 1, .. })));
+        assert!(matches!(parse_req(r#"{"op":"send","room_id":7,"text":"x"}"#), Some(ApiReq::Send { room_id: 7, .. })));
+        for bad in [r#""5""#, "-1", "4294967296", "2.5", "null"] {
+            assert!(parse_req(&format!(r#"{{"op":"send","room_id":{bad},"text":"x"}}"#)).is_none(), "{bad}");
+            assert!(parse_req(&format!(r#"{{"op":"join_room","room_id":{bad}}}"#)).is_none(), "{bad}");
+        }
     }
 
     #[test]

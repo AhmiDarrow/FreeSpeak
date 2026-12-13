@@ -135,6 +135,9 @@ pub fn run_relay(args: &[String]) -> Result<()> {
 }
 
 /// Host a space, with a console on standard input.
+/// How often the console loop makes sure the host is still running.
+const HOST_CHECK_EVERY: Duration = Duration::from_secs(5);
+
 pub fn run_host(args: &[String], console: Console) -> Result<()> {
     check_args(
         args,
@@ -254,9 +257,18 @@ pub fn run_host(args: &[String], console: Console) -> Result<()> {
     });
 
     let mut console_open = true;
+    let mut checked = std::time::Instant::now();
     loop {
         while let Some(msg) = handle.try_recv() {
             println!("<{}> {}", freespeak_core::names::printable(&msg.pseudonym), freespeak_core::names::printable(&msg.text));
+        }
+        // A host that stopped on its own ends the process with an error, so a
+        // service manager can start it again rather than keep a silent process.
+        if checked.elapsed() >= HOST_CHECK_EVERY {
+            checked = std::time::Instant::now();
+            if matches!(handle.snapshot(), Err(freespeak_core::Error::Closed)) {
+                return Err("the host stopped".into());
+            }
         }
         if !console_open {
             std::thread::sleep(Duration::from_millis(80));

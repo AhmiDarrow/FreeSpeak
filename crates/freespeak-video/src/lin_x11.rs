@@ -516,7 +516,7 @@ impl WindowCapture {
 
     /// Reads the window. True when the picture changed. A closed window is an error.
     pub fn frame(&mut self) -> Result<bool> {
-        let mut renamed = false;
+        let (mut renamed, mut restate) = (false, false);
         while let Some(ev) = self.conn.poll_for_event().map_err(xerr)? {
             match ev {
                 Event::DestroyNotify(e) if e.window == self.win => {
@@ -530,13 +530,21 @@ impl WindowCapture {
                 }
                 Event::UnmapNotify(e) if e.window == self.win => renamed = true,
                 Event::MapNotify(e) if e.window == self.win => renamed = true,
-                Event::PropertyNotify(e) if e.window == self.win => renamed = true,
+                // Only the window's state (minimized or not) matters here; apps
+                // change their title and other properties on almost every key.
+                Event::PropertyNotify(e) if e.window == self.win && self.hidden_atoms.is_some_and(|(state, _)| e.atom == state) => restate = true,
                 _ => {}
             }
         }
         if renamed {
             self.paused = self.minimized();
             self.name_pixmap()?;
+        } else if restate {
+            let paused = self.minimized();
+            if paused != self.paused {
+                self.paused = paused;
+                self.name_pixmap()?;
+            }
         }
         let Some(pixmap) = self.pixmap.filter(|_| !self.paused) else { return Ok(false) };
         let (w, h) = self.size;

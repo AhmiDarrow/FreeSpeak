@@ -65,6 +65,21 @@ says so.
   again.
 - Ending a screen share and starting a new one no longer lets a member send past the
   host's screen-share limit.
+- "Keep history" now also clears old messages in quiet rooms. A room that never filled
+  its first stretch of history kept everything, and search on your device still found
+  messages past the limit.
+- Scrolling back through a long room's history is lighter on the host.
+- A bot that connects to the bot API and writes a moment later, or a few bytes at a
+  time, is no longer turned away.
+- Events reach bots at once instead of up to a quarter of a second late.
+- A bot request with a room that is not a room number is ignored instead of posting in
+  the first room.
+- On Wayland, screen sharing is offered even if FreeSpeak started before the desktop's
+  sharing service was ready.
+- Sharing one window on Linux (X11) no longer does extra work on every key you type in
+  it.
+- `freespeak-server` exits with an error if its host stops, so a service manager can
+  start it again.
 
 ### Languages
 

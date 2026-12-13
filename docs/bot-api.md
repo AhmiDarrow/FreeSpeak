@@ -91,6 +91,10 @@ reads the file each time it connects.
 {"op":"start_voice"}
 ```
 
+`room_id` is a whole number. `send` and `send_card` without one go to room 1;
+a request whose `room_id` is not a room number (a string, a fraction, a
+negative or too large number) is ignored rather than sent somewhere else.
+
 Raw voice PCM is not accepted on this socket. Use the Rust SDK
 (`ClientHandle::inject_pcm` / `try_recv_decoded` / `send_voice_pcm`) so
 audio never crosses the localhost JSON port.
