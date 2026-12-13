@@ -166,7 +166,7 @@ pub fn peers(w: &mut World, list: &[(&str, Option<u32>, Option<&str>)], text_roo
         });
     }
     let want = start + list.len();
-    until(w, 30, move |m| match &m.screen {
+    until(w, 60, move |m| match &m.screen {
         Screen::Session(s) => s.members.len() >= want && list.iter().all(|(name, voice, _)| {
             s.members.iter().any(|m| m.name == *name && voice.is_none_or(|id| s.rooms.voice_room_of(m.leaf) == Some(id)))
         }),

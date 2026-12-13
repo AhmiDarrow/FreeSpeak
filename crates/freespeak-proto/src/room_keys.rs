@@ -1431,8 +1431,10 @@ impl RoomRing {
                 out.push(Out::ChainGet(g));
             }
         }
+        // Only a moderator holding the current key rotates: the reasons, which look at every
+        // reader, are worked out only then.
         let due = self.moderator && self.current.is_some() && self.readers.contains_key(&self.me());
-        match self.rotation_reason(now).filter(|_| due) {
+        match due.then(|| self.rotation_reason(now)).flatten() {
             None => self.rotate_at = None,
             Some(reason) => match self.rotate_at {
                 None => self.rotate_at = Some(now.saturating_add((self.jitter)().min(PROACTIVE_MAX_MS))),

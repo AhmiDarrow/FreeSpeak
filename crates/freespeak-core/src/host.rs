@@ -998,7 +998,10 @@ impl Mailbox {
             pos += 16 + n;
             mb.take(seq, giver, m, false);
         }
-        mb.dropped = 0;
+        // A tail that does not read (a crash mid-append) is written over on
+        // the next save; appended after it, new records would never read back.
+        mb.dropped = if pos == data.len() { 0 } else { usize::MAX };
+        mb.dirty = pos != data.len();
         mb
     }
 }
@@ -1324,6 +1327,8 @@ struct HostCore {
     /// Room keys kept for members ([`Mailbox`]), on disk.
     mailbox: Mailbox,
     mailbox_saved: Instant,
+    /// When the host member's keys were last ticked ([`KEY_TICK_EVERY`]).
+    keys_ticked: Instant,
     /// Each text room's readers as last sent, with its version.
     readers: HashMap<u32, (u64, Readers)>,
     /// Who may read what changed: worked out again at the next tick.
@@ -3805,11 +3810,12 @@ impl HostCore {
                     ScreenOp::Start(info) => {
                         let rate = self.host_settings.screen_max_kbps.max(1) as u64 * 1000 / 8;
                         // Two seconds of burst lets a keyframe through without starving what follows.
-                        // The same share announced again keeps what it has spent: a fresh budget starts full.
+                        // A share announced again, or swapped for a new one, keeps what it has
+                        // spent: a fresh budget starts full, so restarting must not buy a burst.
                         let old = self.screens.remove(&sender_leaf);
                         let budget = match &old {
-                            Some((o, b)) if o.stream_id == info.stream_id => b.clone(),
-                            _ => crate::screen::ByteBudget::new(rate, rate * 2),
+                            Some((_, b)) => b.clone(),
+                            None => crate::screen::ByteBudget::new(rate, rate * 2),
                         };
                         self.screens.insert(sender_leaf, (info, budget));
                         let for_me = sender_leaf != own && self.screen_viewer(sender_leaf, &info, own);
@@ -4317,8 +4323,13 @@ impl HostCore {
         if self.readers_dirty {
             self.refresh_readers();
         }
-        let out = with_lookup!(self, who, self.keys.tick(&who));
-        self.after_keys(out);
+        // A message waiting for a key goes at once; asking again and rotating need no more
+        // than a few looks a second, not one per voice packet.
+        if self.keys.waiting() || self.keys_ticked.elapsed() >= crate::e2e::KEY_TICK_EVERY {
+            self.keys_ticked = Instant::now();
+            let out = with_lookup!(self, who, self.keys.tick(&who));
+            self.after_keys(out);
+        }
         if self.mailbox.dirty && self.mailbox_saved.elapsed() >= Duration::from_secs(2) {
             self.mailbox.dirty = false;
             self.mailbox_saved = Instant::now();
@@ -6508,7 +6519,7 @@ const BOT_WEB_WAITING: u32 = 2;
 const BOT_WEB_PER_MINUTE: u32 = 120;
 
 /// How often transfers are pumped while the core loop is busy.
-const XFER_PUMP_EVERY: Duration = Duration::from_millis(20);
+pub(crate) const XFER_PUMP_EVERY: Duration = Duration::from_millis(20);
 
 fn run_core(
     mut core: HostCore,
@@ -7352,6 +7363,7 @@ pub fn start(config: HostConfig) -> Result<HostHandle> {
         keys,
         mailbox,
         mailbox_saved: Instant::now(),
+        keys_ticked: Instant::now(),
         readers: HashMap::new(),
         readers_dirty: true,
         key_relay: HashMap::new(),
@@ -8243,6 +8255,26 @@ mod tests {
         let back = Mailbox::load(&path);
         assert_eq!(back.items.len(), mb.items.len());
         assert!(back.items.iter().any(|(_, g, m)| *g == 3 && m.header.room == 2), "the appended key was lost");
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A save torn by a crash does not cost the keys given after the restart.
+    #[test]
+    fn keys_given_after_a_torn_save_read_back() {
+        use crate::room_keys::KIND_GENERATION;
+        let path = std::env::temp_dir().join(format!("fs-mailbox-torn-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut mb = Mailbox::default();
+        mb.add(2, key_msg(1, KIND_GENERATION, 1, 2));
+        mb.save(&path).unwrap();
+        std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(&[1, 2, 3, 4, 5]).unwrap();
+        let mut mb = Mailbox::load(&path);
+        assert_eq!(mb.items.len(), 1);
+        mb.add(3, key_msg(2, KIND_GENERATION, 2, 2));
+        mb.save(&path).unwrap();
+        let back = Mailbox::load(&path);
+        assert!(back.items.iter().any(|(_, g, _)| *g == 3), "the key given after the restart was lost");
+        assert_eq!(back.items.len(), 2);
         let _ = std::fs::remove_file(path);
     }
 

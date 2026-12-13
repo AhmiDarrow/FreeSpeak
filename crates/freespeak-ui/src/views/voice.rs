@@ -386,11 +386,13 @@ fn ring(ui: &Ui, fs: &Fs) -> El {
             size.set_if_changed(s);
         }
     });
-    // The seats are placed again only when who sits on the ring or its size changes; what
-    // changes while people talk (speaking, volume, muted) follows on each seat, so a seat
-    // being dragged stays the same element under the pointer.
+    // The seats are placed again only when who sits on the ring, a name, or its size
+    // changes; what changes while people talk (speaking, volume, muted) follows on each
+    // seat, so a seat being dragged stays the same element under the pointer.
+    let names = Memo::new(move || view.with(|v| v.as_ref().map(|v| v.seats.iter().map(|s| s.name.clone()).collect::<Vec<String>>()).unwrap_or_default()));
     let layout = Memo::new(move || {
         let leaves: Vec<u32> = view.with(|v| v.as_ref().map(|v| v.seats.iter().map(|s| s.leaf).collect()).unwrap_or_default());
+        names.with(|_| ());
         (leaves, size.get(), sizes.get())
     });
     let seats = ui.el("ring_seats").layout(|l| {
@@ -803,15 +805,15 @@ pub fn poor_suggestion(ui: &Ui, fs: &Fs) -> El {
 }
 
 fn compact_mode(ui: &Ui, fs: &Fs, state: Memo<BarState>) -> El {
-    let modes = [(VoiceMode::Ptt, "PTT"), (VoiceMode::Vad, "VAD"), (VoiceMode::Open, t("Open mic"))];
+    let modes = [(VoiceMode::Ptt, t("PTT")), (VoiceMode::Vad, t("VAD")), (VoiceMode::Open, t("Open mic"))];
     let items = modes.into_iter().map(|(mode, label)| {
         let fs = fs.clone();
         w::MenuItem::radio(label, move || state.get().2 == mode, move || crate::stage::set_mode(&fs, mode))
     }).collect();
     let button = w::menu_button(ui, move || {
         match state.get().2 {
-            VoiceMode::Ptt => "PTT",
-            VoiceMode::Vad => "VAD",
+            VoiceMode::Ptt => t("PTT"),
+            VoiceMode::Vad => t("VAD"),
             VoiceMode::Open => t("Open mic"),
         }.to_owned()
     }, items).variant("voice-control");
