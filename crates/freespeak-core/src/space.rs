@@ -254,6 +254,14 @@ pub fn local_control(
     Ok((protocol::encode_app_transfer_control(&ctl), ev))
 }
 
+/// A file going out that can no longer be read (moved, deleted or cut short since it was
+/// offered): receivers are told it is cancelled, so they stop waiting for it, and this
+/// device is told it failed and why.
+pub fn unreadable_out(mgr: &mut TransferManager, id: TransferId, err: &crate::error::Error) -> (Option<Vec<u8>>, TransferEvent) {
+    let payload = local_control(mgr, id, ControlKind::Cancel).ok().map(|(p, _)| p);
+    (payload, TransferEvent::Failed { id, reason: format!("the file could not be read: {err}") })
+}
+
 /// Send up to `budget` pending outbound chunks. `send` is given the encoded
 /// application payload and whether MLS state should be persisted this time.
 pub fn pump(
@@ -538,6 +546,25 @@ pub fn merge_edits(items: &mut [HistoryEntry]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file deleted while it goes out stops for everyone instead of staying "sending".
+    #[test]
+    fn a_file_gone_while_sending_fails_once_and_tells_receivers() {
+        let root = std::env::temp_dir().join(format!("fs-unreadable-{}-{}", std::process::id(), crate::frame::unix_millis()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("clip.bin");
+        std::fs::write(&file, vec![7u8; 300_000]).unwrap();
+        let mut mgr = TransferManager::new(root.join("t"), crate::transfer::DEFAULT_HOST_MAX_BYTES).unwrap();
+        let man = mgr.offer_path(&file, "clip.bin", 0, [1; 16], 64 * 1024).unwrap();
+        assert!(mgr.next_chunk_payload(man.id).unwrap().is_some());
+        std::fs::remove_file(&file).unwrap();
+        let err = mgr.next_chunk_payload(man.id).unwrap_err();
+        let (cancel, ev) = unreadable_out(&mut mgr, man.id, &err);
+        assert!(cancel.is_some(), "receivers are told");
+        assert!(matches!(ev, TransferEvent::Failed { .. }));
+        assert!(mgr.pending_out_ids().is_empty(), "it is not tried again");
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     /// Members are told only what they use: not where the host listens, how it is
     /// reached besides the routes, or who is banned.

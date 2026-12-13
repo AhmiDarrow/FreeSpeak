@@ -248,10 +248,22 @@ pub fn run_host(args: &[String], console: Console) -> Result<()> {
 
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     std::thread::spawn(move || {
-        for line in io::stdin().lock().lines() {
-            let Ok(s) = line else { break };
-            if tx.send(s).is_err() {
-                break;
+        // Read as bytes: a line that is not UTF-8 (a Latin-1 terminal, a stray paste) is
+        // still a line, not the end of the console.
+        let mut input = io::stdin().lock();
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match input.read_until(b'\n', &mut buf) {
+                Ok(0) => break,
+                Ok(_) => {
+                    let s = String::from_utf8_lossy(&buf);
+                    if tx.send(s.trim_end_matches(['\n', '\r']).to_string()).is_err() {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
             }
         }
     });

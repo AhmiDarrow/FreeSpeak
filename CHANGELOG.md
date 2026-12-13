@@ -102,6 +102,16 @@ says so.
 - Checking a downloaded update no longer holds the whole file in memory.
 - The first message in a room with a long history no longer holds up chat and voice while
   the room's search copy is read.
+- A file that is moved or deleted while it is being sent now fails with a reason, and the
+  people receiving it stop waiting for it. Before, it stayed "sending" for good.
+- On Linux (X11), changing the shared display's resolution or turning it restarts the
+  share at the new size instead of ending it or sending only part of the screen.
+- The host's text console keeps working after a line with characters it cannot read.
+  Before, such a line closed the console and could stop the host.
+- A relay keeps counting a hub's members when the hub reconnects, so its member limits
+  hold.
+- `freespeak-server loadtest` refuses a rate of 0, stops on time at low rates, and counts
+  every message under heavy load.
 
 ### Languages
 

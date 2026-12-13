@@ -349,6 +349,20 @@ pub struct ScreenCapture {
     xfixes: bool,
     next: Vec<u8>,
     last: Vec<u8>,
+    /// The display's RandR name, to find it again when its size or place changes.
+    name: String,
+    checked: std::time::Instant,
+}
+
+/// How often a shared display's size and place are looked up again.
+const RECHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Where a display is on the X screen, as X11 addresses it.
+fn display_rect(d: &Display) -> Result<(i16, i16, u16, u16)> {
+    let to16 = |v: i32| i16::try_from(v).map_err(|_| VideoError("the display is outside what X11 can address".into()));
+    let w = u16::try_from(d.width).map_err(|_| VideoError("the display is too large".into()))?;
+    let h = u16::try_from(d.height).map_err(|_| VideoError("the display is too large".into()))?;
+    Ok((to16(d.x)?, to16(d.y)?, w, h))
 }
 
 impl ScreenCapture {
@@ -360,13 +374,31 @@ impl ScreenCapture {
             None => all.into_iter().next().ok_or_else(|| VideoError("no display was found to share".into()))?,
         };
         let (conn, root) = connect()?;
-        let to16 = |v: i32| i16::try_from(v).map_err(|_| VideoError("the display is outside what X11 can address".into()));
-        let w = u16::try_from(d.width).map_err(|_| VideoError("the display is too large".into()))?;
-        let h = u16::try_from(d.height).map_err(|_| VideoError("the display is too large".into()))?;
-        let rect = (to16(d.x)?, to16(d.y)?, w, h);
-        let grab = Grab::new(&conn, usize::from(w) * usize::from(h) * 4);
+        let rect = display_rect(&d)?;
+        let grab = Grab::new(&conn, usize::from(rect.2) * usize::from(rect.3) * 4);
         let xfixes = has_xfixes(&conn);
-        Ok(ScreenCapture { conn, root, rect, grab, xfixes, next: Vec::new(), last: Vec::new() })
+        let checked = std::time::Instant::now();
+        Ok(ScreenCapture { conn, root, rect, grab, xfixes, next: Vec::new(), last: Vec::new(), name: d.name, checked })
+    }
+
+    /// Looks the display up again. True when its size changed: the share then starts over
+    /// at the new size (a display that moved is just read from its new place).
+    fn resized(&mut self) -> bool {
+        self.checked = std::time::Instant::now();
+        let Ok(gpus) = list_gpus() else { return false };
+        let Some(d) = gpus.into_iter().flat_map(|g| g.displays).find(|d| d.name == self.name) else { return false };
+        let Ok(rect) = display_rect(&d) else { return false };
+        if rect == self.rect {
+            return false;
+        }
+        let new_size = (rect.2, rect.3) != (self.rect.2, self.rect.3);
+        self.rect = rect;
+        if new_size {
+            self.grab.release(&self.conn);
+            self.grab = Grab::new(&self.conn, usize::from(rect.2) * usize::from(rect.3) * 4);
+            self.last.clear();
+        }
+        new_size
     }
 
     pub fn width(&self) -> u32 {
@@ -383,8 +415,16 @@ impl ScreenCapture {
 
     /// Reads the display. True when the picture differs from the last one.
     pub fn frame(&mut self) -> Result<bool> {
+        // A new resolution or a turned monitor: the caller sees the new size and starts over.
+        if self.checked.elapsed() >= RECHECK_EVERY && self.resized() {
+            return Ok(false);
+        }
         let (x, y, w, h) = self.rect;
-        self.grab.read(&self.conn, self.root, (x, y, w, h), &mut self.next)?;
+        if let Err(e) = self.grab.read(&self.conn, self.root, (x, y, w, h), &mut self.next) {
+            // A display made smaller since the last look no longer holds the old rectangle.
+            return if self.resized() { Ok(false) } else { Err(e) };
+        }
+        let (x, y, w, h) = self.rect;
         if let Some((p, px, py)) = pointer(&self.conn, self.xfixes) {
             draw_pointer(&mut self.next, usize::from(w), usize::from(h), &p, px - i32::from(x), py - i32::from(y));
         }
