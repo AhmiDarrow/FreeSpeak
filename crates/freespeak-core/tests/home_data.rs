@@ -191,3 +191,23 @@ fn red_team_logs_compact_removed_blocks_forget_and_imports_draw_a_line() {
     host.shutdown();
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// Votes follow a poll's choices: added choices keep them, reordered or removed
+/// ones start the count again rather than move votes to other choices.
+#[test]
+fn editing_a_polls_choices_never_moves_its_votes() {
+    let root = tmp("poll-edit");
+    let host = start(&root);
+    let mut v = host.home().unwrap().version;
+    let poll = |choices: &str| block(310, "poll", 16, &[("question", "Map?"), ("choices", choices), ("results", "always")]);
+    v = host.edit_home(v, vec![HomeOp::AddBlock { section: 10, block: poll("Forest\nDesert") }]).unwrap();
+    host.home_act(310, HomeAct::Vote { choices: vec![1] }).unwrap();
+    assert_eq!(host.home_data(310).unwrap().votes, vec![0, 1]);
+    let set = |v: u64, choices: &str| host.edit_home(v, vec![HomeOp::ConfigureBlock { id: 310, config: vec![("choices".into(), choices.into())], visible_to: vec![] }]).unwrap();
+    v = set(v, "Forest\nDesert\nSwamp");
+    assert_eq!(host.home_data(310).unwrap().votes, vec![0, 1, 0], "a choice added at the end keeps the votes");
+    let _ = set(v, "Desert\nForest\nSwamp");
+    assert!(host.home_data(310).unwrap().votes.iter().all(|&n| n == 0), "reordered: the vote for Desert does not become one for Forest");
+    host.shutdown();
+    let _ = std::fs::remove_dir_all(root);
+}

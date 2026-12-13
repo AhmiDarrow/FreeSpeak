@@ -324,25 +324,34 @@ fn cmd_chat(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         }
         match rx.recv_timeout(Duration::from_millis(80)) {
             Ok(line) => {
-                let line = line.trim_end().to_string();
-                if line.is_empty() {
-                    continue;
-                }
-                if line == "/quit" || line == "/exit" {
-                    handle.shutdown();
-                    break;
-                }
-                if line == "/members" {
-                    let snap = handle.snapshot()?;
-                    println!("safety number:\n  {}", snap.safety_number);
-                    for m in snap.members {
-                        let fp = freespeak_core::format_fingerprint(&m.signature_key)
-                            .unwrap_or_default();
-                        println!("  leaf {:<3}  {}  {fp}", m.leaf, freespeak_core::names::printable(&m.pseudonym));
+                // A typo or a passing error is printed; only /quit ends the session.
+                let one = || -> Result<bool, Box<dyn std::error::Error>> {
+                    let line = line.trim_end().to_string();
+                    if line.is_empty() {
+                        return Ok(false);
                     }
-                    continue;
+                    if line == "/quit" || line == "/exit" {
+                        handle.shutdown();
+                        return Ok(true);
+                    }
+                    if line == "/members" {
+                        let snap = handle.snapshot()?;
+                        println!("safety number:\n  {}", snap.safety_number);
+                        for m in snap.members {
+                            let fp = freespeak_core::format_fingerprint(&m.signature_key)
+                                .unwrap_or_default();
+                            println!("  leaf {:<3}  {}  {fp}", m.leaf, freespeak_core::names::printable(&m.pseudonym));
+                        }
+                        return Ok(false);
+                    }
+                    handle.send_chat(&line)?;
+                    Ok(false)
+                };
+                match one() {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(e) => println!("error: {e}"),
                 }
-                handle.send_chat(&line)?;
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -531,85 +540,94 @@ fn cmd_voice(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         }
         match rx.recv_timeout(Duration::from_millis(40)) {
             Ok(line) => {
-                let raw = line;
-                let line = raw.trim().to_string();
-                if line.is_empty() {
-                    if !cfg!(windows) && current_mode == VoiceMode::Ptt && raw.contains(' ') {
-                        talking = !talking;
-                        handle.set_ptt(talking)?;
-                        println!("{}", if talking { "talking" } else { "silent" });
+                // A typo or a passing error is printed; only /quit ends the session.
+                let one = || -> Result<bool, Box<dyn std::error::Error>> {
+                    let raw = line;
+                    let line = raw.trim().to_string();
+                    if line.is_empty() {
+                        if !cfg!(windows) && current_mode == VoiceMode::Ptt && raw.contains(' ') {
+                            talking = !talking;
+                            handle.set_ptt(talking)?;
+                            println!("{}", if talking { "talking" } else { "silent" });
+                        }
+                        return Ok(false);
                     }
-                    continue;
-                }
-                if line == "/quit" || line == "/exit" {
-                    handle.shutdown();
-                    break;
-                }
-                if line == "/mute" {
-                    handle.set_mute(true)?;
-                    println!("muted");
-                    continue;
-                }
-                if line == "/unmute" {
-                    handle.set_mute(false)?;
-                    println!("unmuted");
-                    continue;
-                }
-                if line == "/deafen" {
-                    handle.set_deafen(true)?;
-                    println!("deafened");
-                    continue;
-                }
-                if line == "/undeafen" {
-                    handle.set_deafen(false)?;
-                    println!("undeafened");
-                    continue;
-                }
-                if line == "/talk" {
-                    talking = true;
-                    handle.set_ptt(true)?;
-                    println!("talking");
-                    continue;
-                }
-                if line == "/stop" {
-                    talking = false;
-                    handle.set_ptt(false)?;
-                    println!("silent");
-                    continue;
-                }
-                if let Some(rest) = line.strip_prefix("/mode ") {
-                    let m = VoiceMode::parse(rest)?;
-                    handle.set_mode(m)?;
-                    current_mode = m;
-                    println!("mode {m:?}");
-                    continue;
-                }
-                if let Some(rest) = line.strip_prefix("/vol ") {
-                    let mut parts = rest.split_whitespace();
-                    let leaf: u32 = parts.next().ok_or("usage: /vol <leaf> <gain>")?.parse()?;
-                    let gain: f32 = parts.next().ok_or("usage: /vol <leaf> <gain>")?.parse()?;
-                    handle.set_volume(leaf, gain)?;
-                    println!("volume leaf {leaf} = {gain}");
-                    continue;
-                }
-                if line == "/members" {
-                    let snap = handle.snapshot()?;
-                    println!("safety number:\n  {}", snap.safety_number);
-                    for m in snap.members {
-                        let fp = freespeak_core::format_fingerprint(&m.signature_key)
-                            .unwrap_or_default();
-                        println!("  leaf {:<3}  {}  {fp}", m.leaf, freespeak_core::names::printable(&m.pseudonym));
+                    if line == "/quit" || line == "/exit" {
+                        handle.shutdown();
+                        return Ok(true);
                     }
-                    continue;
-                }
-                if line.starts_with('/') {
-                    println!("unknown command: {line}");
-                    continue;
-                }
-                if info.node.allows_chat() {
-                    handle.send_chat(&line)?;
-                } else {
-                    println!("this is a speak-only host; use /talk or VAD");
+                    if line == "/mute" {
+                        handle.set_mute(true)?;
+                        println!("muted");
+                        return Ok(false);
+                    }
+                    if line == "/unmute" {
+                        handle.set_mute(false)?;
+                        println!("unmuted");
+                        return Ok(false);
+                    }
+                    if line == "/deafen" {
+                        handle.set_deafen(true)?;
+                        println!("deafened");
+                        return Ok(false);
+                    }
+                    if line == "/undeafen" {
+                        handle.set_deafen(false)?;
+                        println!("undeafened");
+                        return Ok(false);
+                    }
+                    if line == "/talk" {
+                        talking = true;
+                        handle.set_ptt(true)?;
+                        println!("talking");
+                        return Ok(false);
+                    }
+                    if line == "/stop" {
+                        talking = false;
+                        handle.set_ptt(false)?;
+                        println!("silent");
+                        return Ok(false);
+                    }
+                    if let Some(rest) = line.strip_prefix("/mode ") {
+                        let m = VoiceMode::parse(rest)?;
+                        handle.set_mode(m)?;
+                        current_mode = m;
+                        println!("mode {m:?}");
+                        return Ok(false);
+                    }
+                    if let Some(rest) = line.strip_prefix("/vol ") {
+                        let mut parts = rest.split_whitespace();
+                        let leaf: u32 = parts.next().ok_or("usage: /vol <leaf> <gain>")?.parse()?;
+                        let gain: f32 = parts.next().ok_or("usage: /vol <leaf> <gain>")?.parse()?;
+                        handle.set_volume(leaf, gain)?;
+                        println!("volume leaf {leaf} = {gain}");
+                        return Ok(false);
+                    }
+                    if line == "/members" {
+                        let snap = handle.snapshot()?;
+                        println!("safety number:\n  {}", snap.safety_number);
+                        for m in snap.members {
+                            let fp = freespeak_core::format_fingerprint(&m.signature_key)
+                                .unwrap_or_default();
+                            println!("  leaf {:<3}  {}  {fp}", m.leaf, freespeak_core::names::printable(&m.pseudonym));
+                        }
+                        return Ok(false);
+                    }
+                    if line.starts_with('/') {
+                        println!("unknown command: {line}");
+                        return Ok(false);
+                    }
+                    if info.node.allows_chat() {
+                        handle.send_chat(&line)?;
+                    } else {
+                        println!("this is a speak-only host; use /talk or VAD");
+                    }
+                    Ok(false)
+                };
+                match one() {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(e) => println!("error: {e}"),
                 }
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}

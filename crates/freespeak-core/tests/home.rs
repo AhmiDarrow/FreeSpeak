@@ -143,3 +143,36 @@ fn home_is_shown_edited_merged_and_kept() {
     host.shutdown();
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// A member whose role changes is sent the Home their new role sees, without
+/// Home itself changing, and asking again with the same version is "current"
+/// only once they hold that view.
+#[test]
+fn a_role_change_sends_the_home_the_new_role_sees() {
+    let root = tmp("role");
+    let host = start(&root);
+    let invite = host.issue_invite(3600, 2).unwrap().to_string_token();
+    client::join(root.join("cam"), &invite, Some("cam".into())).unwrap();
+    let (cam, _) = client::chat(root.join("cam")).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    let (v1, _) = fetch(&cam, 0);
+    let v = host
+        .edit_home(v1, vec![HomeOp::ConfigureBlock { id: 101, config: vec![("body".into(), "staff note".into())], visible_to: vec![ROLE_ADMIN] }])
+        .unwrap();
+    let (got, home) = fetch(&cam, 0);
+    assert_eq!(got, v);
+    assert!(home.unwrap().block(101).is_none(), "hidden from members");
+    while cam.try_recv_space().is_some() {}
+    host.apply_mod_op(ModOp::SetRole { leaf: member_id(&host, "cam"), role_id: ROLE_ADMIN }).unwrap();
+    let pushed = loop {
+        if let SpaceEvent::Home { version, home } = next_home_event(&cam) {
+            break (version, home);
+        }
+    };
+    assert_eq!(pushed.0, v, "Home itself did not change");
+    assert_eq!(pushed.1.unwrap().block(101).unwrap().setting("body"), Some("staff note"), "the new role's view came at once");
+    assert_eq!(fetch(&cam, v), (v, None), "current once they hold it");
+    drop(cam);
+    host.shutdown();
+    let _ = std::fs::remove_dir_all(root);
+}

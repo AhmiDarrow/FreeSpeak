@@ -150,7 +150,6 @@ const MAX_DEPTH: usize = 32;
 const MAX_CROSS_NODES: usize = 200_000;
 const MAX_CROSS_BYTES: usize = 8 << 20;
 
-const CROSS: DataLimits = DataLimits { depth: MAX_DEPTH, nodes: MAX_CROSS_NODES, bytes: MAX_CROSS_BYTES };
 
 /// Run once in every new state, before any script: what reaches outside the sandbox, or
 /// lets one script change how strings behave under the sandbox's own code, is taken away.
@@ -339,13 +338,24 @@ impl Sandbox {
         self.lua.interrupt_handle()
     }
 
+    /// What a script returned, as values. All of them share one crossing budget, as a host
+    /// function's arguments do: many copies of one big string must not each be copied out
+    /// under a budget of its own.
     fn values(&self, vals: &[remedy_lua::Value]) -> Result<Vec<Value>> {
-        vals.iter()
-            .map(|v| {
-                let d = self.lua.to_data(*v, CROSS).map_err(from_lua)?;
-                checked_value(&d, MAX_CROSS_BYTES).map_err(|m| Error::Value(m.into()))
-            })
-            .collect()
+        let mut budget = (MAX_CROSS_NODES, MAX_CROSS_BYTES);
+        let mut out = Vec::with_capacity(vals.len().min(64));
+        for v in vals {
+            if budget.0 == 0 {
+                return Err(Error::Value("too much data to pass between the script and FreeSpeak".into()));
+            }
+            let d = self.lua.to_data(*v, DataLimits { depth: MAX_DEPTH, nodes: budget.0, bytes: budget.1 }).map_err(from_lua)?;
+            let v = checked_value(&d, budget.1).map_err(|m| Error::Value(m.into()))?;
+            let (mut nodes, mut bytes) = (0, 0);
+            count(&v, &mut nodes, &mut bytes);
+            budget = (budget.0.saturating_sub(nodes), budget.1.saturating_sub(bytes));
+            out.push(v);
+        }
+        Ok(out)
     }
 
     /// Run `source` (text only) and return what it returns.
@@ -862,6 +872,18 @@ mod red_team {
         s.register("host.huge", |_| Ok(vec![Value::Str("x".repeat(9 << 20))])).unwrap();
         let r = quick(|| s.run("return host.huge()", "t"));
         assert!(matches!(&r, Err(Error::Runtime(m)) if m.contains("too much data")), "{r:?}");
+        alive(&mut s);
+    }
+
+    /// Many copies of one string returned at once count as many: what crosses out of a script
+    /// in one return is bounded as a whole, not value by value.
+    #[test]
+    fn many_copies_of_one_string_cannot_cross_out_whole() {
+        let mut s = sb();
+        let many = "local s = string.rep('x', 512 * 1024) local t = {} for i = 1, 64 do t[i] = s end return table.unpack(t)";
+        let r = quick(|| s.run(many, "t"));
+        assert!(r.is_err(), "64 copies of half a megabyte went out whole");
+        assert_eq!(s.run("return 'a', 'b', 'c'", "t").unwrap().len(), 3, "a few small values still cross");
         alive(&mut s);
     }
 
