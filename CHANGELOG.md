@@ -90,6 +90,18 @@ says so.
   to a different choice.
 - In `freespeak chat` and `freespeak voice`, a mistyped command prints the error and
   carries on. Before, it ended the session.
+- A bot schedule with an unusual letter in its list of days is refused instead of stopping
+  the host.
+- The microphone test no longer hangs if the speakers are unplugged while it plays back,
+  and records for a minute at most.
+- A bot rule with a per-member cooldown no longer keeps a note of every member forever.
+- Someone who drops out of voice and comes back is heard with a short delay again, not the
+  longest one.
+- Backups on Android leave out the downloaded update, staging space and built-in theme
+  art, which the app makes again, so they are much smaller.
+- Checking a downloaded update no longer holds the whole file in memory.
+- The first message in a room with a long history no longer holds up chat and voice while
+  the room's search copy is read.
 
 ### Languages
 

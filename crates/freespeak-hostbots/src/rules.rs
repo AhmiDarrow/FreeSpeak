@@ -281,7 +281,7 @@ fn parse_days(s: &str) -> Result<u8> {
     for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
         let i = DAY_NAMES
             .iter()
-            .position(|d| part.len() >= 3 && part[..3].eq_ignore_ascii_case(d))
+            .position(|d| part.get(..3).is_some_and(|p| p.eq_ignore_ascii_case(d)))
             .ok_or_else(|| Error::protocol(format!("unknown day {part:?}")))?;
         bits |= 1 << i;
     }
@@ -844,6 +844,7 @@ mod tests {
         assert!(parse_rule_lines(lines("rule=A\ndo=delete\n").into_iter()).is_err(), "no trigger");
         assert!(When::parse("every 1").is_err(), "too often");
         assert!(When::parse("daily 25:00").is_err());
+        assert!(When::parse("daily 09:00 days=a€,mo€").is_err(), "a day name cut inside a letter is refused, not a crash");
     }
 
     #[test]

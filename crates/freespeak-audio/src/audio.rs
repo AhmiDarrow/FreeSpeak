@@ -281,7 +281,7 @@ pub fn mic_test_level(input_name: Option<&str>, output_name: Option<&str>, secon
         return Ok(MicTestResult::default());
     }
     // The capture ring holds one second: drain it as it fills, for the whole test.
-    let secs = seconds.max(1);
+    let secs = seconds.clamp(1, 60);
     let end = std::time::Instant::now() + Duration::from_secs(secs);
     let mut recorded: Vec<i16> = Vec::with_capacity(RING_CAPACITY * secs as usize);
     let mut chunk = vec![0i16; RING_CAPACITY];
@@ -296,8 +296,10 @@ pub fn mic_test_level(input_name: Option<&str>, output_name: Option<&str>, secon
     let n = recorded.len();
     let peak = recorded.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0).min(32767);
     // Play it back through the one-second playback ring, a piece at a time.
+    // A speaker that goes away mid-test stops taking samples: give up rather than wait.
+    let give_up = std::time::Instant::now() + Duration::from_millis(n as u64 / 48 + 2000);
     let mut written = 0;
-    while written < n {
+    while written < n && !session.device_lost() && std::time::Instant::now() < give_up {
         written += session.playback_prod.push_slice(&recorded[written..n]);
         if written < n {
             thread::sleep(Duration::from_millis(10));
